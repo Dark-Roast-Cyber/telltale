@@ -92,7 +92,8 @@ fn load_status(app: &mut App) {
             .as_ref()
             .is_ok_and(|status| !status.configuration.valid);
         app.page_mut::<Page>().status.finish(ticket, status);
-        if invalid {
+        let known = app.events.config.is_loading() || app.events.refused().is_some();
+        if invalid && !known {
             // The status names a class of error; the check says which file.
             events::check_config(app);
         }

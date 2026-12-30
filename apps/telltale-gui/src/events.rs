@@ -21,6 +21,7 @@ use time::format_description::well_known::Rfc3339;
 
 use crate::app::App;
 use crate::cli::{Cancel, Output};
+use crate::config::Refusal;
 use crate::jobs::{Load, UiSender};
 
 pub use crate::inert::{inert, inert_line};
@@ -403,13 +404,19 @@ fn load_rules_within(app: &mut App, limit: Duration) {
 }
 
 /// Asks Telltale about the whole configuration, which takes it a second or
-/// two: when the app starts, and after what can break or mend it.
+/// two: when the app starts, and after what can break or mend it. The last save
+/// that is under way asks when it ends.
 pub fn check_config(app: &mut App) {
+    if app.is_saving() {
+        return;
+    }
     let Some(cli) = app.cli.clone() else { return };
     let environment = app.environment.clone();
+    let cancel = Cancel::default();
+    std::mem::replace(&mut app.events.checking, cancel.clone()).cancel();
     let ticket = app.events.config.begin();
     app.spawn(
-        move || crate::config::check(&cli, &environment),
+        move || crate::config::check(&cli, &environment, &cancel),
         move |app, result, _| app.events.config.finish(ticket, result),
     );
 }
@@ -445,7 +452,11 @@ pub struct Events {
     pub health: Option<Health>,
     /// Why Telltale refuses the configuration, as of the last
     /// [`check_config`]; the error is why it could not be asked.
-    pub config: Load<Option<String>>,
+    pub config: Load<Option<Refusal>>,
+    /// Ends the check that runs.
+    pub checking: Cancel,
+    /// When a scan ended of which there is no report.
+    pub scanned: Option<OffsetDateTime>,
     /// History has been read; what follows is live.
     pub ready: bool,
     /// There is a journal, but this app cannot read it.
@@ -485,16 +496,18 @@ impl Events {
 
     /// Why Telltale refuses the configuration, if it is known to.
     pub fn refused(&self) -> Option<&str> {
-        self.config.current()?.as_deref()
+        Some(&self.config.current()?.as_ref()?.reason)
     }
 
     /// Takes the summary of a scan that ended just now. Telltale reports its
     /// health only when something changed since the scan before.
     pub fn scanned(&mut self, summary: &str) {
+        let now = OffsetDateTime::now_utc();
         let Some(health) = &mut self.health else {
+            self.scanned = Some(now);
             return;
         };
-        health.at = OffsetDateTime::now_utc();
+        health.at = now;
         let summary = serde_json::from_str(summary).unwrap_or(serde_json::Value::Null);
         let coverage = summary.pointer("/source_processing/selected_source_coverage");
         if coverage.is_some_and(|coverage| coverage == "complete") {

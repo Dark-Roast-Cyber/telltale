@@ -2,6 +2,7 @@ use telltale_schema::event::Event3Record;
 
 use super::*;
 use crate::app::testing::{app, runtime, says, settle, settle_all};
+use crate::config::Refusal;
 use crate::events::testing::{batch, detection, id, suppress};
 use crate::look;
 
@@ -146,7 +147,9 @@ fn every_state_is_told_apart_and_keeps_to_the_sizes() {
             set(|app| {
                 let refusal = "invalid risk thresholds: low=90";
                 let ticket = app.events.config.begin();
-                app.events.config.finish(ticket, Ok(Some(refusal.into())));
+                app.events
+                    .config
+                    .finish(ticket, Ok(Some(refused(refusal, false))));
                 app.scan_problem = Some(refusal.into());
                 app.monitor.state = MonitorState::Failed("invalid risk thresholds: low=90".into());
             }),
@@ -411,4 +414,74 @@ fn the_list_follows_the_window_with_urgent_findings_first() {
     let week = listed(Window::Week, now);
     assert_eq!(week, ["urgent", "older", "newest"].map(id));
     assert!(listed(Window::Week, now + Duration::days(20)).is_empty());
+}
+
+fn refused(reason: &str, only_hooks: bool) -> Refusal {
+    let reason = reason.into();
+    Refusal { reason, only_hooks }
+}
+
+/// Scans do not read what only hooks refuse.
+#[test]
+fn a_refusal_by_hooks_does_not_hide_why_a_scan_failed() {
+    for only_hooks in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = runtime(app(root.path(), Some("/no/such/telltale")));
+        runtime.update(|app, tx| {
+            app.receive(batch(vec![]), tx);
+            let ticket = app.events.config.begin();
+            let refusal = refused("ask is above deny", only_hooks);
+            app.events.config.finish(ticket, Ok(Some(refusal)));
+            app.scan_problem = Some("disk full".into());
+            app.monitor.state = MonitorState::Failed("no monitor".into());
+        });
+        look::check(&mut runtime, "page-overview");
+        let says = says(&runtime);
+        assert!(says.contains("Ask is above deny"), "{says}");
+        assert_eq!(says.contains("Disk full"), only_hooks, "{says}");
+        assert_eq!(says.contains("No monitor"), only_hooks, "{says}");
+    }
+}
+
+#[test]
+fn a_check_that_could_not_be_made_is_said() {
+    for found in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = runtime(app(root.path(), Some("/no/such/telltale")));
+        runtime.update(|app, tx| {
+            let records = found.then(|| detection("a", "high", HOUR, |_| {}));
+            app.receive(batch(records.into_iter().collect()), tx);
+            let ticket = app.events.config.begin();
+            app.events.config.finish(ticket, Err("disk full".into()));
+        });
+        look::check(&mut runtime, "page-overview");
+        let says = says(&runtime);
+        assert!(
+            says.contains("The configuration could not be checked"),
+            "{says}"
+        );
+        assert!(!says.contains("does not load"), "{says}");
+    }
+}
+
+#[test]
+fn a_scan_without_any_report_is_not_called_no_scan() {
+    for found in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = runtime(app(root.path(), Some("/no/such/telltale")));
+        runtime.update(|app, tx| {
+            let records = found.then(|| detection("a", "high", HOUR, |_| {}));
+            app.receive(batch(records.into_iter().collect()), tx);
+            app.events.scanned("{}");
+        });
+        look::check(&mut runtime, "page-overview");
+        let says = says(&runtime);
+        assert!(!says.contains("No scan"), "{says}");
+        let told = if found {
+            "Last scan"
+        } else {
+            "The scan finished"
+        };
+        assert!(says.contains(told), "{says}");
+    }
 }

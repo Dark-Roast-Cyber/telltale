@@ -194,7 +194,7 @@ impl Agent {
         }
         let mut about = match (self.sessions, scanned) {
             (0, true) => "No sessions in the last scan".to_owned(),
-            (0, false) => "Not scanned yet".to_owned(),
+            (0, false) => "No scan report yet".to_owned(),
             (count, _) => ui::count(count as usize, "session file"),
         };
         if let Some(at) = self.last_finding {

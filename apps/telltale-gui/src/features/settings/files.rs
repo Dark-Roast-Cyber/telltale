@@ -10,7 +10,7 @@ use rune_kit::{
     ScrollBar, Select, SelectAppearance, SelectOption, SelectState, TextInput, glyphs,
 };
 
-use super::{load as load_settings, load_outputs};
+use super::{FEATURE, Page as Settings, Tab, load as load_settings, load_outputs};
 use crate::app::{App, Confirm};
 use crate::config::{self, ConfigFile, FOLDERS, Folder, Rejection};
 use crate::events::{self, inert_line};
@@ -277,6 +277,7 @@ fn write(app: &mut App, contents: Option<String>, overwrite: bool) {
     };
     draft.saving = true;
     let opened = draft.opened.clone();
+    app.quit_told = false;
     app.save(
         move || {
             let (folder, name, new) = (file.folder, file.name(), contents.as_deref());
@@ -299,11 +300,14 @@ fn written(
     result: Result<(), Rejection>,
     tx: &mut Tx,
 ) {
-    // The user may have left and given up the draft meanwhile.
-    let given_up = contents.is_some() && app.unsaved.is_none();
+    let here = app.is_open(&FEATURE) && app.page::<Settings>().tab == Tab::Files;
+    let is_clean = app.unsaved.is_none();
     let page = app.page_mut::<Page>();
-    let shown = page.selected.as_ref() == Some(file) && !given_up;
-    let draft = page.draft_mut().filter(|_| shown);
+    let selected = page.selected.as_ref() == Some(file);
+    // Another draft of the file may be open by now.
+    let draft = page.draft_mut().filter(|draft| selected && draft.saving);
+    let shown = draft.is_some();
+    let mut given_up = false;
     let deleted = contents.is_none();
     let message = match (&contents, &result) {
         (None, _) => "Deleted.",
@@ -315,6 +319,8 @@ fn written(
         _ => "Saved.",
     };
     if let Some(draft) = draft {
+        // Discarded by leaving, not just typed back to what it was.
+        given_up = is_clean && (!here || draft.is_changed());
         draft.saving = false;
         draft.problem = result.as_ref().err().cloned();
         if result.is_ok() {
@@ -323,8 +329,11 @@ fn written(
     }
     match result {
         Ok(()) => {
-            if shown && deleted {
+            if deleted && (shown || selected && is_clean) {
                 close(app);
+            } else if selected && !shown && is_clean {
+                // It may have been read before it was written.
+                load(app, file.clone());
             }
             app.restart_monitor();
             app.notify(message, tx);
@@ -333,10 +342,13 @@ fn written(
             load_settings(app);
             load_outputs(app);
         }
-        Err(_) if !shown => app.fail(format!("{} was not saved.", file.name()), tx),
+        Err(_) if !shown || given_up => {
+            let what = if deleted { "deleted" } else { "saved" };
+            app.fail(format!("{} was not {what}.", file.name()), tx);
+        }
         Err(_) => {}
     }
-    if shown {
+    if shown && !given_up {
         mark(app);
     }
 }
@@ -783,7 +795,7 @@ mod tests {
 
     use rune::{Key, Mods, Runtime};
 
-    use super::super::{Tab, show, show_files};
+    use super::super::{show, show_files};
     use super::*;
     use crate::app::testing;
     use crate::look;
@@ -995,6 +1007,29 @@ mod tests {
         testing::settle_all(&mut runtime);
         assert_eq!(runtime.state.unsaved, None);
         assert!(shows(&runtime, "a.yaml was not saved"));
+    }
+
+    #[test]
+    fn a_draft_typed_back_during_its_save_is_compared_with_what_was_saved() {
+        for (typed, saved) in [("new ", true), ("REFUSED", false)] {
+            let root = tempfile::tempdir().unwrap();
+            let mut runtime = opened(root.path(), "mine");
+            type_text(&mut runtime, typed);
+            runtime.update(|app, _| {
+                save(app);
+                let page = app.page_mut::<Page>();
+                page.draft_mut().unwrap().edit.replace_text("mine");
+                mark(app);
+                assert_eq!(app.unsaved, None);
+            });
+            testing::settle_all(&mut runtime);
+            let draft = runtime.state.page::<Page>().draft().unwrap();
+            assert!(!draft.saving, "{typed}");
+            assert_eq!(draft.contents(), "mine");
+            // After the save the file has other text than the editor.
+            assert_eq!(draft.is_changed(), saved, "{typed}");
+            assert_eq!(runtime.state.unsaved.is_some(), saved, "{typed}");
+        }
     }
 
     #[test]

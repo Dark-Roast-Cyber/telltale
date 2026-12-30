@@ -100,3 +100,5 @@ On Windows, run `python scripts/package-gui` for the archive.
   such as `xdg-desktop-portal-gtk` for file dialogs. Without a Vulkan driver the
   app draws on the CPU.
 - There is no installer, updater, signature or notarization.
+- Shutting down Windows does not wait for a question about unsaved changes. On
+  macOS such a question stops the logout.

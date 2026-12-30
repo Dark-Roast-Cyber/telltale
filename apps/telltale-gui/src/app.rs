@@ -113,8 +113,11 @@ pub struct App {
     quitting: Option<QuitCleanup>,
     /// The user wants to quit, and changes are still being saved.
     quit_waits: bool,
-    /// The user was shown what quitting would lose. Another change unsets it.
-    pub quit_told: Cell<bool>,
+    /// Something failed during that wait.
+    pub quit_failed: bool,
+    /// The user was told that quitting waits, or what it would lose, so asking
+    /// again quits. Another change unsets it.
+    pub quit_told: bool,
 }
 
 impl App {
@@ -149,7 +152,8 @@ impl App {
             stop,
             quitting: None,
             quit_waits: false,
-            quit_told: Cell::default(),
+            quit_failed: false,
+            quit_told: false,
         }
     }
 
@@ -195,20 +199,21 @@ impl App {
         done: impl FnOnce(&mut App, T, &mut Tx) + Send + 'static,
     ) {
         self.saving.update(|jobs| jobs + 1);
-        self.quit_told.set(false);
         let page = self.current;
         self.spawn(work, move |app, result, tx| {
             // First, so that a save it starts is counted before this ends.
             done(app, result, tx);
-            app.saving.update(|jobs| jobs - 1);
-            if app.saving.get() == 0 {
-                events::check_config(app);
-            }
             // A page opened meanwhile may have read the old configuration.
             if app.current != page {
                 app.refresh(tx);
             }
+            app.saving.update(|jobs| jobs - 1);
+            events::check_config(app);
         });
+    }
+
+    pub fn is_saving(&self) -> bool {
+        self.saving.get() > 0
     }
 
     /// Runs a `telltale` command, then `done` with its result. Without an
@@ -261,6 +266,7 @@ impl App {
 
     /// Shows a failure for a few seconds.
     pub fn fail(&mut self, message: impl Into<String>, tx: &mut Tx) {
+        self.quit_failed = true;
         self.show_notice(message.into(), true, tx);
     }
 
@@ -552,12 +558,14 @@ fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
         app.notice = None;
         changed = true;
     }
-    if app.quit_waits && app.saving.get() == 0 {
-        app.quit_waits = false;
-        app.quit_told.set(true);
-        let failed = app.notice.as_ref().is_some_and(|notice| notice.error);
-        if !show_refused(app, tx) && !failed {
-            tx.quit();
+    // What a dialog asks may be another change.
+    if app.quit_waits && app.saving.get() == 0 && app.confirm.is_none() {
+        (app.quit_waits, app.quit_told) = (false, false);
+        if show_refused(app, tx) || app.quit_failed {
+            app.quit_told = true;
+        } else {
+            // There may be a draft by now, or a value that is being typed.
+            quit(app, tx);
         }
         changed = true;
     }
@@ -592,19 +600,21 @@ fn quit(app: &mut App, tx: &mut Tx) {
 fn on_quit_request(app: &mut App, tx: &mut Tx) -> QuitResponse {
     enter_typed(app);
     if app.unsaved.is_some() {
+        // The answer decides, and may be no.
+        app.quit_waits = false;
         app.leave(tx, quit);
         return QuitResponse::Defer;
     }
-    if app.quit_waits || app.quit_told.get() {
+    if app.quit_told {
         return QuitResponse::Quit;
     }
     if app.saving.get() > 0 {
-        app.quit_waits = true;
+        (app.quit_waits, app.quit_failed, app.quit_told) = (true, false, true);
         app.notify("Saving your changes, then quitting.", tx);
         return QuitResponse::Defer;
     }
     if show_refused(app, tx) {
-        app.quit_told.set(true);
+        app.quit_told = true;
         return QuitResponse::Defer;
     }
     QuitResponse::Quit
@@ -613,7 +623,7 @@ fn on_quit_request(app: &mut App, tx: &mut Tx) -> QuitResponse {
 /// Stops every child; [`poll`] ends the quit once they have ended and the
 /// changes under way are saved.
 fn on_quit(app: &mut App, cleanup: QuitCleanup, _: &mut Tx) {
-    app.restarting = false;
+    (app.restarting, app.quit_waits) = (false, false);
     let watching = app.monitor.is_on() || app.monitor.state == MonitorState::Stopping;
     app.monitor.stop();
     if app.working.get() == 0 && !watching {
@@ -1000,12 +1010,16 @@ pub mod testing {
         texts.join(" | ")
     }
 
-    /// Asks to quit, and whether the app may.
+    /// Asks to quit, and whether the app does.
     pub fn quits(runtime: &mut rune::Runtime<App>) -> bool {
-        let mut answer = None;
-        runtime.update(|app, tx| answer = Some(on_quit_request(app, tx)));
+        runtime.update(quit);
         runtime.frame(0.1);
-        answer == Some(QuitResponse::Quit)
+        has_quit(runtime)
+    }
+
+    /// Whether the app has quit since the last call.
+    pub fn has_quit(runtime: &mut rune::Runtime<App>) -> bool {
+        runtime.take_shell_request() == Some(rune::Shell::Quit)
     }
 
     /// [`settle`] until no job is left.
@@ -1380,7 +1394,88 @@ pub mod testing {
         app.unsaved = Some("a.yaml".into());
         assert_eq!(on_close_request(&mut app, tx), CloseResponse::Defer);
         assert_eq!(on_quit_request(&mut app, tx), QuitResponse::Defer);
-        assert!(app.confirm.is_some());
+        assert!(app.confirm.take().is_some());
+        app.saving.set(0);
+        app.quit_waits = true;
+        poll(&mut app, 0.0, tx);
+        assert!(app.confirm.is_some(), "the draft was made during the wait");
+    }
+
+    /// Every order of what can happen between asking to quit and quitting.
+    #[test]
+    fn quitting_loses_nothing_without_a_word() {
+        for (steps, ends) in [
+            ("quit", "quit"),
+            ("save quit", "waits"),
+            ("save quit saved", "quit"),
+            ("save quit quit", "quit"),
+            ("save quit failed saved", "stays"),
+            // Another message takes the place of the one about the failure.
+            ("save save quit failed note saved saved", "stays"),
+            ("save quit failed saved quit", "quit"),
+            ("draft quit", "asks"),
+            ("draft quit cancel", "stays"),
+            ("draft quit discard", "quit"),
+            ("draft save quit discard", "waits"),
+            ("draft save quit discard saved", "quit"),
+            ("draft save quit discard failed saved", "stays"),
+            ("save quit draft saved", "asks"),
+            ("save quit draft saved cancel", "stays"),
+            ("save quit draft saved discard", "quit"),
+            ("save quit draft quit", "asks"),
+            ("save quit draft quit cancel saved", "stays"),
+            ("save quit draft quit discard", "quit"),
+            // A dialog that was open already is answered first.
+            ("save quit draft ask saved", "asks"),
+            ("save quit draft ask saved discard", "quit"),
+            ("save quit ask saved cancel", "quit"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let mut runtime = runtime(app(root.path(), None));
+            let mut quit_by_itself = false;
+            for step in steps.split(' ') {
+                assert!(!quit_by_itself, "{steps}: before {step}");
+                runtime.update(|app, tx| match step {
+                    "save" => app.saving.update(|jobs| jobs + 1),
+                    "saved" => app.saving.update(|jobs| jobs - 1),
+                    "failed" => app.fail("It failed", tx),
+                    "note" => app.notify("Saved.", tx),
+                    "draft" => app.unsaved = Some("a.yaml".into()),
+                    "ask" => app.leave(tx, |_, _| {}),
+                    "cancel" => app.confirm = None,
+                    "discard" => {
+                        let confirm = app.confirm.take().expect(steps);
+                        (confirm.run)(app, tx);
+                    }
+                    _ => quit(app, tx),
+                });
+                if step == "ask" && runtime.state.confirm.is_none() {
+                    runtime.update(|app, _| ask_something(app));
+                }
+                runtime.update(|app, tx| {
+                    poll(app, 0.0, tx);
+                });
+                quit_by_itself = has_quit(&mut runtime);
+            }
+            let app = &runtime.state;
+            let state = match (quit_by_itself, app.confirm.is_some(), app.quit_waits) {
+                (true, ..) => "quit",
+                (_, true, _) => "asks",
+                (.., true) => "waits",
+                _ => "stays",
+            };
+            assert_eq!(state, ends, "{steps}");
+        }
+    }
+
+    fn ask_something(app: &mut App) {
+        app.ask(Confirm {
+            title: "Turn it off?".into(),
+            body: String::new(),
+            action: "Turn off".into(),
+            danger: false,
+            run: Rc::new(|_, _| {}),
+        });
     }
 
     /// In a narrow window the list goes away when one of it opens.

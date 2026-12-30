@@ -73,7 +73,8 @@ pub(super) fn scan_button(app: &App, k: &Kit, variant: ButtonVariant) -> El {
 }
 
 fn is_first_run(app: &App) -> bool {
-    app.events.ready && app.events.health.is_none() && app.events.findings().len() == 0
+    let events = &app.events;
+    events.ready && events.health.is_none() && events.findings().len() == 0
 }
 
 /// The findings that count in a window, newest first: not the suppressed ones.
@@ -170,12 +171,18 @@ fn first_run(app: &App, k: &Kit, problems: Vec<El>) -> El {
             app.scanning.then_some(scan),
         );
     }
-    ui::empty(
-        k,
-        "No scans yet",
-        "Telltale reads your agents' sessions on this computer and reports risky activity.",
-        Some(scan),
-    )
+    let (title, about) = match app.events.scanned {
+        Some(_) => ("The scan finished", "It has no report here."),
+        None => (
+            "No scans yet",
+            "Telltale reads your agents' sessions on this computer and reports risky activity.",
+        ),
+    };
+    let about = match unchecked(app) {
+        Some(unchecked) => &format!("{about} {unchecked}."),
+        None => about,
+    };
+    ui::empty(k, title, about, Some(scan))
 }
 
 /// What keeps Telltale from checking, or this app from knowing it.
@@ -184,10 +191,13 @@ fn problems(app: &App, k: &Kit) -> Vec<El> {
     if app.events.blocked {
         problems.push(blocked(k));
     }
-    // It is why the others failed, too.
-    if let Some(reason) = app.events.refused() {
+    if let Some(Some(refusal)) = app.events.config.current() {
+        let reason = &refusal.reason;
         problems.push(ui::config_problem(k, "overview-files", reason, None));
-        return problems;
+        // Then it is why the others failed, too.
+        if !refusal.only_hooks {
+            return problems;
+        }
     }
     let again = || Button::new("Try again").variant(ButtonVariant::Neutral);
     let stopped = match &app.monitor.state {
@@ -206,6 +216,12 @@ fn problems(app: &App, k: &Kit) -> Vec<El> {
         problems.push(problem.key("scan-problem"));
     }
     problems
+}
+
+/// Says that whether the configuration loads is not known.
+fn unchecked(app: &App) -> Option<&'static str> {
+    let is_unknown = app.events.config.error.is_some();
+    is_unknown.then_some("The configuration could not be checked")
 }
 
 /// Says that what this app shows of the findings can be old.
@@ -328,11 +344,22 @@ fn nothing_to_check(app: &App, k: &Kit, tally: Tally) -> Option<El> {
 
 /// How new the answer is, and what it can lack.
 fn freshness(app: &App) -> String {
+    let mut words = scanned(app);
+    if let Some(unchecked) = unchecked(app) {
+        words.push_str(&format!(". {unchecked}"));
+    }
+    words
+}
+
+fn scanned(app: &App) -> String {
     let health = app.events.health.as_ref();
     let mut words = match (&app.monitor.state, health) {
         (MonitorState::Watching, _) => "Live monitoring is on".to_owned(),
         (MonitorState::Starting, _) => "Live monitoring is starting".to_owned(),
-        (_, None) => return "No scan recorded".into(),
+        (_, None) => match app.events.scanned {
+            Some(at) => format!("Last scan {}", ui::ago_words(at)),
+            None => "No scan recorded".into(),
+        },
         (_, Some(health)) => {
             let sessions = ui::count(health.sessions(), "session");
             format!("Last scan {}, {sessions}", ui::ago_words(health.at))

@@ -438,7 +438,7 @@ pub(super) fn change(app: &mut App, key: &str, value: Value) {
 
 fn save(app: &mut App, key: &str, value: Value) {
     app.page_mut::<Page>().drafts.insert(key.to_owned(), value);
-    app.quit_told.set(false);
+    app.quit_told = false;
     retry(app, key);
 }
 
@@ -471,7 +471,7 @@ fn retry(app: &mut App, key: &str) {
 /// but not when it goes away with its page. Returns what was refused at once.
 pub fn enter_typed(app: &mut App) -> Vec<String> {
     let page = app.page_mut::<Page>();
-    let (mut typed, mut refused) = (Vec::new(), Vec::new());
+    let (mut typed, mut refused, mut is_told) = (Vec::new(), Vec::new(), true);
     for (key, edit) in &mut page.texts {
         if std::mem::take(&mut edit.focused) {
             typed.push((key.clone(), Err(edit.text.clone())));
@@ -483,6 +483,8 @@ pub fn enter_typed(app: &mut App) -> Vec<String> {
                 "{NOT_SAVED}“{}” is no number for this.",
                 inert_line(state.text())
             );
+            // Quitting asks again only for the text that was told already.
+            is_told &= page.errors.get(key) == Some(&error);
             page.errors.insert(key.clone(), error);
             refused.push(key.clone());
         } else if state.is_focused() {
@@ -490,6 +492,7 @@ pub fn enter_typed(app: &mut App) -> Vec<String> {
             *state = NumberFieldState::new(state.value());
         }
     }
+    app.quit_told &= is_told;
     for (key, typed) in typed {
         let Some(setting) = app.page::<Page>().setting(&key) else {
             continue;

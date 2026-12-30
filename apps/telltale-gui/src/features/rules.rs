@@ -297,6 +297,7 @@ fn reset(app: &mut App, id: &str) {
 fn change_rule(app: &mut App, id: &str, edit: Edit) {
     let changes = &mut app.page_mut::<Page>().changes;
     merge(&mut changes.waiting, [(id.to_owned(), edit)].into());
+    app.quit_told = false;
     save(app);
 }
 

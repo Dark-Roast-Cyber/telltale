@@ -549,7 +549,7 @@ fn a_change_refused_after_leaving_its_row_is_told_by_name() {
 #[cfg(unix)]
 #[test]
 fn quitting_waits_for_a_typed_value_and_shows_a_refused_one_once() {
-    use crate::app::testing::{quits, says, settle_all};
+    use crate::app::testing::{has_quit, quits, says, settle_all};
     for (key, value, reason) in [
         ("log_rotation.keep", json!(13), "Keep is unlucky"),
         ("diagnostics.path", json!("~/x"), "Use a full path"),
@@ -562,6 +562,7 @@ fn quitting_waits_for_a_typed_value_and_shows_a_refused_one_once() {
         });
         assert!(!quits(&mut runtime), "{key}");
         settle_all(&mut runtime);
+        assert!(!has_quit(&mut runtime), "{key}, by itself");
         for step in 1..=10 {
             runtime.frame(1.0 + f64::from(step) * 0.2);
         }
@@ -577,13 +578,25 @@ fn quitting_waits_for_a_typed_value_and_shows_a_refused_one_once() {
     assert!(!quits(&mut runtime));
     settle_all(&mut runtime);
     assert!(managed(root.path()).contains("path: /typed"));
-    assert!(quits(&mut runtime));
+    assert!(has_quit(&mut runtime), "by itself");
+    // So is what is typed during the wait.
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = loaded(root.path());
+    runtime.update(|app, _| change(app, "log_rotation.keep", json!(4)));
+    assert!(!quits(&mut runtime));
+    type_in(&mut runtime, "diagnostics.path", "~/x");
+    settle_all(&mut runtime);
+    assert!(!has_quit(&mut runtime));
+    assert!(says(&runtime).contains("Not saved: Use a full path"));
     // And what is no number is not dropped without a word.
     let root = tempfile::tempdir().unwrap();
     let mut runtime = loaded(root.path());
     type_in(&mut runtime, "log_rotation.keep", "x");
     assert!(!quits(&mut runtime));
     assert!(says(&runtime).contains("Not saved: "));
+    // Other text is told, too.
+    type_in(&mut runtime, "log_rotation.keep", "y");
+    assert!(!quits(&mut runtime));
     assert!(quits(&mut runtime));
 }
 

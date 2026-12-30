@@ -386,19 +386,36 @@ fn is_still(path: &Path, opened: Option<&str>) -> Result<bool, String> {
     Ok(now.as_deref() == opened.map(str::as_bytes))
 }
 
+/// Why Telltale refuses the configuration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub reason: String,
+    /// Scans and live monitoring still work.
+    pub only_hooks: bool,
+}
+
 /// Why `telltale` refuses the configuration as it is now, or `None` when it
-/// loads. The error is a `telltale` that could not answer. Blocking.
-pub fn check(cli: &Cli, environment: &Environment) -> Result<Option<String>, String> {
-    // What cannot be copied from here Telltale cannot read either.
-    let stage = match Stage::copy(environment, None) {
-        Ok(stage) => stage,
-        Err(reason) => return Ok(Some(reason)),
+/// loads. The error is why that could not be asked. Blocking.
+pub fn check(
+    cli: &Cli,
+    environment: &Environment,
+    cancel: &Cancel,
+) -> Result<Option<Refusal>, String> {
+    let refused = |reason, only_hooks| Ok(Some(Refusal { reason, only_hooks }));
+    // What cannot be read from here Telltale cannot read either.
+    let stage = match Stage::copy(stage(), environment, None)? {
+        Ok(stage) => Stage {
+            cancel: cancel.clone(),
+            ..stage
+        },
+        Err(reason) => return refused(reason, false),
     };
     let Err(refusal) = stage.verdict(cli, environment)? else {
         return Ok(None);
     };
     if !refusal.contains(PRIVATE_PATH) {
-        return Ok(Some(refusal));
+        let config = stage.ask(cli, environment, &["config", "validate"])?;
+        return refused(refusal, config.code == 0);
     }
     // Hooks do not read these folders, so nothing named the file. It is the
     // one without which the answer changes.
@@ -408,12 +425,12 @@ pub fn check(cli: &Cli, environment: &Environment) -> Result<Option<String>, Str
             fs::remove_file(&file).map_err(describe)?;
             if stage.verdict(cli, environment)? != Err(refusal.clone()) {
                 let name = format!("{folder}/{}", file_name(&file));
-                return Ok(Some(refusal.replacen(PRIVATE_PATH, &name, 1)));
+                return refused(refusal.replacen(PRIVATE_PATH, &name, 1), false);
             }
             fs::write(&file, contents).map_err(describe)?;
         }
     }
-    Ok(Some(refusal))
+    refused(refusal, false)
 }
 
 /// Whether a file of that name can be written, new or not.
@@ -446,7 +463,7 @@ fn validate(
 ) -> Result<(), String> {
     let path = environment.user_config.join(folder).join(name);
     check_name(folder, name, path.symlink_metadata().is_ok())?;
-    let stage = Stage::copy(environment, Some((folder, name)))?;
+    let stage = Stage::copy(stage(), environment, Some((folder, name)))??;
     let staged = stage.root.path().join(folder).join(name);
     if let Some(contents) = contents {
         fs::write(&staged, contents).map_err(describe)?;
@@ -507,44 +524,60 @@ struct Stage {
     root: TempDir,
     outputs: bool,
     hooks: bool,
+    cancel: Cancel,
 }
 
 impl Stage {
     /// Copies every folder that matters to `changed`, without that file.
     /// Nothing else depends on the outputs, which name secrets this app may
     /// not have, so they are left out unless one of them changes.
-    fn copy(environment: &Environment, changed: Option<(&str, &str)>) -> Result<Self, String> {
+    ///
+    /// The inner error is a file of the user that cannot be read, the outer one
+    /// a copy that cannot be written.
+    fn copy(
+        root: io::Result<TempDir>,
+        environment: &Environment,
+        changed: Option<(&str, &str)>,
+    ) -> Result<Result<Self, String>, String> {
+        let unwritten = |error: io::Error| format!("The temporary folder cannot be used: {error}");
         let stage = Self {
-            root: stage().map_err(describe)?,
+            root: root.map_err(unwritten)?,
             outputs: changed.is_none_or(|(folder, _)| folder == OUTPUTS),
             hooks: changed.is_none_or(|(folder, _)| folder != OUTPUTS && folder != ALLOWLISTS),
+            cancel: Cancel::default(),
         };
         for folder in FOLDERS {
             let copy = stage.root.path().join(folder.name);
-            fs::create_dir(&copy).map_err(describe)?;
+            fs::create_dir(&copy).map_err(unwritten)?;
             if folder.name == OUTPUTS && !stage.outputs {
                 continue;
             }
-            let files = yaml_files(&environment.user_config.join(folder.name))
-                .map_err(|error| format!("{}: {}", folder.name, describe(error)))?;
+            let files = match yaml_files(&environment.user_config.join(folder.name)) {
+                Ok(files) => files,
+                Err(error) => return Ok(Err(format!("{}: {}", folder.name, describe(error)))),
+            };
             for file in files {
                 let name = file.file_name().unwrap_or_default();
                 if changed.is_some_and(|changed| changed == (folder.name, &name.to_string_lossy()))
                 {
                     continue;
                 }
-                let failed =
-                    |reason: String| format!("{}/{}: {reason}", folder.name, file_name(&file));
                 // Deleted since the folder was read.
                 if file.symlink_metadata().is_err() {
                     continue;
                 }
                 // Not `fs::copy`: a read-only copy is hard to delete on Windows.
-                let contents = read_bytes(&file).map_err(failed)?;
-                fs::write(copy.join(name), contents).map_err(describe)?;
+                let contents = match read_bytes(&file) {
+                    Ok(contents) => contents,
+                    Err(reason) => {
+                        let name = file_name(&file);
+                        return Ok(Err(format!("{}/{name}: {reason}", folder.name)));
+                    }
+                };
+                fs::write(copy.join(name), contents).map_err(unwritten)?;
             }
         }
-        Ok(stage)
+        Ok(Ok(stage))
     }
 
     /// What `telltale` says about the copy; the outer error is a `telltale`
@@ -606,7 +639,7 @@ impl Stage {
             }
         }
         let output = cli
-            .finish(command, &Cancel::default(), Some(ANSWER))
+            .finish(command, &self.cancel, Some(ANSWER))
             .map_err(describe)?;
         let here = format!(
             "{}{}",
@@ -887,11 +920,15 @@ mod tests {
         let save = |name, contents| save(&fake(), &environment, "rules.d", name, contents);
         put(&environment, "rules.d/a.yaml", "REFUSED a");
         put(&environment, "rules.d/b.yaml", "REFUSED b");
-        assert!(check(&fake(), &environment).unwrap().is_some());
+        assert!(
+            check(&fake(), &environment, &Cancel::default())
+                .unwrap()
+                .is_some()
+        );
         assert!(save("a.yaml", Some("REFUSED again")).is_err());
         save("b.yaml", Some("fine")).unwrap();
         save("a.yaml", None).unwrap();
-        assert_eq!(check(&fake(), &environment), Ok(None));
+        assert_eq!(check(&fake(), &environment, &Cancel::default()), Ok(None));
         assert!(save("b.yaml", Some("REFUSED b")).is_err());
     }
 
@@ -1016,6 +1053,40 @@ mod tests {
         );
     }
 
+    /// Only the user's own files are a configuration that does not load.
+    #[test]
+    fn a_copy_that_cannot_be_made_refuses_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let environment = environment(root.path());
+        // A folder with the name of a file cannot be read.
+        fs::create_dir_all(environment.user_config.join("rules.d/a.yaml")).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let copy = |parent: &Path| {
+            let root = tempfile::Builder::new().tempdir_in(parent);
+            Stage::copy(root, &environment, None)
+        };
+        assert!(copy(&folder.path().join("gone")).is_err());
+        let reason = copy(folder.path()).unwrap().err().unwrap();
+        assert!(reason.starts_with("rules.d/a.yaml: "), "{reason}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_newer_check_ends_the_older_one() {
+        use crate::app::testing::script;
+        let root = tempfile::tempdir().unwrap();
+        let program = root.path().join("program");
+        script(&program, "#!/bin/sh\nexec sleep 60\n");
+        let started = std::time::Instant::now();
+        let mut app = crate::app::testing::app(root.path(), program.to_str());
+        crate::events::check_config(&mut app);
+        let first = app.events.checking.clone();
+        crate::events::check_config(&mut app);
+        assert!(first.is_cancelled() && !app.events.checking.is_cancelled());
+        assert!(check(&Cli::new(program), &environment(root.path()), &first).is_err());
+        assert!(started.elapsed().as_secs() < 5);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_telltale_that_never_stops_printing_ends_the_check() {
@@ -1023,7 +1094,12 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let program = root.path().join("program");
         script(&program, "#!/bin/sh\nexec yes 'more and more'\n");
-        let reason = check(&Cli::new(program), &environment(root.path())).unwrap_err();
+        let reason = check(
+            &Cli::new(program),
+            &environment(root.path()),
+            &Cancel::default(),
+        )
+        .unwrap_err();
         assert!(reason.contains("too much output"), "{reason}");
     }
 
@@ -1139,6 +1215,10 @@ mod tests {
         assert!(reason.contains("action_ask"), "{reason}");
         // On Windows some reasons have the system's separator.
         let names = |reason: &str, file| reason.replace('\\', "/").contains(file);
+        let path = put(&environment, "settings.d/a.yaml", hooks);
+        let refusal = check(&cli, &environment, &Cancel::default()).unwrap();
+        assert!(refusal.unwrap().only_hooks);
+        fs::remove_file(path).unwrap();
         let reason = save("settings.d", "a.yaml", "version: 1\nnope: 1\n").unwrap_err();
         assert!(
             names(&reason, "settings.d/a.yaml") && reason.contains("nope"),
@@ -1147,16 +1227,23 @@ mod tests {
         // The variable is the scanner's to have.
         let output = "version: 1\nsinks:\n  - name: s\n    type: splunk_hec\n    endpoint: https://splunk.invalid:8088\n    token: {env: TELLTALE_GUI_NO_SUCH}\n";
         save("outputs.d", "a.yaml", output).unwrap();
-        assert_eq!(check(&cli, &environment), Ok(None));
+        assert_eq!(check(&cli, &environment, &Cancel::default()), Ok(None));
         // A secret file only the scanner can read does not block other files.
         let output = output.replace("{env: TELLTALE_GUI_NO_SUCH}", "{file: /no/such}");
         assert!(save("outputs.d", "a.yaml", &output).is_err());
         fs::write(environment.user_config.join("outputs.d/a.yaml"), &output).unwrap();
         save("settings.d", "a.yaml", "version: 1\n").unwrap();
-        assert!(check(&cli, &environment).unwrap().is_some());
+        assert!(
+            check(&cli, &environment, &Cancel::default())
+                .unwrap()
+                .is_some()
+        );
         put(&environment, "outputs.d/a.yaml", "version: 1\nsinks: []\n");
         put(&environment, "outputs.d/b.yaml", "version: 1\nsinks: no\n");
-        let reason = check(&cli, &environment).unwrap().unwrap();
+        let reason = check(&cli, &environment, &Cancel::default())
+            .unwrap()
+            .unwrap()
+            .reason;
         assert!(names(&reason, "outputs.d/b.yaml"), "{reason}");
     }
 }

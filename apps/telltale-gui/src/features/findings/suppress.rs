@@ -230,6 +230,7 @@ fn submit(app: &mut App, _: &mut Tx) {
         session: draft.session_only.then(|| draft.session.clone()),
         rule: draft.rule.clone(),
     };
+    app.quit_told = false;
     app.save(
         move || add(&cli, &environment, &entry),
         move |app, result, tx| match result {
@@ -252,6 +253,7 @@ fn submit(app: &mut App, _: &mut Tx) {
                 Some(draft) => {
                     draft.saving = false;
                     draft.problem = Some(problem);
+                    app.quit_failed = true;
                 }
                 None => app.fail(problem, tx),
             },
