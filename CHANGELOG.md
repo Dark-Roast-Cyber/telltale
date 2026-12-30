@@ -6,6 +6,9 @@
 
 ## Unreleased (since 0.9.0-rc.1)
 
+- Fixed, rules: a rule file whose condition is a very long row of `not` ended the process,
+  as the parser ran out of stack. `not` now counts toward the limit of 32 levels, and such
+  a file is refused like any other that is not valid.
 - Fixed, privacy: a secret could stay readable where its name stood directly behind a line
   break written as an escape (`\n`, `%0A`, `&#10;`) and a path, a URL, another secret or a
   package's name stood before that. The marker for what stood before took the name along,

@@ -100,7 +100,7 @@ pub const REJECTED_MODIFIERS: &[&str] = &[
     "year",
 ];
 
-/// Deepest parenthesis nesting a condition may use.
+/// Deepest nesting of parentheses and `not` a condition may use.
 pub const MAX_CONDITION_DEPTH: usize = 32;
 
 /// The matchers a `detection` block compiles to, in order, and what it read.
@@ -693,6 +693,15 @@ impl Parser {
         matches!(self.tokens.get(self.position), Some(Token::Word(found)) if found == word)
     }
 
+    /// Every level is a call of the parser, and an exhausted stack ends the process.
+    fn enter(&mut self) -> Result<(), String> {
+        self.depth += 1;
+        if self.depth > MAX_CONDITION_DEPTH {
+            return Err("it nests too deeply".into());
+        }
+        Ok(())
+    }
+
     fn or(&mut self) -> Result<Expr, String> {
         let mut terms = vec![self.and()?];
         while self.peek_word("or") {
@@ -722,7 +731,10 @@ impl Parser {
     fn not(&mut self) -> Result<Expr, String> {
         if self.peek_word("not") {
             self.position += 1;
-            return Ok(Expr::Not(Box::new(self.not()?)));
+            self.enter()?;
+            let negated = self.not()?;
+            self.depth -= 1;
+            return Ok(Expr::Not(Box::new(negated)));
         }
         self.primary()
     }
@@ -734,10 +746,7 @@ impl Parser {
         self.position += 1;
         match token {
             Token::Open => {
-                self.depth += 1;
-                if self.depth > MAX_CONDITION_DEPTH {
-                    return Err("parentheses nest too deeply".into());
-                }
+                self.enter()?;
                 let expr = self.or()?;
                 if self.tokens.get(self.position) != Some(&Token::Close) {
                     return Err("a `(` is not closed".into());
