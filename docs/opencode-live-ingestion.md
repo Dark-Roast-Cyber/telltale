@@ -291,10 +291,11 @@ still evaluated, and reasoning that was not searched is listed as
 
 ### Chains that began before the overlap
 
-A chain can count the calls between its steps and set no time limit. When the
-cursor is up to date, a scan therefore looks back at each session it selects a
-message of: at every message between the selected ones, and before them at the
-messages with the last ten tool calls. If a selected call completes a chain that
+A chain can count the calls between its steps and set no time limit. A scan that
+goes on from a cursor therefore looks back at each session it selects a message
+of, and so does each further window of a backlog or a history scan: at every
+message between the selected ones, and before them at the messages with the last
+ten tool calls. If a selected call completes a chain that
 began there, the session's detection has both steps. It is reported once, but
 for the two cases at the end of this section.
 Earlier messages count for nothing else: not for activity, counts, baselines or
@@ -302,16 +303,20 @@ quarantine.
 
 What was selected comes first. Earlier messages take only the room it leaves, and
 a scan reads at most 256 messages or 1 MiB of them for one session and 10,000
-messages or 16 MiB for all, the sessions that changed last first. It stops at a
+messages or 16 MiB for all: the sessions that changed last first, or in a backlog
+those that come first. In a backlog these limits hold for each window. It stops at a
 message it cannot read whole. A session whose limit falls between its selected
 messages is evaluated as it was selected. No warning says that a limit was
 reached.
 
 A chain is not found this way:
 
-- in the first scan, in a backfill, and while a backlog is read, by the CLI or by a
-  history scan, when a window begins between the steps and does not read the first
-  one again;
+- when its first step lies before what a first scan or a backfill selects. The first
+  scan after a release that did not read parts does not look back either;
+- in a window of a backlog that holds a message of the session and leaves an earlier
+  one of it to the next window. This takes messages that were written in another order
+  than they have in the session. The next window finds the chain if it holds the last
+  step;
 - when a step is more than ten calls back, or one of its calls has no time;
 - when the store lacks the unique index on `(session_id, seq)` that OpenCode
   creates, because each scan would then read the whole table;

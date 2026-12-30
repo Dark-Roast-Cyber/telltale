@@ -32,7 +32,7 @@
   leaves out.
 - Added, embedding: `SourceScan::resume_token_to_store(now)` gives the resume token to
   store. A scan from it reads again what is dated up to ten minutes before `now`. A token
-  of an unfinished backlog goes on without looking back, so where it was near the clock or
+  of an unfinished backlog goes on without that overlap, so where it was near the clock or
   ahead of it, messages written after that scan could stay unread for good. See
   [positions and the clock](docs/embedding.md#positions-and-the-clock).
 - Docs, embedding: after a change of rules or an upgrade, a resume token goes on where it
@@ -162,7 +162,12 @@
   Embedding hosts can get the action of such a first step again, with the same identity.
   See [chains that began before the
   overlap](docs/opencode-live-ingestion.md#chains-that-began-before-the-overlap) for what
-  is still missed, such as while a backlog is read.
+  is still missed.
+- Fixed, OpenCode: a chain is also found when a window of a backlog ends between its
+  steps, by the CLI, by a history scan and by an embedding host that goes on from a cut
+  token. Each window now looks back as above, and has the same messages as before. The CLI
+  reports once what two windows of a scan find. A host can then get the action of a first
+  step again, with the same identity.
 - Fixed, OpenCode: a message written while a backlog was unfinished could stay unread for
   good. It happened when the scan had stopped at a time close to the clock or a few
   minutes ahead of it, and the message was dated before that. Without a backlog, the

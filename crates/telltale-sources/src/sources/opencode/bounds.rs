@@ -34,7 +34,7 @@ pub(crate) struct Bounds {
     pub(crate) untimed: usize,
     /// Sessions one window holds.
     pub(crate) sessions: usize,
-    /// Rows a routine read looks back at in one session, and in all of them.
+    /// Rows a read looks back at in one session, and in all of them.
     pub(crate) look_back_rows: (usize, usize),
     /// The stored bytes of those rows.
     pub(crate) look_back_bytes: (usize, usize),

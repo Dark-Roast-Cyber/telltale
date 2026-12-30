@@ -364,7 +364,8 @@ The example does not do the following. Decide on each for your host:
 - It does not repair a position that it reports as `position_kept`.
 - It does not list `quarantined()`, `bounded_units()` and `omissions()`, which say what a
   successful scan left out.
-- It can miss a chain across two windows of a backlog. The CLI finds more of these.
+- It can miss a chain that began long before the call that completes it, see the
+  [limits](opencode-live-ingestion.md#chains-that-began-before-the-overlap).
 
 Scans are synchronous and can take seconds: keep them off the threads of an async
 runtime. `Pipeline`, scans, tokens and errors are `Send + Sync`, so several threads can
@@ -2189,7 +2190,8 @@ source, return `None`.
   the checkpoint minus a fixed ten-minute overlap, the same policy as the CLI
   cursor. Cut tokens instead use strict raw-cut continuation as described
   above. Expect actions from overlapping reads again; `check_delivered` recognizes them.
-- A complete token also looks back at what the selected sessions did before. Where
+- A scan with a token also looks back at what the selected sessions did before, in a
+  backlog as well. Where
   a selected call completes a chain that began up to ten calls earlier, the scan has
   the chain, and the actions of those earlier calls again, with the identities they
   had. A host that uses `check_delivered` delivers only what is new, also a chain on a call
@@ -2197,8 +2199,8 @@ source, return `None`.
   Process-chain findings come from the selected calls alone, and their
   `timeline_index` counts only those.
   The rest of the scan, such as counts, quarantined units and the next token, says
-  nothing of the earlier calls. Bootstrap, cut and older drain tokens do not look
-  back, so a chain that begins before their selection is not found; the
+  nothing of the earlier calls. A scan without a token does not look back, nor does the
+  first one with a token from before parts were read (`session_message:`). The
   [limits](opencode-live-ingestion.md#chains-that-began-before-the-overlap) are those
   of the CLI.
 - Resumed reads evaluate bounded windows and issue cut tokens until the
