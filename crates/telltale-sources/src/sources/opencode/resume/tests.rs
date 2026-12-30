@@ -11,6 +11,11 @@ fn positions_round_trip_through_canonical_token_text() {
             (SESSION_MESSAGE, 1900, true, Some(-1)),
         ),
         ("session_part:7", (SESSION_PART, 7, false, None)),
+        ("session_part:0", (SESSION_PART, 0, false, None)),
+        (
+            "session_part_earliest",
+            (SESSION_PART, i64::MIN, false, None),
+        ),
         (
             "session_part_window:1900:-1",
             (SESSION_PART, 1900, true, Some(-1)),
@@ -40,6 +45,9 @@ fn positions_round_trip_through_canonical_token_text() {
         "session_message_drain:5:1",
         "session_part:",
         "session_part:-1",
+        "session_part:-9223372036854775808",
+        "session_part_earliest:",
+        "session_part_earliest:0",
         "session_part_window:5",
         "session_part_window:5:6",
         "session_part_drain:5",
@@ -169,6 +177,21 @@ fn a_retired_part_position_still_decodes_but_resumes_nothing() {
     assert_eq!(resume(&[part]), bootstrap());
     let message = decode("session_message:7").unwrap();
     assert_eq!(resume(&[part, message]), resume(&[message]));
+}
+
+/// The earliest position reads what a history scan does. One at 0 is a place that a read
+/// reached, in scanner state too, so it keeps its overlap and its regression check.
+#[test]
+fn only_the_earliest_position_reads_all_history() {
+    let earliest = DESCRIPTOR.earliest();
+    let message = decode("session_message:9000000").unwrap();
+    assert_eq!(resume(&[earliest]), history());
+    assert_eq!(resume(&[message, earliest]), history());
+    let zero = resume(&[decode("session_part:0").unwrap()]);
+    assert_eq!(zero.options.message_resume_high_water, Some(0));
+    let start = Some(-OPENCODE_SQLITE_RESUME_OVERLAP_MS);
+    assert_eq!(zero.options.message_min_time_updated, start);
+    assert!(zero.looks_back);
 }
 
 #[test]

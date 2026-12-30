@@ -8,7 +8,7 @@ use rune::{El, col};
 use rune_kit::{Button, ButtonVariant, Kit};
 use serde::Deserialize;
 
-use super::{GRANTS, Page};
+use super::{GRANTS, Page, settings};
 use crate::app::{App, Confirm};
 use crate::cli::Output;
 use crate::events::inert_line;
@@ -49,8 +49,7 @@ pub(super) fn load(app: &mut App) {
 /// `None` while grants are off and there are none.
 pub(super) fn section(app: &App, k: &Kit) -> Option<El> {
     let page = app.page::<Page>();
-    page.settings.current()?;
-    let on = page.is_on(GRANTS);
+    let on = settings::applied(app, GRANTS)?.as_bool() == Some(true);
     if on && let Some(error) = &page.grants.error {
         let words = format!("The grants could not be read: {}", ui::plain(error));
         let section = col().w_full().gap(ui::NEAR).child(ui::heading(k, "Grants"));
@@ -135,7 +134,7 @@ fn revoke(app: &mut App, id: &str) {
     app.run(["hooks", "revoke", id], |app, output, tx| {
         match output.and_then(Output::text) {
             Ok(_) => app.notify("Grant revoked.", tx),
-            Err(reason) => app.fail(ui::plain(&reason), tx),
+            Err(reason) => app.fail(reason, tx),
         }
         load(app);
     });

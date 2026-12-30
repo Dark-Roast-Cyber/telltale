@@ -81,7 +81,7 @@ fn the_installed_telltale_has_every_setting_the_catalog_describes() {
 #[test]
 fn a_setting_this_app_does_not_know_still_appears() {
     let shown: Shown = serde_json::from_value(json!({"settings": {
-        "hooks.review.idle_timeout_secs": {"value": 120, "default": 60},
+        "watch.review.idle_timeout_secs": {"value": 120, "default": 60},
         "sandbox.enabled": {"value": true, "default": false, "origin": "default"},
         "sandbox.profile.enabled": {"value": true, "default": false},
     }}))
@@ -89,10 +89,10 @@ fn a_setting_this_app_does_not_know_still_appears() {
     let settings = join(shown, &[], &|_| None);
     let groups = view::groups(&settings, &[]);
     let titles: Vec<_> = groups.iter().map(|(title, _)| title.as_str()).collect();
-    assert_eq!(titles, ["Hooks", "Sandbox"]);
+    assert_eq!(titles, ["Scanning", "Sandbox"]);
     let labels: Vec<_> = settings.keys().map(|key| catalog::label(key)).collect();
-    assert_eq!(labels, ["Review idle timeout", "Enabled", "Profile"]);
-    let key = "hooks.review.idle_timeout_secs";
+    assert_eq!(labels, ["Enabled", "Profile", "Review idle timeout"]);
+    let key = "watch.review.idle_timeout_secs";
     let Control::Number {
         scale: Some(scale),
         optional: false,
@@ -175,12 +175,11 @@ fn a_search_finds_labels_and_keys() {
         find(&["heartbeat"]),
         ["events.health_heartbeat_interval_seconds"]
     );
-    assert_eq!(
-        find(&["hooks", "deny", "session"]),
-        ["hooks.thresholds.session_deny"]
-    );
-    assert!(find(&["no such setting"]).is_empty());
-    assert_eq!(find(&[]).len(), settings.len());
+    assert_eq!(find(&["scanning", "ms"]).len(), 2);
+    // Those have their home on another page.
+    assert!(find(&["hooks"]).is_empty() && find(&["community"]).is_empty());
+    let elsewhere = settings.keys().filter(|key| is_elsewhere(key)).count();
+    assert_eq!(find(&[]).len() + elsewhere, settings.len());
 }
 
 #[test]
@@ -211,6 +210,15 @@ fn the_queue_tells_what_is_not_sent() {
         "100 kept until the sink is configured again"
     );
     assert_eq!(words(json!({"pending_depth": 0})), "Nothing waiting");
+}
+
+#[test]
+fn a_queue_that_cannot_be_read_is_not_an_empty_one() {
+    let status = |health: &str| format!(r#"{{"durable_queue_health": {health}}}"#);
+    let queues = |health: &str| super::data::queues(&status(health));
+    assert_eq!(queues(r#"{"mode": "unavailable", "sinks": {}}"#), None);
+    assert!(queues(r#"{"mode": "durable", "sinks": {"a": {}}}"#).is_some());
+    assert_eq!(super::data::queues("no_native_health"), None);
 }
 
 /// A `telltale` that has the sample's settings, refuses `keep: 13` and sets
@@ -266,14 +274,14 @@ fn every_state_keeps_to_the_sizes() {
     use crate::look;
     let root = tempfile::tempdir().unwrap();
     let mut runtime = loaded(root.path());
-    look::check(&mut runtime, "settings-telltale");
+    look::check(&mut runtime, "settings-scanning");
     runtime.update(|app, _| {
-        change(app, "hooks.state_dir", json!("~/hooks"));
+        change(app, "diagnostics.path", json!("~/file"));
         let page = app.page_mut::<Page>();
         let groups = view::groups(page.settings.value.as_ref().unwrap(), &[]);
         page.expanded = groups.into_iter().map(|(title, _)| title).collect();
     });
-    look::check(&mut runtime, "undo-hooks.state_dir");
+    look::check(&mut runtime, "undo-diagnostics.path");
     runtime.update(|app, _| {
         let page = app.page_mut::<Page>();
         let outputs = page.outputs.value.get_or_insert_default();
@@ -307,20 +315,23 @@ fn every_control_ends_at_one_edge() {
 fn a_switch_saves_only_its_own_key() {
     let root = tempfile::tempdir().unwrap();
     let mut runtime = loaded(root.path());
-    let (x, y) = runtime.find("control-rules.community").unwrap();
+    let (x, y) = runtime.find("control-detections.process_chain").unwrap();
     runtime.pointer_down(x, y);
     runtime.pointer_up(x, y);
     runtime.frame(0.2);
     settle(&mut runtime);
     let written = managed(root.path());
     assert!(
-        written.ends_with("version: 1\nrules:\n  community: false\n"),
+        written.ends_with("version: 1\ndetections:\n  process_chain: false\n"),
         "{written}"
     );
     // The fake still reports the default: the page must say so.
     let page = runtime.state.page::<Page>();
-    assert!(page.errors["rules.community"].starts_with("Saved, but"));
-    assert_eq!(page.setting("rules.community").unwrap().value, json!(true));
+    assert!(page.errors["detections.process_chain"].starts_with("Saved, but"));
+    assert_eq!(
+        page.setting("detections.process_chain").unwrap().value,
+        json!(true)
+    );
 }
 
 #[cfg(unix)]
@@ -333,8 +344,23 @@ fn a_refused_change_keeps_the_draft_and_says_why() {
     settle(&mut runtime);
     let page = runtime.state.page::<Page>();
     assert_eq!(page.drafts[key], json!(13));
-    assert_eq!(page.errors[key], "Keep is unlucky");
+    assert_eq!(page.errors[key], "Not saved: Keep is unlucky");
     assert!(managed(root.path()).is_empty());
+    runtime.frame(1.0);
+    let elements = runtime.elements();
+    let name = |key: &str| {
+        let mut all = elements.iter();
+        all.find(|at| at.key.as_deref() == Some(key))?.label.clone()
+    };
+    let label = catalog::label(key);
+    let named = [
+        name("again-log_rotation.keep"),
+        name("undo-log_rotation.keep"),
+    ];
+    assert_eq!(
+        named,
+        ["Try again", "Undo"].map(|word| Some(format!("{word}: {label}")))
+    );
     runtime.update(|app, _| undo(app, key));
     let page = runtime.state.page::<Page>();
     assert!(page.drafts.is_empty() && page.errors.is_empty());
@@ -366,33 +392,33 @@ fn a_value_that_applies_anyway_is_taken_out_of_the_file() {
 fn a_path_must_be_complete() {
     let root = tempfile::tempdir().unwrap();
     let mut runtime = loaded(root.path());
-    runtime.update(|app, _| change(app, "hooks.state_dir", json!("~/hooks")));
+    runtime.update(|app, _| change(app, "diagnostics.path", json!("~/file")));
     let page = runtime.state.page::<Page>();
-    assert!(page.errors.contains_key("hooks.state_dir") && page.saving.is_none());
+    assert!(page.errors.contains_key("diagnostics.path") && page.saving.is_none());
 
-    runtime.update(|app, _| retry(app, "hooks.state_dir"));
+    runtime.update(|app, _| retry(app, "diagnostics.path"));
     let page = runtime.state.page::<Page>();
-    assert!(page.errors.contains_key("hooks.state_dir") && page.saving.is_none());
+    assert!(page.errors.contains_key("diagnostics.path") && page.saving.is_none());
 
     // It also replaces a complete path that still waits for its turn.
     runtime.update(|app, _| {
         change(app, "log_rotation.keep", json!(9));
-        change(app, "hooks.state_dir", json!("/full"));
-        change(app, "hooks.state_dir", json!("relative"));
+        change(app, "diagnostics.path", json!("/full"));
+        change(app, "diagnostics.path", json!("relative"));
     });
     settle(&mut runtime);
     let written = managed(root.path());
-    assert!(written.contains("keep: 9") && !written.contains("state_dir"));
+    assert!(written.contains("keep: 9") && !written.contains("path: /"));
 
     runtime.update(|app, _| {
         let page = app.page_mut::<Page>();
-        page.tab = Tab::Telltale;
-        page.search = TextEdit::new("hooks.state_dir");
+        page.tab = Tab::Scanning;
+        page.search = TextEdit::new("diagnostics.path");
     });
     runtime.frame(1.0);
     runtime.frame(2.0);
-    assert!(runtime.find("undo-hooks.state_dir").is_some());
-    assert!(runtime.find("again-hooks.state_dir").is_none());
+    assert!(runtime.find("undo-diagnostics.path").is_some());
+    assert!(runtime.find("again-diagnostics.path").is_none());
 }
 
 #[cfg(unix)]
@@ -414,4 +440,184 @@ fn saved_changes_restart_the_monitor_once() {
     });
     let written = managed(root.path());
     assert!(written.contains("keep: 8") && written.contains("emit_activity: true"));
+    // Monitoring does not read what is about hooks.
+    runtime.update(|app, _| change(app, "hooks.on_error", json!("deny")));
+    crate::app::testing::settle(&mut runtime, |app| {
+        app.page::<Page>().saving.is_none() && managed(root.path()).contains("on_error")
+    });
+    assert!(watching(&runtime.state) && starts().lines().count() == 2);
+}
+
+/// What is typed counts as entered when the field goes, as when it loses the
+/// focus.
+#[cfg(unix)]
+#[test]
+fn what_was_typed_is_not_lost_by_leaving() {
+    type Leave = fn(&mut App, &mut Tx);
+    let leaves: [(&str, Leave); 3] = [
+        ("tab", |app, tx| show(app, Tab::Outputs, tx)),
+        ("page", |app, tx| app.open("rules", tx)),
+        ("quit", |app, tx| app.leave(tx, |_, _| {})),
+    ];
+    let fields = [
+        ("diagnostics.path", "/typed", "path: /typed"),
+        ("log_rotation.keep", "7", "keep: 57"),
+    ];
+    for ((way, leave), (key, typed, saved)) in leaves
+        .into_iter()
+        .flat_map(|leave| fields.map(|field| (leave, field)))
+    {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = loaded(root.path());
+        runtime.update(|app, _| app.page_mut::<Page>().search = TextEdit::new(key));
+        runtime.frame(1.0);
+        runtime.frame(2.0);
+        runtime.click(&format!("control-{key}"));
+        runtime.key(rune::Key::End.into());
+        runtime.key(rune::Key::Text(typed.into()).into());
+        runtime.frame(3.0);
+        runtime.update(leave);
+        runtime.frame(4.0);
+        crate::app::testing::settle_all(&mut runtime);
+        let written = managed(root.path());
+        assert!(written.contains(saved), "{way}, {key}: {written}");
+    }
+}
+
+/// Types `text` at the end of the field of `key`.
+#[cfg(unix)]
+fn type_in(runtime: &mut Runtime<App>, key: &str, text: &str) {
+    runtime.update(|app, _| app.page_mut::<Page>().search = TextEdit::new(key));
+    runtime.frame(1.0);
+    runtime.frame(2.0);
+    runtime.click(&format!("control-{key}"));
+    runtime.key(rune::Key::End.into());
+    runtime.key(rune::Key::Text(text.into()).into());
+    runtime.frame(3.0);
+}
+
+/// `keep: 13` is refused by the stand-in, `~/x` by the app itself.
+#[cfg(unix)]
+const REFUSED: [(&str, &str, &str); 2] = [
+    ("log_rotation.keep", "13", "Keep is unlucky"),
+    ("diagnostics.path", "~/x", "Use a full path"),
+];
+
+#[cfg(unix)]
+#[test]
+fn a_change_refused_after_leaving_its_row_is_told_by_name() {
+    type Leave = fn(&mut App, &mut Tx);
+    let leaves: [(&str, Leave); 2] = [
+        ("tab", |app, tx| show(app, Tab::Outputs, tx)),
+        ("page", |app, tx| app.open("rules", tx)),
+    ];
+    for ((way, leave), (key, typed, reason)) in leaves
+        .into_iter()
+        .flat_map(|leave| REFUSED.map(|field| (leave, field)))
+    {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = loaded(root.path());
+        if key == "log_rotation.keep" {
+            // The field holds the default 5; without it 13 can be typed.
+            runtime.update(|app, _| change(app, key, json!(1)));
+            settle(&mut runtime);
+            runtime.update(|app, _| {
+                let page = app.page_mut::<Page>();
+                page.errors.clear();
+                page.settings
+                    .value
+                    .as_mut()
+                    .unwrap()
+                    .get_mut(key)
+                    .unwrap()
+                    .value = json!(1);
+            });
+        }
+        type_in(&mut runtime, key, typed.strip_prefix('1').unwrap_or(typed));
+        runtime.update(leave);
+        crate::app::testing::settle_all(&mut runtime);
+        runtime.frame(9.0);
+        let says = crate::app::testing::says(&runtime);
+        let label = catalog::label(key);
+        let told = says
+            .split(" | ")
+            .any(|text| text.contains(&label) && text.contains(reason));
+        assert!(told, "{way}, {key}: {says}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn quitting_waits_for_a_typed_value_and_shows_a_refused_one_once() {
+    use crate::app::testing::{has_quit, quits, says, settle_all};
+    for (key, value, reason) in [
+        ("log_rotation.keep", json!(13), "Keep is unlucky"),
+        ("diagnostics.path", json!("~/x"), "Use a full path"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = loaded(root.path());
+        runtime.update(|app, tx| {
+            change(app, key, value);
+            app.open("rules", tx);
+        });
+        assert!(!quits(&mut runtime), "{key}");
+        settle_all(&mut runtime);
+        assert!(!has_quit(&mut runtime), "{key}, by itself");
+        for step in 1..=10 {
+            runtime.frame(1.0 + f64::from(step) * 0.2);
+        }
+        let shown = says(&runtime);
+        assert!(shown.contains(&format!("Not saved: {reason}")), "{shown}");
+        assert!(runtime.find(&format!("undo-{key}")).is_some());
+        assert!(quits(&mut runtime), "{key}, the second time");
+    }
+    // What is fine only has to be saved.
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = loaded(root.path());
+    type_in(&mut runtime, "diagnostics.path", "/typed");
+    assert!(!quits(&mut runtime));
+    settle_all(&mut runtime);
+    assert!(managed(root.path()).contains("path: /typed"));
+    assert!(has_quit(&mut runtime), "by itself");
+    // So is what is typed during the wait.
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = loaded(root.path());
+    runtime.update(|app, _| change(app, "log_rotation.keep", json!(4)));
+    assert!(!quits(&mut runtime));
+    type_in(&mut runtime, "diagnostics.path", "~/x");
+    settle_all(&mut runtime);
+    assert!(!has_quit(&mut runtime));
+    assert!(says(&runtime).contains("Not saved: Use a full path"));
+    // And what is no number is not dropped without a word.
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = loaded(root.path());
+    type_in(&mut runtime, "log_rotation.keep", "x");
+    assert!(!quits(&mut runtime));
+    assert!(says(&runtime).contains("Not saved: "));
+    // Other text is told, too.
+    type_in(&mut runtime, "log_rotation.keep", "y");
+    assert!(!quits(&mut runtime));
+    assert!(quits(&mut runtime));
+}
+
+/// A field that has the focus but was not typed in follows a newer value.
+#[cfg(unix)]
+#[test]
+fn an_untouched_field_does_not_write_its_old_value_back() {
+    for (key, newer) in [
+        ("log_rotation.keep", json!(8)),
+        ("diagnostics.path", json!("/newer")),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = loaded(root.path());
+        type_in(&mut runtime, key, "");
+        let mut shown: Value = serde_json::from_str(SAMPLE).unwrap();
+        shown["settings"][key]["value"] = newer;
+        std::fs::write(root.path().join("shown.json"), shown.to_string()).unwrap();
+        runtime.update(|app, _| load(app));
+        settle(&mut runtime);
+        runtime.update(|app, tx| app.open("rules", tx));
+        let drafts = &runtime.state.page::<Page>().drafts;
+        assert!(drafts.is_empty(), "{key}: {drafts:?}");
+    }
 }

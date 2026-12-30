@@ -2,15 +2,14 @@
 
 use std::sync::Arc;
 
-use rune::{El, TextStyle, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, Kit, SegmentedControl, glyphs};
+use rune::{El, TextStyle, Tx, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, Kit, LinkVariant, SegmentedControl};
 use time::{Duration, OffsetDateTime};
 
 use super::findings::{self, Severities, Target};
-use super::{Feature, Group, Pages};
+use super::{Feature, Group, Pages, agents};
 use crate::app::App;
 use crate::events::{self, Finding, Health, Severity, Window};
-use crate::harness::agent_name;
 use crate::monitor::MonitorState;
 use crate::ui::{self, icons};
 
@@ -28,11 +27,7 @@ pub static FEATURE: Feature = Feature {
 };
 
 const RECENT: usize = 5;
-const CHART_HEIGHT: f32 = 72.0;
-const BAR_WIDTH: f32 = 12.0;
-/// A bar of this many findings is the lowest that fills the chart, so that few
-/// findings look like few.
-const LEAST_SCALE: usize = 4;
+const NO_SESSIONS: &str = "No agent sessions found";
 /// Without live monitoring, a scan older than this leaves a gap.
 const STALE: Duration = Duration::days(1);
 
@@ -48,11 +43,15 @@ fn init(pages: &mut Pages) {
 
 fn open(app: &mut App, _: &mut Tx) {
     events::load_rules(app);
+    // It may have been mended outside this app.
+    if app.events.refused().is_some() {
+        events::check_config(app);
+    }
 }
 
 fn actions(app: &App, k: &Kit, _: &mut Vec<El>) -> El {
     // The first run has its own button in the middle of the page.
-    if is_first_run(app) {
+    if is_first_run(app) && problems(app, k).is_empty() {
         return el();
     }
     scan_button(app, k, ButtonVariant::Neutral)
@@ -74,17 +73,8 @@ pub(super) fn scan_button(app: &App, k: &Kit, variant: ButtonVariant) -> El {
 }
 
 fn is_first_run(app: &App) -> bool {
-    app.events.ready && app.events.health.is_none() && app.events.findings().len() == 0
-}
-
-/// Findings of each severity, in the order of [`Severity::ALL`].
-type Counts = [usize; Severity::ALL.len()];
-
-/// How many of `counts` are high or critical.
-fn urgent(counts: &Counts) -> usize {
-    let severities = Severity::ALL.iter().zip(counts);
-    let urgent = severities.filter(|(severity, _)| **severity >= Severity::High);
-    urgent.map(|(_, count)| count).sum()
+    let events = &app.events;
+    events.ready && events.health.is_none() && events.findings().len() == 0
 }
 
 /// The findings that count in a window, newest first: not the suppressed ones.
@@ -106,84 +96,138 @@ fn leading<'a>(findings: impl Iterator<Item = &'a Arc<Finding>>) -> Vec<&'a Arc<
     leading
 }
 
-/// The findings of a window, counted.
-#[derive(Debug, PartialEq, Eq)]
-struct Tally {
-    severities: Counts,
-    /// One for each hour, six hours or day, oldest first.
-    bars: Vec<Counts>,
-}
+/// How many findings there are of each severity, in the order of
+/// [`Severity::ALL`].
+type Tally = [usize; Severity::ALL.len()];
 
-impl Tally {
-    fn of<'a>(
-        findings: impl Iterator<Item = &'a Arc<Finding>>,
-        window: Window,
-        now: OffsetDateTime,
-    ) -> Self {
-        let bars = match window {
-            Window::Day => 24,
-            Window::Week => 28,
-            Window::Month => 30,
-        };
-        let mut tally = Self {
-            severities: Default::default(),
-            bars: vec![Counts::default(); bars],
-        };
-        let length = window.duration().whole_seconds() / bars as i64;
-        for finding in counted(findings, window, now) {
-            // A clock that ran ahead still counts as now.
-            let age = (now - finding.at).whole_seconds().max(0);
-            let severity = Severity::ALL
-                .iter()
-                .position(|severity| *severity == finding.severity)
-                .unwrap_or_default();
-            tally.severities[severity] += 1;
-            tally.bars[bars - 1 - (age / length) as usize][severity] += 1;
-        }
-        tally
+fn tally<'a>(findings: impl Iterator<Item = &'a Arc<Finding>>) -> Tally {
+    let mut tally = Tally::default();
+    for finding in findings {
+        let mut severities = Severity::ALL.iter();
+        let severity = severities.position(|severity| *severity == finding.severity);
+        tally[severity.unwrap_or_default()] += 1;
     }
-
-    fn urgent(&self) -> usize {
-        urgent(&self.severities)
-    }
+    tally
 }
 
 fn view(app: &App, k: &Kit, _: &mut Vec<El>) -> El {
     if !app.events.is_shown_whole() {
         return ui::reading_events(app, k);
     }
+    let problems = problems(app, k);
     if is_first_run(app) {
-        return ui::empty(
-            k,
-            "No scans yet",
-            "Telltale reads your agents' sessions on this computer and reports risky activity.",
-            Some(scan_button(app, k, ButtonVariant::Contrast)),
-        );
+        return first_run(app, k, problems);
     }
     let window = app.page::<Page>().window;
     let now = OffsetDateTime::now_utc();
-    let tally = Tally::of(app.events.findings(), window, now);
-    let mut content = col()
-        .gap(ui::SECTION)
-        .child(headline(app, k, &tally))
-        .child(
-            col()
-                .w_full()
-                .gap(ui::NEAR)
-                .child(counts(k, &tally, window))
-                .child(chart(k, &tally, window)),
-        );
-    let recent = leading(counted(app.events.findings(), window, now));
-    if !recent.is_empty() {
-        let rows = recent
+    let findings = || counted(app.events.findings(), window, now);
+    let mut content = col().gap(ui::SECTION).children(problems).child(headline(
+        app,
+        k,
+        tally(findings()),
+        window,
+    ));
+    let leading = leading(findings().filter(|finding| finding.severity >= Severity::Medium));
+    if let Some(first) = leading.first() {
+        let title = if first.is_urgent() {
+            "Most serious"
+        } else {
+            "Latest"
+        };
+        let all = ui::link("All findings")
+            .variant(LinkVariant::Muted)
+            .on_press(move |app: &mut App, tx: &mut Tx| {
+                findings::show(app, Target::Filter(Severities::Any, Some(window)), tx);
+            })
+            .build(k)
+            .key("overview-all");
+        let head = row().w_full().center_y().justify_between();
+        let head = head.child(ui::heading(k, title)).child(all);
+        let rows = leading
             .into_iter()
-            .map(|finding| recent_row(app, k, finding));
-        content = content.child(ui::section(k, "Recent findings", rows));
-    }
-    if let Some(health) = &app.events.health {
-        content = content.child(coverage(k, health));
+            .map(|finding| leading_row(app, k, finding));
+        // The words of a row start and end where the others do.
+        let rows = col().mx(-ui::INSET).children(rows);
+        content = content.child(col().w_full().gap(ui::TIGHT).child(head).child(rows));
     }
     ui::page(k, "overview-page", content)
+}
+
+/// Before anything was ever scanned.
+fn first_run(app: &App, k: &Kit, problems: Vec<El>) -> El {
+    if !problems.is_empty() {
+        return ui::page(
+            k,
+            "overview-page",
+            col().gap(ui::SECTION).children(problems),
+        );
+    }
+    let scan = scan_button(app, k, ButtonVariant::Contrast);
+    if app.scanning || app.monitor.is_on() {
+        return ui::empty(
+            k,
+            "Checking your agents' sessions",
+            "Risky activity shows up here.",
+            app.scanning.then_some(scan),
+        );
+    }
+    let (title, about) = match app.events.scanned {
+        Some(_) => ("The scan finished", "It has no report here."),
+        None => (
+            "No scans yet",
+            "Telltale reads your agents' sessions on this computer and reports risky activity.",
+        ),
+    };
+    let about = match unchecked(app) {
+        Some(unchecked) => &format!("{about} {unchecked}."),
+        None => about,
+    };
+    ui::empty(k, title, about, Some(scan))
+}
+
+/// What keeps Telltale from checking, or this app from knowing it.
+fn problems(app: &App, k: &Kit) -> Vec<El> {
+    let mut problems = Vec::new();
+    if app.events.blocked {
+        problems.push(blocked(k));
+    }
+    if let Some(Some(refusal)) = app.events.config.current() {
+        let reason = &refusal.reason;
+        problems.push(ui::config_problem(k, "overview-files", reason, None));
+        // Then it is why the others failed, too.
+        if !refusal.only_hooks {
+            return problems;
+        }
+    }
+    let again = || Button::new("Try again").variant(ButtonVariant::Neutral);
+    let stopped = match &app.monitor.state {
+        MonitorState::Failed(reason) => Some(reason),
+        _ => None,
+    };
+    if let Some(reason) = stopped {
+        let title = "Live monitoring stopped, so new activity is not checked";
+        let again = again().on_press(App::start_monitor);
+        let again = again.build(k).key("overview-again");
+        problems.push(ui::problem(k, title, &ui::plain(reason), [again]));
+    }
+    if let Some(reason) = app.scan_problem.as_ref().filter(|it| stopped != Some(it)) {
+        let again = again().on_press(App::scan).build(k).key("scan-again");
+        let problem = ui::problem(k, "The scan failed", &ui::plain(reason), [again]);
+        problems.push(problem.key("scan-problem"));
+    }
+    problems
+}
+
+/// Says that whether the configuration loads is not known.
+fn unchecked(app: &App) -> Option<&'static str> {
+    let is_unknown = app.events.config.error.is_some();
+    is_unknown.then_some("The configuration could not be checked")
+}
+
+/// Says that what this app shows of the findings can be old.
+pub(super) fn blocked(k: &Kit) -> El {
+    let title = "New findings cannot be read";
+    ui::problem(k, title, events::BLOCKED, []).key("journal-problem")
 }
 
 /// The size of the one thing on the page to read first.
@@ -195,51 +239,21 @@ fn large(k: &Kit) -> TextStyle {
     }
 }
 
-fn headline(app: &App, k: &Kit, tally: &Tally) -> El {
-    let window = app.page::<Page>().window;
-    let urgent = tally.urgent();
-    let health = app.events.health.as_ref();
-    let (glyph, color, title) = if urgent > 0 {
-        let worst = if tally.severities[0] > 0 {
-            Severity::Critical
-        } else {
-            Severity::High
-        };
-        let verb = if urgent == 1 { "needs" } else { "need" };
-        (
-            &glyphs::WARNING,
-            ui::severity_color(k, worst),
-            format!("{} {verb} attention", ui::count(urgent, "finding")),
-        )
-    } else if health.is_some_and(|health| !health.ok || health.errors > 0) {
-        (
-            &glyphs::WARNING,
-            ui::severity_color(k, Severity::Medium),
-            "The last scan had errors".to_owned(),
-        )
-    } else {
-        (
-            &glyphs::CIRCLE_CHECK,
-            k.c.icon_muted,
-            "Nothing urgent".to_owned(),
-        )
-    };
-    let coverage = if app.monitor.is_on() {
-        "Live monitoring is on".to_owned()
-    } else if matches!(app.monitor.state, MonitorState::Failed(_)) {
-        "Live monitoring stopped with an error".to_owned()
-    } else {
-        match health {
-            Some(health) if OffsetDateTime::now_utc() - health.at > STALE => {
-                format!(
-                    "Last scan {}, so newer activity is missing",
-                    ui::ago_words(health.at)
-                )
-            }
-            Some(health) => format!("Last scan {}", ui::ago_words(health.at)),
-            None => "No scan recorded".to_owned(),
-        }
-    };
+fn headline(app: &App, k: &Kit, tally: Tally, window: Window) -> El {
+    let title = text(title(app.events.health.as_ref(), tally, window))
+        .role("heading")
+        .font(large(k))
+        .color(k.c.text_base)
+        .wrap();
+    let words = col()
+        .key("overview-headline")
+        .grow(1.0)
+        .min_w(240.0)
+        .gap(ui::HAIR)
+        .child(title)
+        .children(others(k, tally, window))
+        .children(nothing_to_check(app, k, tally))
+        .child(quiet(k, freshness(app)).wrap());
     let labels = Window::ALL.map(Window::label);
     let current = Window::ALL.iter().position(|other| *other == window);
     let windows = SegmentedControl::new(&labels, current)
@@ -250,217 +264,135 @@ fn headline(app: &App, k: &Kit, tally: &Tally) -> El {
             app.page_mut::<Page>().window = Window::ALL[index];
         })
         .build(k);
-    let mut state = row()
-        .key("overview-headline")
-        .grow(1.0)
-        .min_w(240.0)
-        .gap(ui::INSET)
-        .center_y()
-        .child(icon(glyph, k.text_size(24.0)).color(color))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .child(
-                    text(title)
-                        .role("heading")
-                        .font(large(k))
-                        .color(k.c.text_base)
-                        .wrap(),
-                )
-                .child(text(coverage).font(k.ty.ui).color(k.c.text_muted).wrap()),
-        );
-    if urgent > 0 {
-        state = state
-            .role("button")
-            .focusable(true)
-            .radius(k.radius.md)
-            .on_press(move |app: &mut App, tx: &mut Tx| {
-                findings::show(app, Target::Filter(Severities::Urgent, Some(window)), tx);
-            });
-    }
     row()
         .w_full()
         .flex_wrap()
         .gap(ui::INSET)
-        .center_y()
-        .child(state)
+        .child(words)
         .child(windows)
 }
 
-/// The number of findings by severity; each opens its findings.
-fn counts(k: &Kit, tally: &Tally, window: Window) -> El {
-    let tiles = Severity::ALL
-        .into_iter()
-        .zip(tally.severities)
-        .map(|(severity, count)| {
-            let ink = if count > 0 {
-                k.c.text_base
-            } else {
-                k.c.text_faint
-            };
-            col()
-                .key(format!("overview-{}", severity.label()))
-                .role("button")
-                .label(format!(
-                    "{}: {}",
-                    severity.label(),
-                    ui::count(count, "finding")
-                ))
-                .focusable(true)
-                .grow(1.0)
-                .min_w(0.0)
-                .padding(ui::INSET)
-                .gap(ui::HAIR)
-                .radius(k.radius.lg)
-                .fill(k.c.layer_01)
-                .border(1.0, k.c.border_weak)
-                .hover(k.c.hover)
-                .on_press(move |app: &mut App, tx: &mut Tx| {
-                    let only = Severities::Only(severity);
-                    findings::show(app, Target::Filter(only, Some(window)), tx);
-                })
-                .child(text(count.to_string()).font(large(k)).color(ink))
-                .child(ui::severity(k, severity))
-        });
-    // Without room for all five in a line: three, and two below.
-    let mut tiles: Vec<El> = tiles.collect();
-    let rest = tiles.split_off(3);
-    let line = |tiles: Vec<El>| {
-        let count = tiles.len() as f32;
-        row()
-            .min_w(count * k.text_size(84.0) + (count - 1.0) * ui::NEAR)
-            .grow(count)
-            .gap(ui::NEAR)
-            .children(tiles)
+fn quiet(k: &Kit, words: impl Into<String>) -> El {
+    text(words.into()).font(k.ty.ui).color(k.c.text_muted)
+}
+
+/// The answer in one line.
+fn title(health: Option<&Health>, tally: Tally, window: Window) -> String {
+    let [critical, high, ..] = tally;
+    match (critical, high) {
+        (0, 0) => match health {
+            // What it missed may be urgent.
+            Some(health) if health.has_errors() => "The last scan had errors".into(),
+            _ if tally.iter().any(|count| *count > 0) => "Nothing urgent".into(),
+            Some(health) if health.sessions() == 0 => NO_SESSIONS.into(),
+            _ => format!("Nothing found in {}", window.label()),
+        },
+        (critical, 0) => ui::count(critical, "critical finding"),
+        (0, high) => ui::count(high, "high finding"),
+        (critical, high) => format!("{critical} critical and {high} high findings"),
+    }
+}
+
+/// The counts the title leaves out: "Also 37 medium and 3 low".
+fn others(k: &Kit, tally: Tally, window: Window) -> Option<El> {
+    let counts = Severity::ALL.into_iter().zip(tally).skip(2);
+    let counts: Vec<_> = counts.filter(|(_, count)| *count > 0).collect();
+    let last = counts.len().checked_sub(1)?;
+    let is_first = tally[..2] == [0, 0];
+    let mut line = row().flex_wrap();
+    for (index, (severity, count)) in counts.into_iter().enumerate() {
+        let before = match index {
+            0 if is_first => "",
+            0 => "Also\u{a0}",
+            _ if index == last => "\u{a0}and\u{a0}",
+            _ => ",\u{a0}",
+        };
+        let words = format!("{count} {}", severity.label().to_lowercase());
+        let link = ui::link(words)
+            .variant(LinkVariant::Muted)
+            .on_press(move |app: &mut App, tx: &mut Tx| {
+                let only = Severities::Only(severity);
+                findings::show(app, Target::Filter(only, Some(window)), tx);
+            })
+            .build(k)
+            .key(format!("overview-{}", severity.label()));
+        let before = (!before.is_empty()).then(|| quiet(k, before));
+        line = line.children(before).child(link);
+    }
+    Some(line)
+}
+
+/// What to do about [`NO_SESSIONS`].
+fn nothing_to_check(app: &App, k: &Kit, tally: Tally) -> Option<El> {
+    let health = app.events.health.as_ref()?;
+    if health.has_errors() || health.sessions() > 0 || tally != Tally::default() {
+        return None;
+    }
+    let words = quiet(
+        k,
+        "Use an agent that Telltale can check, then scan again.\u{a0}",
+    );
+    let agents = app.available(&agents::FEATURE).then(|| {
+        ui::link("See which agents")
+            .variant(LinkVariant::Muted)
+            .on_press(|app: &mut App, tx: &mut Tx| app.open(agents::FEATURE.id, tx))
+            .build(k)
+            .key("overview-agents")
+    });
+    Some(row().flex_wrap().child(words).children(agents))
+}
+
+/// How new the answer is, and what it can lack.
+fn freshness(app: &App) -> String {
+    let mut words = scanned(app);
+    if let Some(unchecked) = unchecked(app) {
+        words.push_str(&format!(". {unchecked}"));
+    }
+    words
+}
+
+fn scanned(app: &App) -> String {
+    let health = app.events.health.as_ref();
+    let mut words = match (&app.monitor.state, health) {
+        (MonitorState::Watching, _) => "Live monitoring is on".to_owned(),
+        (MonitorState::Starting, _) => "Live monitoring is starting".to_owned(),
+        (_, None) => match app.events.scanned {
+            Some(at) => format!("Last scan {}", ui::ago_words(at)),
+            None => "No scan recorded".into(),
+        },
+        (_, Some(health)) => {
+            let sessions = ui::count(health.sessions(), "session");
+            format!("Last scan {}, {sessions}", ui::ago_words(health.at))
+        }
     };
-    row()
-        .w_full()
-        .flex_wrap()
-        .gap(ui::NEAR)
-        .child(line(tiles))
-        .child(line(rest))
+    let Some(health) = health else { return words };
+    if health.has_errors() {
+        let what = match health.errors {
+            0 => "a problem".to_owned(),
+            errors => ui::count(errors as usize, "error"),
+        };
+        let scan = if app.monitor.is_on() {
+            "The last scan"
+        } else {
+            "It"
+        };
+        words.push_str(&format!(
+            ". {scan} had {what}, so some activity can be missing"
+        ));
+    }
+    if !app.monitor.is_on() && OffsetDateTime::now_utc() - health.at > STALE {
+        words.push_str(". Newer activity is not checked");
+    }
+    words
 }
 
-/// How high `count` findings are drawn when the highest bar has `most`.
-fn bar_height(count: usize, most: usize) -> f32 {
-    (CHART_HEIGHT * count as f32 / most.max(LEAST_SCALE) as f32).max(2.0)
-}
-
-/// Findings over time, the worst at the foot of each bar. The tiles above are
-/// the legend.
-fn chart(k: &Kit, tally: &Tally, window: Window) -> El {
-    let sums = tally.bars.iter().map(|bar| bar.iter().sum::<usize>());
-    let most = sums.max().unwrap_or_default();
-    let span = match window {
-        Window::Day => "hour",
-        Window::Week => "6 hours",
-        Window::Month => "day",
-    };
-    let bars = tally
-        .bars
-        .iter()
-        .rev()
-        .zip(0..)
-        .map(|(bar, age): (_, usize)| {
-            let total = bar.iter().sum();
-            let urgent = urgent(bar);
-            let when = match (window, age) {
-                (_, 0) => format!("Last {span}"),
-                (Window::Day, _) => format!("{age}h ago"),
-                (Window::Week, _) if age < 4 => format!("{}h ago", age * 6),
-                (Window::Week, _) if age % 4 == 0 => format!("{}d ago", age / 4),
-                (Window::Week, _) => format!("{}d {}h ago", age / 4, age % 4 * 6),
-                (Window::Month, _) => format!("{age}d ago"),
-            };
-            let mut about = format!("{when}: {}", ui::count(total, "finding"));
-            if urgent > 0 {
-                about.push_str(&format!(", {urgent} high or critical"));
-            }
-            let parts = Severity::ALL.into_iter().zip(bar).rev();
-            let parts = parts.filter(|(_, count)| **count > 0);
-            let parts = parts.map(|(severity, count)| {
-                el().w_full()
-                    .h(bar_height(*count, most))
-                    .fill(ui::severity_color(k, severity))
-            });
-            // The full height takes the pointer, so an empty bar explains itself.
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .h_full()
-                .justify_end()
-                .items_center()
-                .help(about)
-                .child(col().w_full().max_w(BAR_WIDTH).children(parts))
-        });
-    let mut bars: Vec<El> = bars.collect();
-    bars.reverse();
-    let total: usize = tally.severities.iter().sum();
-    let side = || row().grow(1.0).flex_basis(0.0);
-    col()
-        .key("overview-chart")
-        .role("img")
-        .label(format!(
-            "{} in {}, {} high or critical",
-            ui::count(total, "finding"),
-            window.label(),
-            tally.urgent()
-        ))
-        .w_full()
-        .padding(ui::INSET)
-        .gap(ui::NEAR)
-        .radius(k.radius.lg)
-        .fill(k.c.layer_01)
-        .border(1.0, k.c.border_weak)
-        .child(
-            col()
-                .w_full()
-                .child(row().w_full().h(CHART_HEIGHT).gap(ui::HAIR).children(bars))
-                .child(ui::line_across(k)),
-        )
-        .child(
-            // Equal sides keep the middle one in the middle.
-            row()
-                .w_full()
-                .child(side().child(ui::small(k, format!("{} ago", window.label()))))
-                .child(ui::small(k, format!("Peak {most} per {span}")))
-                .child(side().justify_end().child(ui::small(k, "Now"))),
-        )
-}
-
-fn recent_row(app: &App, k: &Kit, finding: &Arc<Finding>) -> El {
+fn leading_row(app: &App, k: &Kit, finding: &Arc<Finding>) -> El {
     let id = finding.id().to_owned();
-    ui::finding(k, finding, app.events.rules())
-        .key(format!("recent-{id}"))
-        .role("button")
-        .focusable(true)
-        .hover(k.c.hover)
+    ui::opens(k, ui::finding(k, finding, app.events.rules(), false))
+        .key(format!("leading-{id}"))
         .on_press(move |app: &mut App, tx: &mut Tx| {
             findings::show(app, Target::Finding(id.clone()), tx);
         })
-}
-
-fn coverage(k: &Kit, health: &Health) -> El {
-    let value = |value: String| text(value).font(k.ty.ui).color(k.c.text_muted);
-    let sources = health
-        .sources
-        .iter()
-        .filter(|(_, count)| **count > 0)
-        .map(|(client, count)| format!("{} {count}", agent_name(client)));
-    let sources: Vec<_> = sources.collect();
-    let total: u32 = health.sources.values().sum();
-    let mut errors = value(health.errors.to_string());
-    if health.errors > 0 {
-        errors = errors.color(k.c.danger.fg);
-    }
-    let rows = [
-        ui::setting(k, "Finished", "", value(ui::local_time(health.at))),
-        ui::setting(k, "Sessions", &sources.join(", "), value(total.to_string())),
-        ui::setting(k, "Rules", "", value(health.rules.to_string())),
-        ui::setting(k, "Errors", "", errors),
-    ];
-    ui::section(k, "Last scan", rows)
 }
 
 #[cfg(test)]

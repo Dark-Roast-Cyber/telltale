@@ -55,6 +55,9 @@ pub(crate) const DESCRIPTOR: ResumeDescriptor = ResumeDescriptor::new(
 /// that do not know `session_part` reject its words.
 const SESSION_PART_COORDINATE: &str = "session_part:";
 const SESSION_PART_WINDOW_COORDINATE: &str = "session_part_window:";
+/// The whole position of [`ResumePosition::earliest`]. No checkpoint can say it: messages
+/// can be dated 0, and a position there still has its regression check.
+const SESSION_PART_EARLIEST: &str = "session_part_earliest";
 const SESSION_MESSAGE_COORDINATE: &str = "session_message:";
 /// Older cut tokens lack the raw cut; replay their overlap on upgrade.
 const SESSION_MESSAGE_DRAIN_COORDINATE: &str = "session_message_drain:";
@@ -93,6 +96,9 @@ fn resume(positions: &[ResumePosition]) -> SourceRead {
     let Some(position) = parts.or(messages) else {
         return bootstrap();
     };
+    if position == ResumePosition::earliest(SESSION_PART) {
+        return history();
+    }
     let newest = messages.map_or(position.checkpoint, |messages| {
         position.checkpoint.max(messages.checkpoint)
     });
@@ -117,6 +123,9 @@ fn resume(positions: &[ResumePosition]) -> SourceRead {
 }
 
 fn encode(position: ResumePosition) -> String {
+    if position == ResumePosition::earliest(SESSION_PART) {
+        return SESSION_PART_EARLIEST.to_owned();
+    }
     let checkpoint = position.checkpoint;
     match (position.stream, position.continue_after) {
         (SESSION_PART, Some(cut)) => format!("{SESSION_PART_WINDOW_COORDINATE}{checkpoint}:{cut}"),
@@ -135,6 +144,9 @@ fn encode(position: ResumePosition) -> String {
 /// Checkpoints are canonical non-negative decimals. A raw cut is a canonical
 /// signed decimal no higher than its checkpoint.
 fn decode(text: &str) -> Option<ResumePosition> {
+    if text == SESSION_PART_EARLIEST {
+        return Some(ResumePosition::earliest(SESSION_PART));
+    }
     let canonical = |text: &str| {
         text.parse::<i64>()
             .ok()

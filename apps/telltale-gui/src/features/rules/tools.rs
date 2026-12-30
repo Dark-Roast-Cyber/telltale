@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use super::Page;
 use crate::app::{App, NoticeId};
-use crate::cli::{Cancel, Output};
+use crate::cli::Output;
 use crate::ui;
 
 /// What a tool found, shown in a dialog.
@@ -66,7 +66,7 @@ pub fn check(app: &mut App, tx: &mut Tx) {
 
 fn checked(result: Result<Checked, String>) -> Report {
     let (title, summary, notices) = match result {
-        Err(error) => ("The rules have a problem", error, Vec::new()),
+        Err(error) => ("The rules have a problem", ui::plain(&error), Vec::new()),
         Ok(Checked {
             rule_count,
             notices,
@@ -98,10 +98,10 @@ pub fn test_file(tx: &mut Tx) {
         filters: vec![("Codex sessions".into(), vec!["jsonl".into()])],
         ..FileDialogOptions::default()
     };
-    tx.open_file(options, |app: &mut App, answer, tx| match answer {
-        Ok(Some(path)) => test(app, &path, tx),
-        Ok(None) => {}
-        Err(error) => app.fail(error.to_string(), tx),
+    tx.open_file(options, |app: &mut App, answer, tx| {
+        if let Some(path) = app.picked(answer, tx) {
+            test(app, &path, tx);
+        }
     });
 }
 
@@ -122,7 +122,7 @@ fn tested(name: &str, result: Result<Tested, String>) -> Report {
         Err(error) => {
             return Report {
                 title: format!("{name} could not be tested"),
-                summary: error,
+                summary: ui::plain(&error),
                 details: Vec::new(),
             };
         }
@@ -153,10 +153,10 @@ pub fn export(tx: &mut Tx) {
         filters: vec![("YAML".into(), vec!["yaml".into(), "yml".into()])],
         ..FileDialogOptions::default()
     };
-    tx.save_file(options, |app: &mut App, answer, tx| match answer {
-        Ok(Some(path)) => export_to(app, &path),
-        Ok(None) => {}
-        Err(error) => app.fail(error.to_string(), tx),
+    tx.save_file(options, |app: &mut App, answer, tx| {
+        if let Some(path) = app.picked(answer, tx) {
+            export_to(app, &path);
+        }
     });
 }
 
@@ -173,9 +173,7 @@ fn export_to(app: &mut App, path: &Path) {
             if path.exists() {
                 args.push("--force".into());
             }
-            cli.run(args, &Cancel::default())
-                .map_err(|error| error.to_string())
-                .and_then(Output::text)
+            cli.run(args).and_then(Output::text)
         },
         |app, result, tx| match result {
             Ok(_) => app.notify("Default rules exported.", tx),
@@ -248,7 +246,7 @@ mod tests {
         let report = checked(serde_json::from_str(output).map_err(|_| String::new()));
         assert_eq!(report.summary, "37 rules on. 1 notice:");
         assert_eq!(report.details[0].name, "no.such");
-        assert_eq!(checked(Err("bad file".into())).summary, "bad file");
+        assert_eq!(checked(Err("bad file".into())).summary, "Bad file");
     }
 
     #[test]

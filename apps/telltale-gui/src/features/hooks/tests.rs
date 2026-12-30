@@ -17,13 +17,19 @@ fn program(root: &Path) -> String {
 printf '%s\n' "$*" >> '{root}/calls'
 grep -qsxF "$*" '{root}/broken' && {{ echo 'it broke' >&2; exit 1; }}
 case "$*" in
+  "config validate"*)
+    while [ -e '{root}/hold' ]; do sleep 0.02; done
+    for last; do :; done
+    if [ -e '{root}/refuse' ] && grep -qs 'mode: enforce' "$last"/settings.d/*; then
+      echo 'not today' >&2; exit 1
+    fi ;;
   "hooks status --json") echo '{STATUS}' ;;
   "hooks harnesses") echo 'claude-code   Claude Code' ;;
   "hooks grants --json") echo '{GRANTS_LIST}' ;;
   "config show")
     mode=observe
     grep -qs 'mode: enforce' '{root}/config/telltale/settings.d/90-telltale-gui.yaml' && mode=enforce
-    printf '{{"settings":{{"hooks.mode":{{"value":"%s"}},"hooks.grants.enabled":{{"value":true}}}}}}' "$mode" ;;
+    printf '{{"settings":{{"hooks.mode":{{"value":"%s","default":"observe","origin":"default"}},"hooks.grants.enabled":{{"value":true,"default":false,"origin":"default"}},"hooks.self_protection_rules":{{"value":true,"default":true,"origin":"default"}},"hooks.tamper_prevention.enabled":{{"value":false,"default":false,"origin":"default"}}}}}}' "$mode" ;;
 esac
 "#,
         root = root.display()
@@ -40,10 +46,14 @@ fn opened(root: &Path) -> rune::Runtime<App> {
         let page = app.page::<Page>();
         page.names.value.is_some()
             && page.status.value.is_some()
-            && page.settings.value.is_some()
             && page.grants.value.is_some()
+            && settings::loaded(app) == Ok(true)
     });
     runtime
+}
+
+fn mode(app: &App) -> &str {
+    settings::value(app, MODE).unwrap().as_str().unwrap()
 }
 
 fn calls(root: &Path) -> String {
@@ -71,18 +81,68 @@ fn enforcing_is_saved_only_after_a_yes() {
     let file = root
         .path()
         .join("config/telltale/settings.d/90-telltale-gui.yaml");
-    runtime.update(|app, _| choose_mode(app, true));
+    runtime.click("mode-enforce");
     runtime.frame(0.5);
     runtime.frame(1.0);
-    assert!(!file.exists() && runtime.state.page::<Page>().saving.is_none());
+    assert!(!file.exists() && mode(&runtime.state) == "observe");
     runtime.click("confirm-go");
-    testing::settle(&mut runtime, |app| app.page::<Page>().saving.is_none());
+    testing::settle_all(&mut runtime);
     let saved = std::fs::read_to_string(file).unwrap();
     assert!(saved.contains("hooks:\n  mode: enforce\n"), "{saved}");
-    let page = runtime.state.page::<Page>();
-    assert_eq!(page.value(MODE).and_then(Value::as_str), Some("enforce"));
+    assert_eq!(mode(&runtime.state), "enforce");
     // The hook's own check ran on the staged copy, before the file changed.
     assert!(calls(root.path()).contains("hooks check --config-dir"));
+}
+
+const STOPS: &str = "risky calls are stopped";
+const NEVER_STOPS: &str = "never stopped";
+
+/// Chooses Enforce, and says yes.
+fn enforce(runtime: &mut rune::Runtime<App>) {
+    runtime.click("mode-enforce");
+    runtime.frame(0.5);
+    runtime.frame(1.0);
+    runtime.click("confirm-go");
+    for step in 1..=10 {
+        runtime.frame(1.0 + f64::from(step) * 0.2);
+    }
+}
+
+#[test]
+fn what_a_save_has_not_done_yet_is_not_said_to_be_in_effect() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = opened(root.path());
+    let hold = root.path().join("hold");
+    std::fs::write(&hold, "").unwrap();
+    enforce(&mut runtime);
+    runtime.update(|app, _| settings::change(app, GRANTS, false.into()));
+    runtime.frame(4.0);
+    let says = testing::says(&runtime);
+    std::fs::remove_file(hold).unwrap();
+    assert!(
+        says.contains(NEVER_STOPS) && !says.contains(STOPS),
+        "{says}"
+    );
+    assert!(!says.contains("Grants are off"), "{says}");
+    testing::settle_all(&mut runtime);
+    let says = testing::says(&runtime);
+    assert!(says.contains(STOPS), "{says}");
+}
+
+#[test]
+fn a_refused_mode_goes_back_and_is_not_said_to_be_in_effect() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = opened(root.path());
+    std::fs::write(root.path().join("refuse"), "").unwrap();
+    enforce(&mut runtime);
+    testing::settle_all(&mut runtime);
+    let says = testing::says(&runtime);
+    assert!(says.contains("Not saved: Not today"), "{says}");
+    assert!(
+        says.contains(NEVER_STOPS) && !says.contains(STOPS),
+        "{says}"
+    );
+    assert_eq!(mode(&runtime.state), "observe");
 }
 
 /// Reads everything again while the commands in `broken` fail.
@@ -91,8 +151,9 @@ fn reread(runtime: &mut rune::Runtime<App>, root: &Path, broken: &str) {
     runtime.update(|app, tx| app.refresh(tx));
     testing::settle(runtime, |app| {
         let page = app.page::<Page>();
-        !page.status.is_loading() && !page.settings.is_loading() && !page.grants.is_loading()
+        !page.status.is_loading() && !page.grants.is_loading()
     });
+    testing::settle_all(runtime);
     // Past the fade of what left the page.
     for step in 1..=10 {
         runtime.frame(1.0 + f64::from(step) * 0.2);
@@ -104,19 +165,20 @@ fn a_failed_refresh_takes_back_what_the_page_said_and_offered() {
     let root = tempfile::tempdir().unwrap();
     let mut runtime = opened(root.path());
     runtime.frame(0.5);
-    assert!(runtime.find(SELF_PROTECTION).is_some() && runtime.find("hooks-retry").is_none());
+    let protection = format!("control-{SELF_PROTECTION}");
+    let protection = protection.as_str();
+    assert!(runtime.find(protection).is_some() && runtime.find("hooks-retry").is_none());
 
     reread(&mut runtime, root.path(), "config show\n");
-    assert!(runtime.state.page::<Page>().value(MODE).is_none());
     assert!(runtime.find("hooks-retry").is_some());
-    assert!(runtime.find(SELF_PROTECTION).is_none() && runtime.find("revoke-g-1").is_none());
+    assert!(runtime.find(protection).is_none() && runtime.find("revoke-g-1").is_none());
     assert!(runtime.find("mode-enforce").is_none());
 
     reread(&mut runtime, root.path(), "hooks status --json\n");
     assert!(runtime.find("retry").is_some() && runtime.find("mode-enforce").is_none());
 
     reread(&mut runtime, root.path(), "");
-    for key in [SELF_PROTECTION, "revoke-g-1", "mode-enforce"] {
+    for key in [protection, "revoke-g-1", "mode-enforce"] {
         assert!(runtime.find(key).is_some(), "{key} is back");
     }
 }
@@ -124,15 +186,15 @@ fn a_failed_refresh_takes_back_what_the_page_said_and_offered() {
 #[test]
 fn the_mode_claims_nothing_without_working_hooks() {
     let status = |json: &str| serde_json::from_str::<Status>(json).unwrap();
-    assert!(effect(&status(STATUS), Some(true)).contains("stopped"));
+    assert!(effect(&status(STATUS), true).contains("stopped"));
     for state in ["absent", "altered", "unavailable"] {
         let without = status(&STATUS.replace("present", state));
         for enforce in [true, false] {
-            assert!(effect(&without, Some(enforce)).starts_with("Takes effect once"));
+            assert!(effect(&without, enforce).starts_with("Takes effect once"));
         }
     }
     let invalid = status(&STATUS.replace(r#""valid":true"#, r#""valid":false"#));
-    assert_eq!(effect(&invalid, Some(true)), "");
+    assert_eq!(effect(&invalid, true), "");
 }
 
 #[test]
@@ -188,10 +250,44 @@ fn a_page_opened_during_a_save_is_read_again_after_it() {
     let mut runtime = opened(root.path());
     runtime.update(|app, tx| {
         app.open(FEATURE.id, tx);
-        set(app, MODE, "enforce".into());
+        settings::change(app, GRANTS, false.into());
         app.open("settings", tx);
     });
     // Only the settings page asks for the version, each time it loads.
     let loads = || calls(root.path()).matches("--version").count();
     testing::settle(&mut runtime, |_| loads() == 2);
+}
+
+/// A pair that Telltale refuses is not offered, and the row says why.
+#[test]
+fn what_needs_self_protection_locks_it_and_is_locked_without_it() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = opened(root.path());
+    let written = || {
+        let file = "config/telltale/settings.d/90-telltale-gui.yaml";
+        std::fs::read_to_string(root.path().join(file)).unwrap_or_default()
+    };
+    let mut change = |key: &'static str, to: bool| {
+        runtime.update(|app, _| settings::change(app, key, to.into()));
+        runtime.frame(1.0);
+        runtime.frame(2.0);
+        let texts = runtime.elements();
+        let texts: Vec<_> = texts.iter().filter_map(|at| at.text.clone()).collect();
+        let is = settings::value(&runtime.state, key).unwrap() == to;
+        (is, texts.join("\n"))
+    };
+    let (changed, says) = change(SELF_PROTECTION, false);
+    assert!(!changed && says.contains("Turn off grants first"), "{says}");
+    // At once, before the first is saved: they are saved in this order.
+    assert!(change(GRANTS, false).0);
+    let (changed, says) = change(SELF_PROTECTION, false);
+    assert!(changed && says.contains("Needs self protection"), "{says}");
+    assert!(!change(GRANTS, true).0 && !change(TAMPER_PREVENTION, true).0);
+    testing::settle_all(&mut runtime);
+    assert!(
+        written().contains("self_protection_rules: false"),
+        "{}",
+        written()
+    );
+    assert!(!written().contains("tamper"));
 }
