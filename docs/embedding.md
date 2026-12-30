@@ -674,7 +674,7 @@ still does not fit is quarantined (`unbounded_value`).
   | 63 MiB, long calls of listed tools | 1.7 GB | |
   | 51 MiB, 150,000 calls that all match | 1.9 GB, about 35 times | |
   | 120 MiB, 919,271 messages of one letter | 2.6 GB, about 20 times | 4.0 GB, about 30 times |
-  | 120 MiB, 40 tiny tool calls in each line, 2.3 million in all | 8.9 GB, about 75 times | 12.4 GB, about 100 times |
+  | 120 MiB, 40 tiny tool calls in each line, 2.3 million in all | 8.9 GB, about 70 times | 12.4 GB, about 100 times |
   | 130 MiB, the same lines, read [in parts](#large-files) | 0.41 GB | |
 
   The last three were measured on 2026-12-30, one run each. The files are made up, and
@@ -1221,8 +1221,8 @@ either:
   token stays valid and goes on where it was: the new rules see nothing older than its
   ten-minute overlap, and nothing in the scan says so. Store `identity()` of the
   provenance beside each token. Where it differs, scan the store a second time from
-  `ResumeToken::from_earliest` until `backlog_unfinished()` is `false`, with a position of
-  its own, and keep the old token for what is new. Do not drop the old one: what was
+  `ResumeToken::from_earliest` until a scan was not interrupted and its
+  `backlog_unfinished()` is `false`, with a position of its own, and keep the old token for what is new. Do not drop the old one: what was
   written since could be missed. The second reading takes in the whole store; from no
   token it would begin with the newest 5,000 messages, and the new rules would not reach
   older ones.
@@ -2199,10 +2199,12 @@ source, return `None`.
   authorization: supplied cuts never remove row/byte admission caps, whole
   timestamp-group boundaries or checkpoint regression checks.
 - A store in which every `time_updated` is negative has no checkpoint. A scan that reads
-  such a store to its end has no failure and no token: scan again as you did. If its
-  first window is cut, `backlog_unfinished()` is `true` and the token continues in the
-  same process, but `ResumeToken::parse` rejects its text. OpenCode does not write such
-  times.
+  such a store to its end has no failure and no token: scan again as you did. After a
+  window that is cut at a negative time, `backlog_unfinished()` is `true` and the token
+  continues in the same process, but `ResumeToken::parse` rejects its text.
+  `resume_token_to_store` then gives the [earliest
+  token](#reading-a-store-for-the-first-time), so a host that ends there begins again.
+  OpenCode does not write such times.
 - Complete tokens and older drain-token replays read from
   the checkpoint minus a fixed ten-minute overlap, the same policy as the CLI
   cursor. Cut tokens instead use strict raw-cut continuation as described
@@ -2262,25 +2264,27 @@ token and bootstrapping is not an overlap-safe rollback. See the
 
 A scan without a token begins with the newest 5,000 messages. Later scans go on from there
 and never read the older ones. `ResumeToken::from_earliest(&source)` gives a token from
-before the first message. Scan from it, and go on with the returned tokens while
-`backlog_unfinished()`: together these scans read all that the store holds.
+before the first message. Scan from it, and go on with the returned tokens until a scan was
+not interrupted and its `backlog_unfinished()` is `false`: together these scans read all
+that the store holds. Look at `interruption()` too: a first scan that was interrupted has
+read nothing for good, and its `backlog_unfinished()` is `false` as well.
 
 - The first pass reads the whole store, one window for each scan, the oldest messages
   first. A synthetic store of 60,000 messages (365 MB) took one minute in 21 windows with
   the bundled rules, and 4.5 minutes in 988 windows with a rule that matches every message,
-  each at a peak of at most 170 MB. The newest messages come last. A host that wants these at once keeps two positions: one from a scan without a token for what
+  each at a peak of at most 170 MB. These are single runs of a release build. The newest messages come last. A host that wants these at once keeps two positions: one from a scan without a token for what
   is new, and one from the earliest message for the rest. `check_delivered` recognizes
   what both find.
 - Go on with the `ResumeToken` value that the scan returned. In memory it also holds the
   size of the window that fitted, so the next scan does not search for one again. Its text
   does not hold that, nor does what `resume_token_to_store` gives. A token without it finds
   the same, but where many messages match, a pass from the text each time took ten times as
-  long.
+  long in one run.
 - Expect findings from old sessions. Their event times are those of the messages.
 - Store the token after each window, as always. A host that ends goes on from there. A
   scan that was interrupted gives back the token it began with. Give it more time.
-- A store without messages gives the same token again, without a failure, and so does one
-  in which every `time_updated` is negative.
+- A store without messages gives the same token again, without a failure. So does one in
+  which every `time_updated` is negative, if one window reads all of it.
 - `ResumeRegressed` cannot come from this token, only from those after it. After one, this
   token reads again all that the store now holds, without the gap that a scan without a
   token can leave.

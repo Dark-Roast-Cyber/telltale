@@ -2213,7 +2213,9 @@ pub(crate) fn acquire_opencode_read(
             let session_bound = crate::sources::opencode::bounds::bounds().sessions;
             let mut whole = MAX_CANONICAL_RETAINED_BYTES;
             // Long text of unlisted tools ends no window that holds every row
-            // without it: a session is scored as one.
+            // without it: a session is scored as one. A window of a smaller size
+            // ends before it instead, as the next one has room for it.
+            let shrunken = window_bytes < MAX_CANONICAL_RETAINED_BYTES;
             let mut text = options.unlisted_text;
             let mut settled = !text;
             let (mut window, window_complete, mut projector, mut sessions, mut retained) = loop {
@@ -2272,7 +2274,8 @@ pub(crate) fn acquire_opencode_read(
                         matches!(outcome, Ok((observations, ..))
                             if observations.iter().any(holds_unlisted_text))
                     };
-                    let retry = (cut || crowded) && (!text || window.iter().any(holds_text));
+                    let passed = crowded || cut && !(text && shrunken);
+                    let retry = passed && (!text || window.iter().any(holds_text));
                     settled = !(retry && text);
                     if retry {
                         text = !text;

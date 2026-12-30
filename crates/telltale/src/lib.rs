@@ -512,7 +512,7 @@ const RESUME_TOKEN_VERSION: &str = "resume:v1:";
 /// no path or content. Persist [`ResumeToken::as_str`] only after durably
 /// accepting that scan's findings, and pass the parsed token to
 /// [`Pipeline::scan_source_detailed_resuming`].
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ResumeToken {
     text: String,
     binding: String,
@@ -531,6 +531,19 @@ impl PartialEq for ResumeToken {
 }
 
 impl Eq for ResumeToken {}
+
+/// Without the window size, so that equal tokens show the same.
+impl std::fmt::Debug for ResumeToken {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ResumeToken")
+            .field("text", &self.text)
+            .field("binding", &self.binding)
+            .field("source_id", &self.source_id)
+            .field("position", &self.position)
+            .finish()
+    }
+}
 
 impl ResumeToken {
     fn new(descriptor: &ResumeDescriptor, binding: String, position: ResumePosition) -> Self {
@@ -551,10 +564,12 @@ impl ResumeToken {
     /// it yet and wants all that it holds. A scan without a token begins with the newest
     /// messages, and later ones do not go back to the older ones.
     ///
-    /// Scan with it like with any other token, and go on while
-    /// [`SourceScan::backlog_unfinished`]: that reads the whole store, one window for
-    /// each scan. A scan that was interrupted, or that found no message to go on from,
-    /// gives this token back. `None` for a source that has no tokens.
+    /// Scan with it like with any other token, and go on until a scan was not
+    /// interrupted ([`SourceScan::interruption`]) and says that
+    /// [`SourceScan::backlog_unfinished`] is `false`: that reads the whole store, one
+    /// window for each scan. A scan that was interrupted, or that found no message to go
+    /// on from, gives this token back, and `backlog_unfinished` is `false` for it.
+    /// `None` for a source that has no tokens.
     pub fn from_earliest(source: &Source) -> Option<Self> {
         let descriptor = resume_descriptor(source)?;
         let position = descriptor.earliest();
@@ -841,7 +856,8 @@ impl SourceScan {
     ///
     /// Accept the findings, store [`Self::resume_token_to_store`], and scan again with
     /// [`Self::resume_token`] at once, without waiting for a change, until this is
-    /// `false`. A scan that was interrupted says what the token it resumed from says.
+    /// `false`. A scan that was interrupted says what the token it resumed from says, so
+    /// `false` after one from [`ResumeToken::from_earliest`]: see [`Self::interruption`].
     /// `false` when there is no token: a scan that failed ([`Self::failure`]) says
     /// nothing of a backlog, so go on with the token you have.
     pub fn backlog_unfinished(&self) -> bool {
@@ -884,14 +900,18 @@ impl SourceScan {
         let since = now.duration_since(std::time::UNIX_EPOCH);
         let millis = since.map_or(0, |since| since.as_millis());
         let now = i64::try_from(millis).unwrap_or(i64::MAX);
+        let descriptor = resume_descriptor(&self.source)?;
         let mut position = token.position;
+        if position.checkpoint < 0 {
+            // No text can name it, so the store is read again from its start.
+            position = descriptor.earliest();
+        }
         // The next scan takes the overlap from a checkpoint, but not from a cut, and goes
         // on strictly after that one.
         position.checkpoint = position.checkpoint.min(now);
         let overlap = telltale_sources::acquisition::OPENCODE_SQLITE_RESUME_OVERLAP_MS;
         let latest = now.saturating_sub(overlap).saturating_sub(1);
         position.continue_after = position.continue_after.map(|cut| cut.min(latest));
-        let descriptor = resume_descriptor(&self.source)?;
         Some(ResumeToken::new(
             descriptor,
             token.binding.clone(),
@@ -924,6 +944,12 @@ impl SourceScan {
     /// sources.
     pub fn omissions(&self) -> OutputOmissions {
         self.omissions
+    }
+
+    fn set_next_window(&mut self, window: canonical_runtime::WindowSize) {
+        if let Some(token) = &mut self.resume_token {
+            token.window = window;
+        }
     }
 
     /// A source stopped before any of it was read.
@@ -1345,12 +1371,14 @@ impl Pipeline {
         let observed_at = telltale_schema::observation::ObservedAt::new(current_rfc3339()?)?;
         let (rules, process_rules) = self.compile_semantics(Some(options))?;
         if let Some(stop) = control.and_then(ScanControl::stop_reason) {
-            return Ok(SourceScan::not_started(
+            let mut scan = SourceScan::not_started(
                 source.clone(),
                 stop,
                 rules.semantic_provenance_with_options(options),
                 resumed_from.map(|(_, position)| position),
-            ));
+            );
+            scan.set_next_window(window);
+            return Ok(scan);
         }
         let result = self.process_one(
             source,
@@ -1370,21 +1398,25 @@ impl Pipeline {
             (rules, process_rules),
             control,
         );
-        let next_window = result.as_ref().ok().and_then(|result| {
-            // Rows without a time and parts without their message are read again beside
-            // each window, in the room it has. They get all of it.
-            let beside = result.quarantined.iter().any(|unit| unit.is_damage());
-            let goes_on = result.interruption.is_none() && result.progress.is_cut();
-            (goes_on && !beside).then(|| window.after(result.window_bytes))
-        });
+        // Rows without a time and parts without their message are read again beside each
+        // window, in the room it has. They get all of it.
+        let beside = |result: &canonical_runtime::SourceResult| {
+            result.quarantined.iter().any(|unit| unit.is_damage())
+        };
+        let next_window = match &result {
+            // The same is read again.
+            Ok(result) if result.interruption.is_some() => window,
+            Ok(result) if result.progress.is_cut() && !beside(result) => {
+                window.after(result.window_bytes)
+            }
+            _ => Default::default(),
+        };
         let mut scan = SourceScan::from_result(
             source.clone(),
             result,
             resumed_from.map(|(_, position)| position),
         );
-        if let Some(token) = &mut scan.resume_token {
-            token.window = next_window.unwrap_or_default();
-        }
+        scan.set_next_window(next_window);
         Ok(scan)
     }
 

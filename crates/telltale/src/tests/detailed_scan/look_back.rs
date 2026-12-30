@@ -56,9 +56,13 @@ impl Host {
     }
 
     fn run_with(&self, session: &str, seq: i64, minute: i64, command: &str, output: &str) {
+        self.call("shell", session, seq, minute, command, output);
+    }
+
+    fn call(&self, tool: &str, session: &str, seq: i64, minute: i64, command: &str, output: &str) {
         let time = START + minute * MINUTE + seq;
         let data = serde_json::json!({"time": {"created": time}, "content": [{"type": "tool",
-            "id": format!("call-{seq}"), "name": "shell",
+            "id": format!("call-{seq}"), "name": tool,
             "time": {"created": time, "ran": time, "completed": time},
             "state": {"status": "completed", "input": {"command": command},
                 "content": [{"type": "text", "text": output}]}}]});
@@ -242,6 +246,26 @@ fn the_window_size_that_a_token_carries_changes_no_action() {
     assert_eq!(read(Some(1_000), true).0, [None]);
     assert_eq!(carried.1, whole.1);
     assert!(carried.2 == whole.2, "other keys, rules or severities");
+}
+
+/// Long text of a tool that no table lists is left out only where the whole budget has no
+/// room for it. A smaller window ends before it, and the next one has it.
+#[test]
+fn a_carried_window_size_leaves_no_long_text_out() {
+    let mut host = Host::new();
+    for minute in 0..3 {
+        let command = format!("{}; {UPLOAD}", "x ".repeat(28_000));
+        host.call("mcp__synthetic__run", "s", minute, minute, &command, "ok");
+    }
+    let mut read = |bytes| {
+        host.token = earliest(&host, bytes);
+        host.known.clear();
+        let (scans, new) = host.scan();
+        let bounded = scans.iter().map(|scan| scan.bounded_units().len());
+        (scans.len(), new.len(), bounded.sum::<usize>())
+    };
+    assert_eq!(read(None), (1, 3, 0));
+    assert_eq!(read(Some(90_000)), (3, 3, 0));
 }
 
 /// A row without a time is read beside each window, in the room it has. While a scan
