@@ -29,7 +29,7 @@ fn every_client_has_its_own_hook_journal_source_id() {
 /// journal. Exact matching is pinned at the detector entrypoint.
 #[test]
 fn native_sources_are_distinct_exact_pairs() {
-    assert_eq!(NativeSource::ALL.len(), 11);
+    assert_eq!(NativeSource::ALL.len(), 12);
     for (index, source) in NativeSource::ALL.iter().enumerate() {
         let pair = (source.client(), source.source_id());
         assert_eq!(NativeSource::lookup(pair.0, pair.1), Some(*source));

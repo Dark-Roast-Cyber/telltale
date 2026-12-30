@@ -8,7 +8,7 @@
 
 use crate::clients::ClientDef;
 use crate::install_inventory::AgentInstallDef;
-use crate::sources::{claude, claude_cowork, codex, copilot, openclaw, opencode, pi, qwen};
+use crate::sources::{claude, claude_cowork, codex, copilot, cursor, openclaw, opencode, pi, qwen};
 use telltale_schema::clients::ClientId;
 
 const CLIENTS: &[ClientDef] = &[
@@ -54,11 +54,18 @@ pub(crate) fn builtin_client_defs() -> &'static [ClientDef] {
 }
 
 /// Read only for a client the caller names (`crate::clients::selected_registry`).
-const EXPERIMENTAL_CLIENTS: &[ClientDef] = &[ClientDef {
-    id: ClientId::ClaudeCowork,
-    display_name: "Claude Cowork",
-    sources: claude_cowork::SOURCES,
-}];
+const EXPERIMENTAL_CLIENTS: &[ClientDef] = &[
+    ClientDef {
+        id: ClientId::ClaudeCowork,
+        display_name: "Claude Cowork",
+        sources: claude_cowork::SOURCES,
+    },
+    ClientDef {
+        id: ClientId::Cursor,
+        display_name: "Cursor",
+        sources: cursor::SOURCES,
+    },
+];
 
 pub(crate) fn experimental_client_defs() -> &'static [ClientDef] {
     EXPERIMENTAL_CLIENTS

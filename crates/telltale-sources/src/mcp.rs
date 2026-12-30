@@ -114,14 +114,40 @@ const MCP_CONFIGS: &[McpConfigDef] = &[
         relative_path: ".qwen/settings.json",
         format: ConfigFormat::Json,
     },
+    McpConfigDef {
+        client: ClientId::Cursor,
+        id: "cursor.mcp_config",
+        relative_path: ".cursor/mcp.json",
+        format: ConfigFormat::Json,
+    },
+];
+
+/// Files looked for in the workspaces, by how their path ends, under the same
+/// opt-in.
+const WORKSPACE_MCP_CONFIGS: &[McpConfigDef] = &[
+    McpConfigDef {
+        client: ClientId::Claude,
+        id: "claude.workspace_mcp_config",
+        relative_path: ".mcp.json",
+        format: ConfigFormat::Json,
+    },
+    McpConfigDef {
+        client: ClientId::Cursor,
+        id: "cursor.workspace_mcp_config",
+        relative_path: ".cursor/mcp.json",
+        format: ConfigFormat::Json,
+    },
 ];
 
 /// The known files of the supported clients and of the experimental ones that
 /// `clients` names. `clients` limits no supported client: whose servers a call
 /// can reach does not depend on which sessions are read.
-fn selected_configs(clients: &[ClientId]) -> impl Iterator<Item = &'static McpConfigDef> {
+fn selected_configs<'a>(
+    configs: &'a [McpConfigDef],
+    clients: &[ClientId],
+) -> impl Iterator<Item = &'a McpConfigDef> {
     let registry = crate::clients::selected_registry(clients);
-    MCP_CONFIGS
+    configs
         .iter()
         .filter(move |def| registry.iter().any(|client| client.id == def.client))
 }
@@ -286,7 +312,7 @@ impl McpInventoryObservation {
 pub fn collect_mcp_inventory(input: &McpInventoryInput) -> Vec<McpInventoryObservation> {
     let configs: Vec<McpConfigInput> = match input {
         McpInventoryInput::Configs(configs) => configs.iter().take(65).cloned().collect(),
-        McpInventoryInput::FixedRoot(root) => selected_configs(&[])
+        McpInventoryInput::FixedRoot(root) => selected_configs(MCP_CONFIGS, &[])
             .filter_map(|def| {
                 let path = root.join(def.relative_path);
                 path.symlink_metadata()
@@ -300,16 +326,8 @@ pub fn collect_mcp_inventory(input: &McpInventoryInput) -> Vec<McpInventoryObser
     for (index, input) in configs.into_iter().enumerate() {
         let definition = MCP_CONFIGS
             .iter()
+            .chain(WORKSPACE_MCP_CONFIGS)
             .find(|def| def.client == input.client && def.id == input.source_id);
-        let definition = definition.or_else(|| {
-            (input.client == ClientId::Claude && input.source_id == "claude.workspace_mcp_config")
-                .then(|| {
-                    MCP_CONFIGS
-                        .iter()
-                        .find(|def| def.id == "claude.project_mcp_config")
-                        .unwrap()
-                })
-        });
         let mut base = McpInventoryObservation {
             client: input.client,
             source_id: definition
@@ -339,11 +357,7 @@ pub fn collect_mcp_inventory(input: &McpInventoryInput) -> Vec<McpInventoryObser
         };
         let config = DiscoveredMcpConfig {
             client: input.client,
-            id: if input.source_id == "claude.workspace_mcp_config" {
-                "claude.workspace_mcp_config"
-            } else {
-                definition.id
-            },
+            id: definition.id,
             path: input.path,
             format: definition.format,
         };
@@ -556,7 +570,7 @@ fn discover_mcp_configs_in_workspaces(
     workspace_roots: &[PathBuf],
     clients: &[ClientId],
 ) -> (Vec<DiscoveredMcpConfig>, Option<&'static str>) {
-    let mut configs = selected_configs(clients)
+    let mut configs = selected_configs(MCP_CONFIGS, clients)
         .filter_map(|definition| {
             let path = root.join(definition.relative_path);
             path.symlink_metadata()
@@ -574,6 +588,7 @@ fn discover_mcp_configs_in_workspaces(
     let mut workspace_roots = workspace_roots.to_vec();
     workspace_roots.sort();
     workspace_roots.dedup();
+    let workspace_configs: Vec<_> = selected_configs(WORKSPACE_MCP_CONFIGS, clients).collect();
     let mut visited_entries = 0;
     'workspaces: for workspace_root in workspace_roots {
         // Count every visited entry, including errors and irrelevant files. Do
@@ -592,9 +607,12 @@ fn discover_mcp_configs_in_workspaces(
                     break 'workspaces;
                 }
             };
-            if entry.file_name() != ".mcp.json" {
+            let Some(definition) = workspace_configs
+                .iter()
+                .find(|definition| entry.path().ends_with(definition.relative_path))
+            else {
                 continue;
-            }
+            };
             if configs.iter().any(|config| config.path == entry.path()) {
                 continue;
             }
@@ -603,10 +621,10 @@ fn discover_mcp_configs_in_workspaces(
                 break 'workspaces;
             }
             configs.push(DiscoveredMcpConfig {
-                client: ClientId::Claude,
-                id: "claude.workspace_mcp_config",
+                client: definition.client,
+                id: definition.id,
                 path: entry.into_path(),
-                format: ConfigFormat::Json,
+                format: definition.format,
             });
         }
     }

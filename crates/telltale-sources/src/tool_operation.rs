@@ -38,9 +38,7 @@ use telltale_schema::observation::{
 };
 
 use crate::acquisition::{CanonicalError, Retention, ToolTableCounts};
-use crate::sources::{
-    claude, claude_cowork, codex, copilot, cursor, openclaw, opencode, pi, qwen,
-};
+use crate::sources::{claude, claude_cowork, codex, copilot, cursor, openclaw, opencode, pi, qwen};
 
 /// One built-in tool of one harness.
 #[derive(Clone, Copy)]

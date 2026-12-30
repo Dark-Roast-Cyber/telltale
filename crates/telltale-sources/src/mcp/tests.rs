@@ -631,3 +631,40 @@ tools = ["second_tool"]
     assert_eq!(servers[0].declared_tools, vec!["lookup".to_string()]);
     assert!(servers[0].supported);
 }
+
+/// Cursor's files, the user's and a project's, are read only for a caller that
+/// names the client.
+#[test]
+fn cursor_configs_are_read_only_on_opt_in() {
+    let home = tempdir().unwrap();
+    let project = home.path().join("github/project");
+    for (directory, name) in [(home.path(), "user"), (&project, "project")] {
+        fs::create_dir_all(directory.join(".cursor")).unwrap();
+        fs::write(
+            directory.join(".cursor/mcp.json"),
+            serde_json::json!({"mcpServers": {name: {"command": "synthetic"}}}).to_string(),
+        )
+        .unwrap();
+        fs::write(directory.join("mcp.json"), "{}").unwrap();
+    }
+    let workspaces = [home.path().join("github")];
+    let read = |clients: &[ClientId]| {
+        super::acquire_mcp_inventory_for_clients(home.path(), &workspaces, clients)
+    };
+    assert!(read(&[]).is_empty());
+    assert!(read(&[ClientId::Claude]).is_empty());
+    let found = read(&[ClientId::Cursor]);
+    let mut servers: Vec<_> = found
+        .iter()
+        .flat_map(|config| config.servers.as_ref().unwrap())
+        .map(|server| (server.source_id.as_str(), server.server_name.as_str()))
+        .collect();
+    servers.sort_unstable();
+    assert_eq!(
+        servers,
+        [
+            ("cursor.mcp_config", "user"),
+            ("cursor.workspace_mcp_config", "project"),
+        ]
+    );
+}

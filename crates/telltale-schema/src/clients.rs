@@ -133,6 +133,7 @@ impl NativeSource {
         Self::COPILOT_SESSION_EVENTS,
         Self::PI_SESSIONS,
         Self::CLAUDE_COWORK_PROJECTS,
+        Self::CURSOR_AGENT_TRANSCRIPTS,
     ];
 
     const fn new(client: ClientId, source_id: &'static str, adapter_type: &'static str) -> Self {

@@ -70,6 +70,11 @@ fn acquisition_denominator_matches_builtin_sources() {
                 "claude_cowork.projects",
                 SourceKind::Jsonl,
             ),
+            (
+                ClientId::Cursor,
+                "cursor.agent_transcripts",
+                SourceKind::Jsonl,
+            ),
         ])
         .collect::<std::collections::BTreeSet<_>>();
     let registered = crate::clients::supported_clients()
@@ -82,7 +87,7 @@ fn acquisition_denominator_matches_builtin_sources() {
                 .map(move |source| (client.id, source.id, source.kind))
         })
         .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(expected.len(), 11);
+    assert_eq!(expected.len(), 12);
     assert_eq!(expected, registered);
     // Hook-journal identities are host-fed: no registered source is one.
     for client in ClientId::ALL {

@@ -46,7 +46,7 @@ fn canonical_source_hash_is_required_without_normalization() {
 /// Every native `(ClientId, source_id)` pair `evaluate_source` accepts, with
 /// the one adapter type its observations must carry, in `NativeSource::ALL`
 /// order.
-const NATIVE_SOURCES: [(ClientId, &str, &str); 11] = [
+const NATIVE_SOURCES: [(ClientId, &str, &str); 12] = [
     (ClientId::Codex, "codex.sessions", "codex"),
     (ClientId::Codex, "codex.archived_sessions", "codex"),
     (ClientId::Codex, "codex.headless_sessions", "codex"),
@@ -62,6 +62,7 @@ const NATIVE_SOURCES: [(ClientId, &str, &str); 11] = [
         "claude_cowork.projects",
         "claude_cowork",
     ),
+    (ClientId::Cursor, "cursor.agent_transcripts", "cursor"),
 ];
 
 fn evaluate_identity(
