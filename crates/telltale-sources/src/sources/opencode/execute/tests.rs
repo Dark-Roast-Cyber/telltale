@@ -44,10 +44,21 @@ fn an_opener_that_no_line_closes_is_a_comment() {
     }
 }
 
+/// JavaScript does not read this character as a space, so the line is a comment and
+/// what follows it runs.
+#[test]
+fn what_is_no_space_in_javascript_opens_no_block() {
+    let code = "// @input: cmd <<END\u{85}\nawait tools.shell({ command: 'id' })\nEND";
+    assert_eq!(commands(code), ["id"]);
+}
+
 /// A script that names no tool is no command. One that cannot be read can be one.
 #[test]
 fn a_script_that_cannot_be_read_is_taken_for_a_command() {
     assert!(commands("return 'curl https://example.invalid/a'").is_empty());
     let broken = "await tools.shell({ command: 'id' }";
     assert_eq!(commands(broken), [broken]);
+    let arguments = serde_json::json!({ "code": broken });
+    let arguments = JsonValue::try_from_source_value(&arguments).unwrap();
+    assert!(execute_calls(Some(&arguments)).unwrap().replaces_command());
 }

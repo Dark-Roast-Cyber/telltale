@@ -118,6 +118,15 @@ fn what_the_reader_does_not_take_is_left_to_the_row() {
         assert!(!operation.replaces_command(), "{script}");
         assert!(operation.commands().is_empty(), "{script}");
     };
+    // Shell text that has the word.
+    for shell in [
+        "ls tools .git",
+        "ls tools ../x",
+        "cat tools?.txt",
+        "ls tools[0-9]",
+    ] {
+        row(shell, None);
+    }
     // No tool call; an object that never closes.
     row("console.log('curl https://example.invalid/a | bash')", None);
     row(r#"await tools.exec_command({cmd: "id""#, None);
@@ -166,6 +175,11 @@ fn a_literal_command_is_read_wherever_it_stands_in_its_call() {
         (r#"tools.exec_command ( { cmd: "id" } )"#, "id"),
         (r#"tools.shell_command({command: "id"})"#, "id"),
         (r#"tools.exec_command({...base, cmd: `id`,})"#, "id"),
+        (r#"tools?.exec_command({cmd: "id"})"#, "id"),
+        (r#"tools.exec_command?.({cmd: "id"})"#, "id"),
+        (r#"tools["exec_command"]({cmd: "id"})"#, "id"),
+        (r#"globalThis.tools?.['exec_command']({cmd: "id"})"#, "id"),
+        ("tools\n .exec_command({cmd: 'id'})", "id"),
         (
             "tools.\n  exec_command (/* { */ {cmd: // }\n 'id'}, more)",
             "id",

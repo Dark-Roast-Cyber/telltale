@@ -47,9 +47,26 @@ pub(crate) fn script_calls(
     Some(operation.with_authored_content(written.join("\n")))
 }
 
-/// Whether `script` can call a tool at all.
+/// Whether `script` can call a tool at all. Shell text can hold the word too, so any
+/// form but `tools.` has to be a call.
 pub(crate) fn names_a_tool(script: &str) -> bool {
-    script.contains("tools.")
+    script.match_indices("tools").any(|(at, word)| {
+        let after = &script[at + word.len()..];
+        let is_word = !script[..at].bytes().next_back().is_some_and(is_name);
+        after.starts_with('.') || is_word && calls_a_member(after.trim_start())
+    })
+}
+
+/// Whether `after`, what follows an object, calls a member of it.
+fn calls_a_member(after: &str) -> bool {
+    let dotted = after.strip_prefix("?.").or_else(|| after.strip_prefix('.'));
+    let member = dotted.unwrap_or(after).trim_start();
+    if let Some(name) = member.strip_prefix('[') {
+        return name.trim_start().starts_with(['"', '\'', '`']);
+    }
+    let len = member.bytes().take_while(|byte| is_name(*byte)).count();
+    let call = member[len..].trim_start();
+    dotted.is_some() && len > 0 && (call.starts_with('(') || call.starts_with("?."))
 }
 
 /// The files a patch names and the lines it adds.
@@ -139,19 +156,39 @@ enum Token<'s> {
     Other(u8),
 }
 
-/// The name of the tool that is called with the bracket at `at`. The tools are members
-/// of the global `tools`, not of what another object holds under that name.
-fn called_tool<'s>(tokens: &[Token<'s>], at: usize) -> Option<&'s str> {
-    let tools = at.checked_sub(3)?;
-    match tokens.get(tools..=at)? {
+/// The name of the tool that is called with the bracket at `at`, as a member of
+/// `tools` by its name or by a string, optional or not. The tools are members of the
+/// global `tools`, not of what another object holds under that name.
+fn called_tool<'t>(tokens: &'t [Token<'_>], at: usize) -> Option<&'t str> {
+    let Some(Token::Open(b'(', _)) = tokens.get(at) else {
+        return None;
+    };
+    let (object, name) = match without_optional(&tokens[..at]) {
+        [object @ .., Token::Other(b'.'), Token::Word(name)] => {
+            let object = object.strip_suffix(&[Token::Other(b'?')]).unwrap_or(object);
+            (object, *name)
+        }
         [
-            Token::Word("tools"),
-            Token::Other(b'.'),
-            Token::Word(name),
-            Token::Open(b'(', _),
-        ] if is_global(&tokens[..tools]) => Some(name),
+            object @ ..,
+            Token::Open(b'[', _),
+            Token::Text {
+                value,
+                interpolated: false,
+            },
+            Token::Close,
+        ] => (without_optional(object), value.as_str()),
+        _ => return None,
+    };
+    match object {
+        [before @ .., Token::Word("tools")] if is_global(before) => Some(name),
         _ => None,
     }
+}
+
+/// `tokens` without the `?.` that they end with.
+fn without_optional<'t, 's>(tokens: &'t [Token<'s>]) -> &'t [Token<'s>] {
+    let optional = [Token::Other(b'?'), Token::Other(b'.')];
+    tokens.strip_suffix(&optional).unwrap_or(tokens)
 }
 
 /// Whether a name after `before` is global: a member of no object, or of the global

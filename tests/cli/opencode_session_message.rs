@@ -809,6 +809,36 @@ fn a_command_in_an_execute_script_is_detected_once() {
     }
 }
 
+/// JavaScript has more than one way to name a member.
+#[test]
+fn a_command_in_an_execute_script_is_found_however_the_tool_is_named() {
+    let missed = [
+        format!("await tools[\"shell\"]({{ command: \"{RUN}\" }})"),
+        format!("await tools?.shell({{ command: \"{RUN}\" }})"),
+        format!("await tools\n  .shell({{ command: \"{RUN}\" }})"),
+        format!("await tools.shell?.({{ command: \"{RUN}\" }})"),
+    ];
+    let mut missed = Vec::from(missed);
+    missed.retain(|code| {
+        let found = execute_rules(code);
+        !matches!(&found[..], [rules] if rules.contains("chain.download_then_execute"))
+    });
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+/// Such a script is a command as a whole: rules read its text.
+#[test]
+fn an_execute_script_that_cannot_be_read_is_command_text() {
+    for code in [
+        format!("if (ok) /\"/.test(s);\nawait tools.shell({{ command: \"{RUN}\" }})"),
+        format!("await tools.shell({{ command: \"{RUN}\" }}"),
+    ] {
+        let found = execute_rules(&code);
+        let is_found = matches!(&found[..], [rules] if rules.contains("network.download"));
+        assert!(is_found, "{code}: {found:?}");
+    }
+}
+
 /// A rule reads each command of a script as if it were the only one.
 #[test]
 fn each_command_of_an_execute_script_is_matched_by_itself() {

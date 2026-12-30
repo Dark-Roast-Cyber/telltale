@@ -20,16 +20,19 @@ use super::tools::TOOLS;
 use crate::sources::script::{Inputs, names_a_tool, script_calls};
 use crate::tool_operation::Members;
 
-/// The calls of the script. One that names no tool runs no command. One that cannot be
-/// read is taken for a command itself, which can only add matches.
+/// The calls of the script. One that calls no member of `tools` is left without any,
+/// also where it takes a tool out of `tools` and calls it under another name. One that
+/// cannot be read is taken for a command itself.
 pub(super) fn execute_calls(arguments: Option<&JsonValue>) -> Option<ToolOperation> {
     let script = Members::of(arguments).text("code")?;
     let (code, inputs) = split_inputs(&script);
     if !names_a_tool(&code) {
         return None;
     }
-    script_calls(&code, TOOLS, &inputs)
-        .or_else(|| Some(ToolOperation::new(ToolKind::Other).with_command(script)))
+    script_calls(&code, TOOLS, &inputs).or_else(|| {
+        let operation = ToolOperation::new(ToolKind::Other).with_replaces_command();
+        Some(operation.with_command(script))
+    })
 }
 
 /// The code of a script and the texts of its input blocks. OpenCode runs no script that
@@ -64,12 +67,19 @@ fn split_inputs(script: &str) -> (String, Inputs) {
 
 /// The name and the tag of the input block that `line` opens.
 fn input_block(line: &str) -> Option<(&str, &str)> {
-    let opener = line.trim_start().strip_prefix("//")?.trim_start();
+    let line = line.trim_matches(is_space);
+    let opener = line.strip_prefix("//")?.trim_start_matches(is_space);
     let (name, tag) = opener.strip_prefix("@input:")?.split_once("<<")?;
-    let (name, tag) = (name.trim(), tag.trim());
+    let (name, tag) = (name.trim_matches(is_space), tag.trim_matches(is_space));
     let unquoted = |quote| tag.strip_prefix(quote)?.strip_suffix(quote);
     let tag = unquoted('\'').or_else(|| unquoted('"')).unwrap_or(tag);
     (is_identifier(name) && is_identifier(tag)).then_some((name, tag))
+}
+
+/// What JavaScript reads as a space. A line that only another reading makes an opener is
+/// a comment, and the lines after it run.
+fn is_space(c: char) -> bool {
+    c.is_whitespace() && c != '\u{85}' || c == '\u{feff}'
 }
 
 fn is_identifier(name: &str) -> bool {

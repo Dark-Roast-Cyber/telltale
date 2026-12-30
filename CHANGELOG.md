@@ -56,7 +56,7 @@
   know.
 - Fixed, scan: the shell commands that an OpenCode `execute` script writes out are
   evaluated. Before, no rule saw them, as OpenCode stores only the script. A command that
-  a script puts together at run time is [still not
+  a script puts together at run time, or calls under another name, is [still not
   read](docs/opencode-live-ingestion.md#supported-text).
 - Fixed, scan: where a Codex or OpenCode call holds several commands, a rule on
   `tool.command` is tried against [each of them by itself](docs/rule-format.md#fields).
