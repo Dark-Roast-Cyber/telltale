@@ -51,6 +51,13 @@ detections are recorded and the verdicts are not returned.
 
 ## Agent-controlled bypasses
 
+Where a row says that a rule denies or asks, an enforcing hook does so for Telltale's own
+binary, state and configuration. For a harness's files, directory and launches it depends
+on [`hooks.harness_protection`](../hooks/README.md#harness-protection): at `monitor`, the
+default, all of these are recorded and none is stopped, so an agent can switch its hook
+off and leave a record; at `standard` those that deny are stopped; only at `strict` does
+everything below hold as written.
+
 | Bypass | Status | Notes |
 | --- | --- | --- |
 | Edit or delete hook configuration (Claude Code, Copilot CLI and Codex CLI hook files, the exec-policy backstop, managed settings, custom harness homes, the installed binary) | Partial | Rules deny native write tools and normalized patches aimed at those files and commands that name a protected path together with a writing program or redirection, across POSIX, cmd.exe and PowerShell spellings, including quote-split and other spellings Telltale's shell reading resolves. A writing program counts at command position (start, after a separator, or behind a recognized wrapper), and a plain writer's target must be in its own command. What cannot write is not denied (reads, read pipelines, dry runs, `git` readers, commit and pull-request text, project-level directories, container flags); any other mention asks. Rules for a custom `CODEX_HOME` or `COPILOT_HOME` and for the running binary are generated from the hook's own environment. |

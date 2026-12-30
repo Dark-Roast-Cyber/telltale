@@ -60,7 +60,7 @@ Other events are accepted and recorded as `lifecycle: other`.
 
 | Location | Agent can change it? | Use |
 | --- | --- | --- |
-| `~/.claude/settings.json`, `.claude/settings*.json` | Yes (self-protection rules raise the bar) | Development, observe mode |
+| `~/.claude/settings.json`, `.claude/settings*.json` | Yes (self-protection rules record it, and stop it from [harness protection](../README.md#harness-protection) `standard` up) | Development, observe mode |
 | Managed settings (`/etc/claude-code/managed-settings.json` on Linux) with `allowManagedHooksOnly` | No | Enforcement deployments |
 | Plugin `hooks/hooks.json` | Depends on plugin management | Distribution (future issue) |
 

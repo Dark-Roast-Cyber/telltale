@@ -16,8 +16,9 @@ client v1 cannot name, such as `pi`).
 **Hooks are detect-only unless you switch enforcement on.** By default a hook
 records the verdict it reached (**no opinion**, **ask** or **deny**) and
 gives the harness nothing. With `hooks.mode: enforce` in the configuration it
-returns ask and deny verdicts to the harness. See
-[Detect-only and enforce](#detect-only-and-enforce).
+returns ask and deny verdicts to the harness. Findings about the harness's own files
+and launch stay recorded only until a [second setting](#harness-protection) asks for
+more. See [Detect-only and enforce](#detect-only-and-enforce).
 
 ## Where it lives
 
@@ -282,7 +283,9 @@ switching a running session to `enforce` does not start from them.
 Moving from detect-only to enforce: run detect-only, read the `decision`
 records with `verdict` `ask` or `deny` (rule IDs are in `rule_ids`), tune
 thresholds or disable rules with a policy document, then set
-`hooks.mode: enforce`. Because enforcement is one line in a file the agent's OS
+`hooks.mode: enforce`. Detect-only records the verdict that all rules reach; what
+becomes of findings about a harness is a [setting of its own](#harness-protection).
+Because enforcement is one line in a file the agent's OS
 user can usually write, the same advice applies as for the harness settings:
 when the agent is the adversary, keep the configuration where the agent cannot
 write it. Put it in a root-owned config root such as `/etc/telltale` and name
@@ -428,6 +431,8 @@ hooks:
     max_size_bytes: 104857600  # 100 MiB; 0 disables rotation
     keep: 5                  # archived files, not counting the active file
   self_protection_rules: true   # detect tampering with hooks (the tth.tamper.* rules)
+  harness_protection: monitor   # with mode: enforce, which of them that are about a harness are returned:
+                         # monitor (none), standard (those that deny), strict (all)
   tamper_prevention:
     enabled: false       # true: lock those rules against overrides and policies
   test_signatures:
@@ -459,7 +464,9 @@ hooks:
     # socket: <path>     # default: <state dir>/evaluator.sock
 ```
 
-The self-protection rules and what locks them are described under
+What `harness_protection` returns is described under
+[Harness protection](#harness-protection). The self-protection rules and what locks them
+are described under
 [Tamper prevention](#tamper-prevention); changing what rules do is described
 under [Tuning rules and policy](#tuning-rules-and-policy).
 
@@ -549,6 +556,7 @@ user's own root ([install.md](../install.md#local-rule-policy-and-allowlist-conf
 | Stop a rule restricting an approved activity | Turn it off, score it below `action_ask`, or replace it with a copy that leaves the activity out |
 | Change what a rule matches, or its explanation or title | A copy of the rule with the same `name` and `id` in `organization-rules.d`, `rules.d` or `ui-rules.d` ([replacement](../rule-format.md#identity-and-replacement)); override entries set only `enabled` and `score` |
 | Turn off a category, a rule or a chain | `policies.d`: `disabled_categories`, `disabled_rules` |
+| Stop changes to a harness's own files, or launches without its hooks | `hooks.harness_protection`: `standard` or `strict` ([levels](#harness-protection)) |
 | Say less in the reason the harness shows | `hooks.reason_detail: minimal` |
 | Have the model ask the user, not the harness's approval prompt | `hooks.ask: model` ([how an ask reaches the user](#how-an-ask-reaches-the-user)) |
 | Let the user allow a stopped call from the harness, or always for a project or everywhere | `hooks.grants.enabled: true` ([allowing a stopped call](#allowing-a-stopped-call)), then `telltale hooks allow` ([always](#always-for-a-project-or-for-you)) |
@@ -593,6 +601,7 @@ What is in effect:
 | The same for one rule of the scanner | `telltale rules show <name>` (`disabled by`, `overrides`) |
 | Which file or variable set a setting? | `telltale config show` |
 | Why was this call asked about or denied? | Its `decision` record: `verdict`, `basis`, scores, `rule_ids`; `decision.returned` says whether the harness was given it |
+| Why was a change to a harness's files not stopped? | `telltale hooks check` (`harness protection`), and `decision.harness_protection` in the record |
 | Is tamper prevention on? | `telltale hooks check` and `hooks.tamper_prevention.enabled` in `telltale config show` |
 
 `check --rules` shows the score a session event carries and, where it
@@ -809,7 +818,8 @@ Synthetic example:
     "ask": "human",
     "telemetry_rotation": {"max_size_bytes": 104857600, "keep": 5},
     "tamper_prevention": true,
-    "self_protection_rules": true
+    "self_protection_rules": true,
+    "harness_protection": "strict"
   },
   "harnesses": [
     {"name": "claude-code", "installed_scopes": ["user"], "settings": [
@@ -831,14 +841,57 @@ Synthetic example:
 }
 ```
 
+## Harness protection
+
+`hooks.harness_protection` decides what an enforcing hook does with findings about a
+harness: writes to its settings and hook files, the removal of its directory, and
+launches that leave its hooks out. Agents and the people who use them change these files
+in ordinary work, so by default they are not stopped.
+
+| Level | Findings about a harness | Use it when |
+| --- | --- | --- |
+| `monitor` (default) | Recorded, never returned | Enforcement is there to stop risky calls, and developers manage their agents themselves |
+| `standard` | Returned if the rule denies on its own, recorded if it only asks | The hook is a control that an agent should not take away, and stopping some harmless calls is acceptable |
+| `strict` | Returned like any other finding | The machine is managed, and a question about an unclear command is acceptable |
+
+```yaml
+version: 1
+hooks:
+  mode: enforce
+  harness_protection: standard
+```
+
+Of 194 synthetic harmless calls on such files, `strict` stopped 59, `standard` 16 and `monitor` 3
+([test table](../../crates/telltale/tests/hooks/harness-protection.tsv)).
+
+- The setting does nothing while the hook only observes, and the scanner ignores it.
+- Rules about Telltale's own binary, state and configuration, about uninstalling the hook
+  and about [grants](#allowing-a-stopped-call) are returned at every level.
+- A finding that is only recorded adds nothing to a score that is returned: not to the
+  call's, the session's, a rolling window's or a chain's, and not to the count of denials.
+  Another rule that matches the same call keeps the verdict it has alone.
+- The record has all of it. `decision.rule_ids` and `action_score` include the recorded
+  rules; `decision.harness_protection` names them (`rule_ids`), the `level`, the
+  `verdict` they would have led to and the `counted_score` the call was decided on.
+- "Denies on its own" goes by the rule's score in effect and `hooks.thresholds.action_deny`.
+- With the [lock](#tamper-prevention) on, an unset level is `strict` and a lower one is
+  invalid configuration.
+- At `monitor` an agent can switch its hook off, and you learn of it from the record. The
+  [threat model](../security/hooks-threat-model.md#agent-controlled-bypasses) says what
+  each level leaves open.
+
+`telltale hooks check` prints the level and what it means, and
+[ADR 0011](adr/0011-harness-protection-is-opt-in.md) why it is a setting.
+
 ## Tamper prevention
 
 **Detecting** an agent that tampers with its hooks is monitoring, and on by
 default. The self-protection rules (`tth.tamper.*`, loaded while
 `hooks.self_protection_rules` is on) match writes to harness hook settings and
 to Telltale's configuration, state and binary, and commands that switch hooks
-off. Like every rule they are recorded in detect-only mode and returned as
-ask or deny under `hooks.mode: enforce`.
+off. They are recorded in detect-only mode. Under `hooks.mode: enforce` those about
+Telltale itself are returned as ask or deny, and those about a harness as far as
+[harness protection](#harness-protection) says.
 
 **Preventing** it is a separate choice. Nothing in this table is on until an
 operator turns it on, and `hooks.mode: enforce` turns none of it on:
@@ -885,7 +938,8 @@ shared policy with a whitelist (`enabled_categories` or `enabled_rules`) must
 include the `approval_bypass` category or every `tth.tamper.` rule name. A
 policy that only turns off other rules or categories is unaffected. The lock
 needs the rules, so it is invalid together with
-`hooks.self_protection_rules: false`. `telltale hooks check` names the file
+`hooks.self_protection_rules: false`, and it makes them count: an unset
+`hooks.harness_protection` is `strict`, and `monitor` or `standard` is invalid. `telltale hooks check` names the file
 (never its content) and exits 1, a hook whose settings ask for
 `hooks.mode: enforce` denies tool calls until it is fixed, and any other hook
 is detect-only on the defaults with a `config_invalid` record.
@@ -899,8 +953,8 @@ names a self-protection rule is therefore tuning, not tampering, unless the
 lock says the rules are fixed.
 
 - The agent changing those files is a tool call, and the self-protection
-  rules detect it (and deny it under enforcement) whatever the files then
-  say.
+  rules detect it (and deny it under enforcement, at every level of harness
+  protection) whatever the files then say.
 - The lock guards content, not files. It stops a shared policy, a rule
   package or an override from dropping the self-protection rules unnoticed.
   One who can write a settings file the hook reads can turn the lock off, as

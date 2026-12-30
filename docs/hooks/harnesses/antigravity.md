@@ -91,6 +91,9 @@ where they had blocked it.
 - `settings --fail-closed` is refused, because no setting would make it true.
 - The hook takes no [grant line](../README.md#always-for-a-project-or-for-you):
   `lastUserInput` is on every event and is not shown to be the user's.
+- What the rules on Antigravity's own files stop depends on
+  [`hooks.harness_protection`](../README.md#harness-protection); by default they only
+  record. The verdicts named here and under the limits are those at `strict`.
 - Self-protection covers `hooks.json` where Antigravity loads it (the first table and a
   plugin's root), the removal or replacement of `~/.gemini` and `~/.gemini/config`, and
   a launch of `agy` with `--gemini_dir` or `--app_data_dir`. Changes that a rule can

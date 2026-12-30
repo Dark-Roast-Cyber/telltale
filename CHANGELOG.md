@@ -6,6 +6,27 @@
 
 ## Unreleased (since 0.9.0-rc.1)
 
+- **Changed, hooks: an enforcing hook no longer stops changes to a harness's own files by
+  default.** The new setting `hooks.harness_protection` decides about findings on a
+  harness's settings, hook files, directory and launch: `monitor` (default) records them,
+  `standard` returns those that deny and records those that only ask, `strict` returns all.
+  **If you run `hooks.mode: enforce`**, such calls were asked about or denied until now and
+  are allowed and recorded after the upgrade. This line under `hooks:` restores it:
+  `harness_protection: strict`. Nothing changes if you only observe, if
+  `hooks.tamper_prevention.enabled` is on (it means `strict`, and a lower level is then
+  invalid configuration), or for Telltale's own binary, state and configuration, which stay
+  protected. A finding that is only recorded adds nothing to a score, a chain or a count of
+  denials that is acted on; `decision.harness_protection` in the record names it. Consumers
+  that validate hooks records strictly need the updated schema. Six rules that covered both
+  Telltale's files and a harness's were split, so an override or policy that names
+  `tth.tamper.hook_settings_write`, `_redirect`, `_git_write`, `_modify_split`,
+  `_modify_split_reverse` or `_reference` now applies to the harness's files only; Telltale's
+  are under `tth.tamper.own_files_*`. `tth.tamper.hook_removal_failsafe` was split the same
+  way, with `tth.tamper.hook_uninstall_failsafe`. See
+  [harness protection](docs/hooks/README.md#harness-protection).
+- Added, embedding: `DetailedEvaluationOptions::set_apart` names rules a host records and
+  does not act on, and `ActionFinding::remainder` says what an action comes to without
+  them. Findings and the semantic identity do not change.
 - Docs, sources and hooks: how to scan the sessions of agents that run
   [inside OpenShell](docs/session-sources.md#agents-inside-openshell-experimental) from a
   downloaded copy, and what their hooks need there. Experimental: read from OpenShell

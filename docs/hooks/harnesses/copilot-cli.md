@@ -221,6 +221,10 @@ Copilot hook file instead of relying on it.
 
 ### Self-protection paths
 
+By default these rules only record; what they stop is set by
+[`hooks.harness_protection`](../README.md#harness-protection). The verdicts below are those
+at `strict`.
+
 [`copilot-cli-self-protection.yaml`](../../../crates/telltale/src/hooks/rules/copilot-cli-self-protection.yaml)
 covers the files that change Copilot's hooks, in POSIX and Windows forms:
 `$COPILOT_HOME/hooks/` (default `~/.copilot/hooks/`), `~/.copilot/settings.json`

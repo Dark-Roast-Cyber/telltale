@@ -188,6 +188,8 @@ a harness means:
      `crates/telltale/src/hooks/rules/<name>-self-protection.yaml`, or
      `Shared`. Every document is always loaded, because one pipeline serves
      every harness; a test fails if a file in `rules/` belongs to no adapter.
+     Each rule carries the tag `harness-protection`, by which
+     [`hooks.harness_protection`](README.md#harness-protection) knows it.
      Pattern text several rules share is written once in `engine.rs` and named
      in the YAML as `{{NAME}}` (`engine::RULE_FRAGMENTS`), expanded when the
      rules load.

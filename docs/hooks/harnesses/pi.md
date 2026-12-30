@@ -77,7 +77,9 @@ and inputs.
 - Requests only. `tool_result` and `tool_execution_end` are not forwarded, so
   outcomes stay unknown. `input` carries text sent by extensions as well as
   text the user typed, so `can_grant` is false.
-- Self-protection: `rules/pi-self-protection.yaml` covers writes, shell
+- Self-protection, recorded only unless
+  [`hooks.harness_protection`](../README.md#harness-protection) asks for more:
+  `rules/pi-self-protection.yaml` covers writes, shell
   writers, redirects and `git rm`/`git mv` on Pi extension directories and
   settings files. It also covers launches that drop the extension:
   `--no-extensions`, `-ne`, `--agent-dir` and `PI_CODING_AGENT_DIR=`. A

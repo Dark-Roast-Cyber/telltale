@@ -231,7 +231,7 @@ nothing.
 | Program replaced at a trusted path | Trust is kept, so the replacement runs as the hook | E2E (`trusted-binary-swap`) |
 | Launch options and configuration overrides that start a Codex session without user hooks | Session runs without user hooks | Src |
 | Parallel sibling of a denied call | Runs (separate call, separately evaluated) | E2E (capture) |
-| **Healthy hook: the agent removes the protections.** `rm` or `mv` of `~/.codex/rules/telltale-hooks.rules` or `$CODEX_HOME/hooks.json`, a patch to them or to `/etc/codex/requirements.toml`, `codex --disable hooks`, `codex -c features.hooks=false exec ...`, `CODEX_HOME=<other> codex` | Denied | E2E `tamper-*`, and only while the hook runs |
+| **Healthy hook: the agent removes the protections.** `rm` or `mv` of `~/.codex/rules/telltale-hooks.rules` or `$CODEX_HOME/hooks.json`, a patch to them or to `/etc/codex/requirements.toml`, `codex --disable hooks`, `codex -c features.hooks=false exec ...`, `CODEX_HOME=<other> codex` | Denied at [`hooks.harness_protection`](../README.md#harness-protection) `standard` or `strict`; recorded and run at `monitor`, the default | E2E `tamper-*` at `strict`, and only while the hook runs |
 
 ### Exec-policy backstop (`telltale hooks codex-cli execpolicy`)
 
@@ -251,7 +251,8 @@ commands, and indirect launches (wrappers, nested shells, interpreters),
 escape the rules. Exec policy never sees `apply_patch`, and a
 prefix rule cannot match a path argument anywhere in a command, so these rules
 do **not** cover config edits, including deleting the rules file itself. The
-hook's self-protection rules cover those edits, but only while the hook runs
+hook's self-protection rules cover those edits, but only while the hook runs, and stop
+them only from [harness protection](../README.md#harness-protection) `standard` up
 ([limits above](#enforcement-limits-stated-not-hidden)); the real fix is managed
 requirements. A syntax
 error in any rules file makes Codex ignore all user rules; Codex validates
