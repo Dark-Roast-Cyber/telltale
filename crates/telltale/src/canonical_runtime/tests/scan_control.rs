@@ -23,11 +23,11 @@ pub(in crate::canonical_runtime) fn before_reread() {
     });
 }
 
-pub(super) fn arm_before_reread(hook: impl FnMut() + 'static) {
+pub(crate) fn arm_before_reread(hook: impl FnMut() + 'static) {
     BEFORE_REREAD.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
 }
 
-pub(super) fn disarm_before_reread() {
+pub(crate) fn disarm_before_reread() {
     BEFORE_REREAD.with(|slot| *slot.borrow_mut() = None);
 }
 
