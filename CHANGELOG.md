@@ -19,6 +19,18 @@
   Windows. Built from what the Claude desktop app's code says and tested with synthetic
   stores: no transcript that Cowork wrote has been read yet. See [what is read and what is
   not](docs/session-sources.md#claude-cowork-experimental).
+- Fixed, hooks: Cursor also runs the hooks in Claude Code's settings, with its own
+  payloads. `telltale hooks claude-code hook` recorded such a call as Claude Code's,
+  did not evaluate it and let it run, and after a configuration that did not load gave
+  an answer that Cursor does not read as a deny. The call is now evaluated, answered and
+  recorded as Cursor's. Payloads of Claude Code and Copilot CLI are handled as before.
+- Added, hooks, experimental: `telltale hooks cursor` for the Cursor desktop app and the
+  `cursor-agent` CLI. It was written from the code of `cursor-agent` 2026.08.04 and never
+  run in a real Cursor. Cursor cannot ask, so an `ask` is returned as a deny. `settings
+  --fail-closed` makes Cursor block a call whose hook fails. Self-protection covers
+  `.cursor/hooks.json`, the managed hook files and the removal of `~/.cursor`. Cursor also
+  runs the hooks in Claude Code's settings: install one of the two. See the
+  [Cursor contract](docs/hooks/harnesses/cursor.md).
 - Fixed, rules: a rule file whose condition is a very long row of `not` ended the process,
   as the parser ran out of stack. `not` now counts toward the limit of 32 levels, and such
   a file is refused like any other that is not valid.

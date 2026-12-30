@@ -84,7 +84,7 @@ found, whatever the source.
 | Claude Code desktop app and IDE extensions | — | — | Command hook (Claude Code harness) | done | todo | todo | todo | todo | todo | — | Observe-mode run in the Desktop app and VS Code; workspace trust |
 | Claude Cowork | — | — | Command hook (Claude Code harness); delivery unproven | done | todo | todo | todo | todo | todo | — | Whether hooks in managed settings or a plugin reach a session, on the host and in its virtual machine |
 | Codex desktop app and IDE extension | — | — | Command hook (Codex harness) | wip | todo | todo | todo | todo | todo | — | Whether they load the hooks under `CODEX_HOME` and how the app trusts them; then an observe-mode run |
-| Cursor | `cursor` | M4 | Command hook | done | todo | todo | todo | todo | todo | — | Contract page and capture |
+| Cursor | `cursor` | M4 | Command hook | done | done | todo | done | todo | wip | `cursor-agent` 2026.08.04 (code; synthetic payloads) | Capture; control/deny run |
 | Gemini CLI | `gemini` | M4 | Command hook | done | todo | todo | todo | todo | todo | 0.66.0 (survey) | Capture; settle exit-code behavior |
 | Factory Droid | `droid` | M3 | Command hook, Claude-shaped | done | todo | todo | todo | todo | todo | — | Capture |
 | Qwen Code | `qwen` | M3 | Command hook, Claude-shaped | done | todo | todo | todo | todo | todo | — | Capture |
@@ -233,25 +233,18 @@ harness does when the hook crashes or times out.
 
 ### Cursor
 
-Checked 2026-11-17.
+Checked 2026-12-30 in the code of `cursor-agent` 2026.08.04-aaa8809 (**Src**)
+and the vendor's pages (**Docs**). The [contract page](harnesses/cursor.md) is
+the authority.
 
 - Links: [hooks](https://cursor.com/docs/hooks),
   [third-party hooks](https://cursor.com/docs/reference/third-party-hooks),
   [CLI changelog](https://cursor.com/docs/cli/changelog),
   [1.7 release](https://cursor.com/changelog/1-7) (hooks introduced, 2025-09-29).
-- Paths: `~/.cursor/hooks.json`; `<project>/.cursor/hooks.json`; managed
-  `/etc/cursor/hooks.json`, macOS `/Library/Application Support/Cursor/`,
-  Windows `C:\ProgramData\Cursor\`; team dashboard.
-- Pre-execution events: `preToolUse`, `beforeShellExecution`,
-  `beforeMCPExecution`, `beforeReadFile`, `beforeSubmitPrompt`.
-- Decisions: allow, deny, ask on shell and MCP events; `preToolUse` deny only.
-  Exit 2 denies.
-- Failure default: open; `failClosed: true` per script.
-- Payload: `conversation_id`, `generation_id`, `transcript_path`,
-  `workspace_roots`. Shell tool is named `Shell`.
-- Notes: also loads hooks from Claude Code settings files by default, mapping
-  event and tool names. CLI event coverage has no official table (**3P**:
-  staff forum replies).
+- Status: adapter `cursor`, experimental. No capture and no real run; the
+  payload fixtures are synthetic.
+- Cursor also runs the hooks in Claude Code's settings files, with its own
+  payloads: install one of the two.
 
 ### Gemini CLI
 
@@ -731,3 +724,4 @@ harness's entry.
 - 2026-12-24: a call that was stopped, failed or was not reported as finished no longer uses up the first step of a chain; repeated tries add the chain to the rolling and lifetime risk once. Synthetic Linux tests only; no harness stage changed.
 - 2026-12-30: recorded OpenShell as a sandbox runtime, not a harness, and what an agent's hooks need inside it. Read from OpenShell v0.1.7 source and documentation; nothing was run in a sandbox and no harness stage changed.
 - 2026-12-30: added Claude Cowork. The Claude desktop app 20.10192.1 (Bin, macOS) starts Claude Code with a configuration directory per session, so hooks in `~/.claude/settings.json` are not loaded. Its code points to managed settings on the host and to plugins as ways in; nothing was run.
+- 2026-12-30: Cursor has a contract page and an experimental adapter, written from the code of `cursor-agent` 2026.08.04 (Contract and Adapter done, Documented wip). Synthetic Linux tests only; Capture and E2E stay `todo`.

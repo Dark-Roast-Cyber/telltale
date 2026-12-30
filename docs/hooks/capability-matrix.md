@@ -36,6 +36,14 @@ Records carry v2 action records for the `pi` client
 No Pi binary has been run with the extension: capture, enforcement and
 macOS/Windows behavior are **not qualified**.
 
+### Cursor (experimental)
+
+The [contract](harnesses/cursor.md) was read in the code of `cursor-agent`
+2026.08.04 (**Src**). Read there, not run: a `deny` or exit 2 on `preToolUse`
+stops the call, an `ask` does not, and a failed hook lets the call run unless
+its entry has `failClosed: true`. Telltale returns an `ask` as a deny. Capture,
+enforcement, the desktop app, macOS and Windows are **not qualified**.
+
 ## Implementation status
 
 | Harness | Version pinned | Adapter | Real enforcement tests |
@@ -45,7 +53,7 @@ macOS/Windows behavior are **not qualified**.
 | OpenAI Codex CLI | 0.166.0 (rust-v0.166.0) | Implemented | Yes, scripted model; real-model run pending ([results](e2e/2026-11-04-codex-cli-0.166.0.md)) |
 | OpenCode v2 (request-only pilot) | 2.2.5 | Implemented | Standalone pilot; settlement and service qualification remain limited ([contract](harnesses/opencode.md)) |
 | Pi (request-only extension) | 1.7.0 (source only) | Implemented | None yet: no capture or real run; process tests of the extension and synthetic payloads only ([contract](harnesses/pi.md)) |
-| Cursor | unpinned | Not started | — |
+| Cursor (experimental) | 2026.08.04 (`cursor-agent`, code only) | Implemented | None: no capture or real run, synthetic payloads only ([contract](harnesses/cursor.md)) |
 | Gemini CLI | 0.66.0 | Not started | — |
 | OpenClaw | 2026.10.10 | Not started | — |
 | Hermes Agent | 0.19.0 | Not started | — |
