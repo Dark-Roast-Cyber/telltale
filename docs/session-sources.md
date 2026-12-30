@@ -325,6 +325,55 @@ Options, limits, and the privacy
 boundary are those of the
 [embedding API](embedding.md#session-records).
 
+## Claude Cowork (Experimental)
+
+The Claude desktop app runs Claude Code for its Cowork sessions, each with a
+configuration directory of its own. `claude_cowork.projects` is the source of
+their transcripts. It is read only
+[on opt-in](install.md#experimental-clients):
+
+```sh
+telltale scan --once --dry-run --experimental-client claude_cowork
+```
+
+**No transcript that Cowork wrote has been read yet.** The locations, the tools
+and the copying below were read from the app (20.10192.1 for macOS). That the
+records are those of Claude Code follows from it running Claude Code. Tested are
+synthetic stores of that shape. The Windows locations are named in the macOS build and
+were never seen on Windows. The app offers Cowork on macOS and Windows only.
+
+| Platform | Directory of the app's data |
+| --- | --- |
+| macOS | `~/Library/Application Support/Claude` |
+| Windows | `%APPDATA%\Claude` |
+| Windows | `%LOCALAPPDATA%\Claude-Data\claude_pzs8sxrjxfjjc` and `%LOCALAPPDATA%\Claude-Data` |
+| Windows | `%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude` |
+
+Below it, `local-agent-mode-sessions/<account>/<organization>/<session>/` holds one
+session, or `.../agent/<session>/` one that the app started for another.
+
+- **What is read:** every `*.jsonl` below `.claude/projects` of a session, by the
+  [Claude Code reader](#source-adapter-notes): transcripts and those of subagents. The
+  user's files in `outputs` and `uploads` are not sources, nor is a
+  `.claude/projects` in them. `audit.jsonl` repeats the messages and is not read.
+- **Where commands run:** the app runs Claude Code on the host or in its virtual
+  machine. The transcripts are on the host in both cases. On the host, the app turns
+  `Bash` and `WebFetch` off and serves `mcp__workspace__bash` and
+  `mcp__workspace__web_fetch`, which run in the virtual machine. For this client
+  alone Telltale reads those two as built-in shell and fetch tools. An event
+  does not say which machine a command ran on.
+- **Branched sessions** start with a copy of the parent's records. A file is of the
+  session that names it (`<session>.jsonl`, or `<session>/subagents/` for a
+  subagent). A record of another session in it is quarantined
+  (`foreign_session_record`) and not evaluated: the parent's own transcript is.
+  If that transcript is gone, these records are listed and evaluated nowhere.
+- **Not covered:** deployments with a third-party model provider, which keep their
+  data in `Claude-3p`; MCP server configuration; and cloud sessions, which leave no
+  transcript in this store.
+- **Hooks:** Cowork does not load the hooks in `~/.claude/settings.json`, so
+  `telltale hooks claude-code` installed for a user does not check its calls.
+  Whether hooks in managed settings or a plugin reach it is not proven.
+
 ## Agents Inside OpenShell (Experimental)
 
 [OpenShell](https://github.com/NVIDIA/OpenShell) runs other agents in a

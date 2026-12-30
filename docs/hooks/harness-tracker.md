@@ -82,6 +82,7 @@ found, whatever the source.
 | VS Code Copilot agent mode | — | M3 | Command hook (Copilot harness) | done | todo | todo | todo | todo | todo | — | Capture; compare with Copilot CLI |
 | GitHub Copilot app | — | — | Command hook (Copilot harness) | wip | todo | todo | todo | todo | todo | — | Whether it reads the user hook folder; compare with Copilot CLI |
 | Claude Code desktop app and IDE extensions | — | — | Command hook (Claude Code harness) | done | todo | todo | todo | todo | todo | — | Observe-mode run in the Desktop app and VS Code; workspace trust |
+| Claude Cowork | — | — | Command hook (Claude Code harness); delivery unproven | done | todo | todo | todo | todo | todo | — | Whether hooks in managed settings or a plugin reach a session, on the host and in its virtual machine |
 | Codex desktop app and IDE extension | — | — | Command hook (Codex harness) | wip | todo | todo | todo | todo | todo | — | Whether they load the hooks under `CODEX_HOME` and how the app trusts them; then an observe-mode run |
 | Cursor | `cursor` | M4 | Command hook | done | todo | todo | todo | todo | todo | — | Contract page and capture |
 | Gemini CLI | `gemini` | M4 | Command hook | done | todo | todo | todo | todo | todo | 0.66.0 (survey) | Capture; settle exit-code behavior |
@@ -729,3 +730,4 @@ harness's entry.
 - 2026-12-19: the CLI also owns the hooks temporary directory (an unset or relative one fails closed), the evaluator's Unix termination cleanup, the Windows working-directory change and the impersonation abort. Synthetic Linux tests and a Windows `cargo check`/clippy of the library only; no harness stage changed.
 - 2026-12-24: a call that was stopped, failed or was not reported as finished no longer uses up the first step of a chain; repeated tries add the chain to the rolling and lifetime risk once. Synthetic Linux tests only; no harness stage changed.
 - 2026-12-30: recorded OpenShell as a sandbox runtime, not a harness, and what an agent's hooks need inside it. Read from OpenShell v0.1.7 source and documentation; nothing was run in a sandbox and no harness stage changed.
+- 2026-12-30: added Claude Cowork. The Claude desktop app 20.10192.1 (Bin, macOS) starts Claude Code with a configuration directory per session, so hooks in `~/.claude/settings.json` are not loaded. Its code points to managed settings on the host and to plugins as ways in; nothing was run.

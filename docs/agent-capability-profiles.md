@@ -46,6 +46,15 @@ Source: `claude.projects` (JSONL).
 | Process ID and exit code | Absent | Not reported. |
 | Call ID, error state, content parts | Partial | Preserved when the source reports them. Missing IDs are not fabricated. |
 
+### Claude Cowork (experimental)
+
+Source: `claude_cowork.projects` (JSONL), read only
+[on opt-in](install.md#experimental-clients). It is expected to follow the Claude
+Code profile above, whose reader it uses, with two more built-in tools and with
+the records a branched session copied left out. This was tested with synthetic stores
+alone: no transcript that Cowork wrote has been read. See
+[session sources](session-sources.md#claude-cowork-experimental).
+
 ### OpenClaw
 
 Sources: `openclaw.agents` (existing JSONL fixtures, including archived/reset

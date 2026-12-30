@@ -1213,7 +1213,7 @@ not list experimental clients.
 
 | Client | Reads |
 | --- | --- |
-| `claude_cowork` | Claude Cowork sessions of the Claude desktop app on macOS |
+| `claude_cowork` | [Claude Cowork](session-sources.md#claude-cowork-experimental) sessions of the Claude desktop app on macOS and Windows. No transcript that Cowork wrote has been read yet; Windows is untested. |
 
 ## Project Roots
 

@@ -15,6 +15,10 @@
   `--experimental-client <id>` or `scan.experimental_clients` in `settings.d`. Without it
   nothing looks for their stores. The first is `claude_cowork`. See [experimental
   clients](docs/install.md#experimental-clients).
+- Added, experimental: Claude Cowork sessions (`claude_cowork.projects`) on macOS and
+  Windows. Built from what the Claude desktop app's code says and tested with synthetic
+  stores: no transcript that Cowork wrote has been read yet. See [what is read and what is
+  not](docs/session-sources.md#claude-cowork-experimental).
 - Fixed, rules: a rule file whose condition is a very long row of `not` ended the process,
   as the parser ran out of stack. `not` now counts toward the limit of 32 levels, and such
   a file is refused like any other that is not valid.

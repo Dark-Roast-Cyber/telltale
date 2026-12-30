@@ -7,6 +7,12 @@ evidence for the specific stores and versions tested.
 Hooks journals (`<client>.hooks`) are host-fed, feature-gated sources. They
 are outside discovery, the source catalog, and this matrix.
 
+[Experimental clients](install.md#experimental-clients), read only on opt-in, are
+not in the tables either. `claude_cowork.projects` has synthetic fixtures (attack,
+benign, damaged line, subagent and branched copy) and
+[format cases](../tests/upstream_formats/cases/claude_cowork), and no live validation:
+no transcript that Cowork wrote has been read.
+
 ## Legend
 
 - ✅ — fixture-backed proof exists and passes
