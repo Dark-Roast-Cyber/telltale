@@ -17,7 +17,7 @@ use regex::Regex;
 
 use super::declared_values::shows;
 use super::escaped_names::line_end;
-use super::neighbour_values::{beside_all_markers, marker_at};
+use super::neighbour_values::{beside_all_markers, marker_at, markers};
 use super::{
     JSON_ESCAPE, OTHER_ESCAPE, REPLACEMENT_MARKERS, TRUNCATED_SUFFIX, TRUNCATED_TAIL_MARKER,
     floor_char_boundary,
@@ -33,8 +33,8 @@ const QUOTE: &str = r#"(?:\\*["']|\\+u002[27])"#;
 const LETTERS: &str = "[#:0-46aBfgGiIjJklLMnNOpqRsSvVZ]";
 /// The same of the long ones.
 const LONG: &str = "anyauth|append|basic|ca-native|cert-status|compressed|compressed-ssh|\
-    create-dirs|crlf|digest|disable|fail|fail-early|fail-with-body|ftp-create-dirs|ftp-pasv|\
-    ftp-ssl-control|get|globoff|haproxy-protocol|head|http0\\.9|http1\\.0|http1\\.1|http2|\
+    create-dirs|crlf|digest|disable|fail|fail-early|fail-with-body|follow|ftp-create-dirs|\
+    ftp-pasv|ftp-ssl-control|get|globoff|haproxy-protocol|head|http0\\.9|http1\\.0|http1\\.1|http2|\
     http2-prior-knowledge|http3|http3-only|include|insecure|ipv4|ipv6|junk-session-cookies|\
     list-only|location|location-trusted|negotiate|netrc|netrc-optional|next|no-alpn|\
     no-buffer|no-clobber|no-keepalive|no-progress-meter|no-sessionid|ntlm|parallel|\
@@ -148,6 +148,9 @@ fn without_cut(text: &str) -> &str {
 pub(super) struct CurlPasswords {
     /// Those that no other program gets in the same text.
     told: BTreeSet<String>,
+    /// Whether the text itself spells a marker, so that one in the finished text can be
+    /// words of it: `<path>` is two redirects.
+    has_markers: bool,
 }
 
 impl CurlPasswords {
@@ -163,6 +166,7 @@ impl CurlPasswords {
         told.remove("");
         Self {
             told: told.into_iter().map(str::to_owned).collect(),
+            has_markers: !own.is_empty() && markers(text).next().is_some(),
         }
     }
 
@@ -178,6 +182,7 @@ impl CurlPasswords {
         let any =
             any.filter_map(|(user, from)| Some((user, from..self.told_end(text, from, cut)?)));
         own.chain(any)
+            .filter(|(user, _)| !self.has_markers || markers(&text[user.clone()]).next().is_none())
             .filter(|(user, value)| is_password(&text[user.clone()], &text[value.clone()]))
             .map(|(_, value)| value)
             .collect()
@@ -188,7 +193,7 @@ impl CurlPasswords {
     fn told_end(&self, text: &str, from: usize, cut: usize) -> Option<usize> {
         let word = &text[from..plain_end(text, from)];
         let mut end = from + word.len();
-        while let Some(marker) = marker_at(text, end).filter(|_| end < cut) {
+        while let Some(marker) = marker_at(text, end).filter(|_| end < cut && !self.has_markers) {
             end = plain_end(text, end + marker);
         }
         let shown = &text[from..end];

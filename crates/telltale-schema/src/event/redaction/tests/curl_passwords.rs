@@ -484,6 +484,37 @@ fn a_word_on_the_next_line_stays() {
     assert_eq!(redact_sensitive_text(input), joined);
 }
 
+/// What spells a marker can be words of the text itself: `<path>` is two redirects.
+#[test]
+fn what_stands_behind_a_marker_of_the_text_itself_stays() {
+    for (input, shown) in [
+        (
+            "curl -u a:b1zevil.sh h1; curl -u a:b1<path>evil.sh h2",
+            "<path>evil.sh h2",
+        ),
+        (
+            "curl -u a:b1zdrop.sh h1; cat -u a:b1<path>drop.sh",
+            "a:b1<path>drop.sh",
+        ),
+        (
+            "curl -u a:b1x1zevil.sh h1; curl -u a:b1<path>x1<path>evil.sh h2",
+            "<path>x1<path>evil.sh h2",
+        ),
+        (
+            "curl -u a:b1zevil.sh h1; curl -u a:b1[redacted]evil.sh h2",
+            "evil.sh h2",
+        ),
+        (
+            "curl -u a:b1 h1; curl -u a<path>evil:b2.sh h2",
+            "a<path>evil:b2.sh h2",
+        ),
+    ] {
+        for (entry, output) in every_redaction(input) {
+            assert!(output.contains(shown), "{entry}: {input} => {output}");
+        }
+    }
+}
+
 /// What a shell runs outside of a password stays, wherever the quotes around the `curl`
 /// open and close.
 #[test]

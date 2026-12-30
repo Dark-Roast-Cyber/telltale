@@ -23,8 +23,8 @@
 - Changed, privacy: the password in `curl -u user:password` is masked, and so is that of
   `--user`, `-U` and `--proxy-user`. The name of the user stays. What is masked is one word
   behind the first colon, up to the first blank, quote or sign that a shell can act on. A
-  password with such a sign shows the part from there on, in quotes too. Only options
-  without an argument can stand between `curl` and the option. Evidence that changes by
+  password with such a sign shows the part from there on, in quotes too. Only known
+  options without an argument can stand between `curl` and the option. Evidence that changes by
   this can be reported once more. The
   [privacy model](docs/privacy-model.md#2-redacted-excerpt) lists what stays readable, and
   what can be masked beside a password.
