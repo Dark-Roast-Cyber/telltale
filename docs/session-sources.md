@@ -367,6 +367,15 @@ session, or `.../agent/<session>/` one that the app started for another.
   subagent). A record of another session in it is quarantined
   (`foreign_session_record`) and not evaluated: the parent's own transcript is.
   If that transcript is gone, these records are listed and evaluated nowhere.
+  - A chain that starts before the branch point and ends after it is not detected: the
+    copied part is left out of the branch, and the parent's transcript does not hold the
+    rest.
+  - If Cowork gives a branch's new records the parent's ID, they are listed and not
+    evaluated either. This is unverified: the app's code does not settle which ID they
+    get.
+- **A moved store on Windows:** every directory in the table is searched. If the app
+  leaves the old store behind when it moves to another, its sessions may be reported
+  twice.
 - **Not covered:** deployments with a third-party model provider, which keep their
   data in `Claude-3p`; MCP server configuration; and cloud sessions, which leave no
   transcript in this store.
