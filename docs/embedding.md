@@ -421,7 +421,11 @@ second detector or an Event 3 conversion loop.
   leaves out of a session's total, so that repeats count once. The option changes the
   action findings and, with `process_chain`, the session's process-chain events: each
   repeat it reports is one more event with the full score of its rule. Other session events
-  and the session's rule score do not change. There is no custom process pack, process-rule YAML, baseline, general cursor, or event
+  and the session's rule score do not change.
+  `set_apart` names rules that a host records and does not act on. They match, score and
+  complete chains as before, and findings and the semantic identity stay the same.
+  `ActionFinding::remainder` then says what an action comes to without them: its score,
+  the repeated part of it, and the rules and chains left out. There is no custom process pack, process-rule YAML, baseline, general cursor, or event
   allowlist API; rule policy controls rule enablement, not event allowlisting.
 
 ### Bounded work
@@ -2551,6 +2555,7 @@ Items behind optional features are classified in
 | `ActionCoordinate` | The action group's coordinate. |
 | `CanonicalActionFinding` | A native finding behind an action. |
 | `ActionContribution` | One contribution to the promotion score. |
+| `ActionRemainder` | What an action comes to without the rules a host set apart. |
 | `ActionEvidence` | One redacted evidence excerpt; see [evidence](#evidence). |
 | `ActionContextEntry` | One same-pass context neighbor. |
 | `ActionContextKind` | User message, assistant message or tool call. |

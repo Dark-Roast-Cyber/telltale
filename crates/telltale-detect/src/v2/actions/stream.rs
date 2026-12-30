@@ -14,7 +14,7 @@ mod view;
 use self::facts::*;
 use self::held::*;
 use self::view::View;
-use super::links::Links;
+use super::links::SessionLinks;
 use super::*;
 use crate::process_chain::ProcessChainConfig;
 use crate::v2::RuleV1CompatibilityPlan;
@@ -803,7 +803,7 @@ impl<'a> SourceStream<'a> {
         acts: &mut Vec<Act<'a>>,
         budget: &mut RetentionBudget,
     ) -> Result<(), ProcessingError> {
-        let mut links = Links::new(
+        let mut links = SessionLinks::new(
             evaluator.export,
             &evaluator.rules.bundled,
             evaluator.options,
@@ -839,15 +839,21 @@ impl<'a> SourceStream<'a> {
                 files: &self.store.files,
             };
             let matched = shape.unwrap_or(&nothing);
-            let linked =
-                links.follow(place, &matched.ids, &matched.categories, &commands, budget)?;
+            let linked = links.follow(
+                place,
+                (&matched.ids, &matched.categories),
+                matched.rules.iter().copied(),
+                &commands,
+                budget,
+            )?;
             if shape.is_none() && linked.completed.is_empty() {
                 continue;
             }
             acts.push(Act {
                 index: u32::try_from(index).map_err(|_| ProcessingError::Bounds)?,
                 shape: Rc::clone(matched),
-                linked: (!linked.completed.is_empty()).then(|| Box::new(linked)),
+                linked: (!linked.completed.is_empty() || linked.remainder.is_some())
+                    .then(|| Box::new(linked)),
             });
         }
         Ok(())
@@ -1115,6 +1121,9 @@ impl<'a> Action<'a> for Act<'a> {
     }
     fn repeated(&self) -> u64 {
         self.linked.as_ref().map_or(0, |linked| linked.repeated)
+    }
+    fn remainder(&self) -> Option<&ActionRemainder> {
+        self.linked.as_ref()?.remainder.as_ref()
     }
 }
 

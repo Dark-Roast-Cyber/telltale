@@ -3,14 +3,16 @@
 //! download and run, never the text these were found in.
 use super::downloads::{CallFiles, Downloads, ExecutedDownload, Name};
 use super::{
-    ACTION_CHAIN_WINDOW_SECONDS, ActionView, BundledProfiles, Completed, DetailedEvaluationOptions,
-    ModifierGroups, ModifierKind, linked_score, piped_execution,
+    ACTION_CHAIN_WINDOW_SECONDS, ActionRemainder, ActionView, BundledProfiles, Completed,
+    DetailedEvaluationOptions, ModifierGroups, ModifierKind, linked_score, piped_execution,
 };
 use crate::v2::modifier_link::{SearchWork, Sequence, Steps, support};
 use crate::v2::session::{ProcessingError, RetentionBudget};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use telltale_rules::{RuleV1CompatibilityExport, RuleV1CompatibilityModifier};
+use telltale_rules::{
+    RuleV1CompatibilityExport, RuleV1CompatibilityModifier, RuleV1CompatibilityRule,
+};
 use time::OffsetDateTime;
 
 /// Where an observation stands in its session.
@@ -87,12 +89,15 @@ pub(super) struct Linked<'a> {
     /// The points of those that repeat a chain, see
     /// [`super::ActionFinding::repeated_chain_points`].
     pub(super) repeated: u64,
+    /// See [`super::ActionFinding::remainder`].
+    pub(super) remainder: Option<ActionRemainder>,
 }
 
 /// The starts of a declared link that no link used up so far.
 type Starts = BTreeSet<(usize, usize)>;
 
 /// A first step that a chain used up.
+#[derive(Clone)]
 enum Used {
     /// Of the sequence at this place, and when it was.
     Step(usize, usize, OffsetDateTime),
@@ -100,6 +105,7 @@ enum Used {
 }
 
 /// The links of one session so far.
+#[derive(Clone)]
 pub(super) struct Links<'a, F> {
     export: &'a RuleV1CompatibilityExport,
     modifiers: ModifierGroups<'a>,
@@ -345,6 +351,7 @@ impl<'a, F: Name> Links<'a, F> {
             completed,
             execution,
             repeated,
+            remainder: None,
         })
     }
 
@@ -403,5 +410,91 @@ impl<'a, F: Name> Links<'a, F> {
             });
         }
         Ok(repeated)
+    }
+}
+
+/// The links of one session and, from the first match of a rule that is set apart
+/// ([`DetailedEvaluationOptions::set_apart`]), those it has without these rules.
+pub(super) struct SessionLinks<'a, F> {
+    all: Links<'a, F>,
+    set_apart: &'a BTreeSet<String>,
+    without: Option<Links<'a, F>>,
+}
+
+impl<'a, F: Name> SessionLinks<'a, F> {
+    pub(super) fn new(
+        export: &'a RuleV1CompatibilityExport,
+        bundled: &BundledProfiles,
+        options: &'a DetailedEvaluationOptions,
+    ) -> Self {
+        Self {
+            all: Links::new(export, bundled, options),
+            set_apart: &options.set_apart,
+            without: None,
+        }
+    }
+
+    pub(super) fn reads_calls(&self) -> bool {
+        self.all.reads_calls()
+    }
+
+    /// [`Links::follow`] for an observation that matched `rules`, whose IDs and
+    /// categories are `ids` and `categories`.
+    pub(super) fn follow(
+        &mut self,
+        place: Place,
+        (ids, categories): (&BTreeSet<String>, &BTreeSet<String>),
+        rules: impl Iterator<Item = &'a RuleV1CompatibilityRule> + Clone,
+        commands: &impl Commands<File = F>,
+        budget: &mut RetentionBudget,
+    ) -> Result<Linked<'a>, ProcessingError> {
+        // Until then both have the same links.
+        if self.without.is_none() && !self.set_apart.is_disjoint(ids) {
+            self.without = Some(self.all.clone());
+        }
+        let mut linked = self.all.follow(place, ids, categories, commands, budget)?;
+        if let Some(without) = &mut self.without {
+            let rules = rules.filter(|rule| !self.set_apart.contains(&rule.id));
+            let kept = rules.clone().map(|rule| rule.id.clone()).collect();
+            let categories = rules.clone().map(|rule| rule.category.clone()).collect();
+            let other = without.follow(place, &kept, &categories, commands, budget)?;
+            linked.remainder = Some(remainder(&linked, &other, ids, rules));
+        }
+        Ok(linked)
+    }
+}
+
+/// What is left of an action that completes `all` with every rule and `without` with
+/// `rules` alone. A chain counts only if it is one of both, so this is never more than
+/// the action.
+fn remainder<'a>(
+    all: &Linked<'a>,
+    without: &Linked<'a>,
+    ids: &BTreeSet<String>,
+    rules: impl Iterator<Item = &'a RuleV1CompatibilityRule>,
+) -> ActionRemainder {
+    let chains = |linked: &Linked<'a>| {
+        let completed = linked.completed.iter();
+        completed
+            .map(|done| (done.modifier.id.as_str(), done.score))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let all_chains = chains(all);
+    let mut kept = chains(without);
+    kept.retain(|id, _| all_chains.contains_key(id));
+    let chain_points = kept.values().sum::<u64>();
+    kept.extend(rules.map(|rule| (rule.id.as_str(), rule.score)));
+    ActionRemainder {
+        score: kept.values().sum(),
+        repeated_chain_points: without.repeated.min(chain_points),
+        left_out: ids
+            .iter()
+            .map(String::as_str)
+            .chain(all_chains.into_keys())
+            .filter(|id| !kept.contains_key(id))
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect(),
     }
 }

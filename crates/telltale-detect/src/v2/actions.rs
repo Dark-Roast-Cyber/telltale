@@ -1,6 +1,6 @@
 //! Action interpretation beside the frozen session compatibility view. No I/O.
 use self::downloads::Downloads;
-use self::links::{Commands, Execution, Linked, Links, Place};
+use self::links::{Commands, Execution, Linked, Place, SessionLinks};
 use super::Severity;
 use super::modifier_link::Told;
 use super::retention::Weight;
@@ -102,6 +102,7 @@ impl<'a> ModifierKind<'a> {
 /// An export's session-linked modifiers by kind, each group in declaration
 /// order. Only the first download-linked modifier is evaluated. Same-action
 /// modifiers stay with `triggered_modifiers`, which owns their eligibility.
+#[derive(Clone)]
 struct ModifierGroups<'a> {
     sequences: Vec<&'a RuleV1CompatibilityModifier>,
     declared: Vec<(&'a RuleV1CompatibilityModifier, &'a ModifierLink)>,
@@ -226,6 +227,11 @@ pub struct DetailedEvaluationOptions {
     /// It counts only for what comes after it.
     /// Off, a call counts as run.
     pub chains_need_results: bool,
+    /// Rules, by ID, that a host records and does not act on. They match, score and
+    /// complete chains as ever, and [`ActionFinding::remainder`] says what an action
+    /// comes to without them. Findings, and with them the semantic identity, stay the
+    /// same.
+    pub set_apart: BTreeSet<String>,
 }
 impl DetailedEvaluationOptions {
     /// Checks the bounds: at most 32 neighbors either side and a linked
@@ -617,6 +623,20 @@ impl SessionRecordLink {
     }
 }
 
+/// What an action comes to when the rules of [`DetailedEvaluationOptions::set_apart`]
+/// match nothing, in its session as in the action itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ActionRemainder {
+    /// Its promotion score, never more than [`ActionFinding::promotion_score`].
+    pub score: u64,
+    /// The part of `score` that [`ActionFinding::repeated_chain_points`] names.
+    pub repeated_chain_points: u64,
+    /// The rules and chains of the action that do not count, sorted: those set apart,
+    /// and the chains that need one of them as a step.
+    pub left_out: Vec<String>,
+}
+
 /// Immutable, constructor-sanitized detailed output; never an Event3 body.
 ///
 /// This is a Rust value, not a wire format: it deliberately does not implement
@@ -644,6 +664,7 @@ pub struct ActionFinding {
     categories: Vec<String>,
     promotion_score: u64,
     repeated_chain_points: u64,
+    remainder: Option<ActionRemainder>,
     contributions: Vec<ActionContribution>,
     evidence: Vec<ActionEvidence>,
     context: Vec<ActionContextEntry>,
@@ -654,8 +675,8 @@ pub struct ActionFinding {
 telltale_schema::debug_for_logs!(ActionFinding {
     canonical_findings, coordinate, finding_kind, severity, supporting_observation_ids,
     detector_kind, observation_id, kind, stage, tool_name, timeline_index, occurred_at,
-    replay_identity, rule_ids, categories, promotion_score, repeated_chain_points, contributions,
-    evidence, context, session_event_index, session_record_link, destination_facts,
+    replay_identity, rule_ids, categories, promotion_score, repeated_chain_points, remainder,
+    contributions, evidence, context, session_event_index, session_record_link, destination_facts,
 } instead {
     session_id: telltale_schema::event::session_for_logs(session_id.as_deref()),
 });
@@ -741,6 +762,12 @@ impl ActionFinding {
     /// the option.
     pub fn repeated_chain_points(&self) -> u64 {
         self.repeated_chain_points
+    }
+    /// What the action comes to without the rules of
+    /// [`DetailedEvaluationOptions::set_apart`]. `None` where they change nothing: none
+    /// matched in the session so far.
+    pub fn remainder(&self) -> Option<&ActionRemainder> {
+        self.remainder.as_ref()
     }
     /// The contributions that make up the promotion score.
     pub fn contributions(&self) -> &[ActionContribution] {
@@ -3132,6 +3159,8 @@ struct Candidate<'a> {
     link: Option<(&'a RuleV1CompatibilityModifier, Range<usize>)>,
     /// See [`ActionFinding::repeated_chain_points`].
     repeated: u64,
+    /// See [`ActionFinding::remainder`].
+    remainder: Option<ActionRemainder>,
 }
 impl<'a> Action<'a> for Candidate<'a> {
     fn index(&self) -> usize {
@@ -3149,6 +3178,9 @@ impl<'a> Action<'a> for Candidate<'a> {
     fn repeated(&self) -> u64 {
         self.repeated
     }
+    fn remainder(&self) -> Option<&ActionRemainder> {
+        self.remainder.as_ref()
+    }
 }
 
 /// An action as selection and its record read it.
@@ -3163,6 +3195,8 @@ trait Action<'a> {
     fn executes_download(&self) -> bool;
     /// See [`ActionFinding::repeated_chain_points`].
     fn repeated(&self) -> u64;
+    /// See [`ActionFinding::remainder`].
+    fn remainder(&self) -> Option<&ActionRemainder>;
 }
 
 /// The rules of an action, then its modifiers, with what each contributes. `all`
@@ -3622,7 +3656,7 @@ impl<'a> ActionEvaluator<'a> {
             identities.push(identity);
             views.push(held.then_some(extracted));
         }
-        let mut links = Links::new(self.export, &self.rules.bundled, self.options);
+        let mut links = SessionLinks::new(self.export, &self.rules.bundled, self.options);
         let counted;
         let calls = match selected {
             Some(Selected(_, calls)) => calls,
@@ -3667,7 +3701,14 @@ impl<'a> ActionEvaluator<'a> {
                 completed,
                 execution,
                 repeated,
-            } = links.follow(place, &matched.ids, &matched.categories, view, budget)?;
+                remainder,
+            } = links.follow(
+                place,
+                (&matched.ids, &matched.categories),
+                matched.hits.iter().map(|hit| hit.rule),
+                view,
+                budget,
+            )?;
             let hits = matched.hits;
             let link = execution.map(|(modifier, execution)| {
                 let span = match execution {
@@ -3685,6 +3726,7 @@ impl<'a> ActionEvaluator<'a> {
                 completed,
                 link,
                 repeated,
+                remainder,
             };
             actions.candidates.push(candidate);
             // Its record may still run out of work; the call is read by then.
@@ -4143,6 +4185,18 @@ impl<'a> ActionEvaluator<'a> {
                 .collect(),
             promotion_score: score,
             repeated_chain_points: action.repeated(),
+            remainder: action
+                .remainder()
+                .map(|remainder| {
+                    let left_out = remainder.left_out.iter();
+                    Ok(ActionRemainder {
+                        left_out: left_out
+                            .map(|id| safe_identifier("rule", id, budget))
+                            .collect::<Result<_, ProcessingError>>()?,
+                        ..*remainder
+                    })
+                })
+                .transpose()?,
             contributions: projected_contributions,
             evidence: evidence
                 .into_iter()
@@ -4262,6 +4316,7 @@ fn report_processes(
             categories: vec![safe_identifier("category", result.category(), budget)?],
             promotion_score: score,
             repeated_chain_points: if *repeated { score } else { 0 },
+            remainder: None,
             contributions,
             evidence: Vec::new(),
             context,
