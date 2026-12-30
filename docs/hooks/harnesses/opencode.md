@@ -157,7 +157,11 @@ and records a larger call as `payload_oversized`: denied under the default
 policies in enforce mode, run in detect-only. A callback that finds every slot busy waits
 its turn, oldest first, and is forwarded when a slot frees. A callback that
 finds the queue full, or whose deadline passes while it waits, takes the
-failure policy and is never forwarded. The diagnostic line names the failure
+failure policy and is never forwarded. In `detect_only` a callback waits for a
+slot only while 11 s of its `timeoutMs` are left (4 s by default), since a child
+started later could be killed before it records. Such a call runs, and Telltale
+has **no record** of it: only the diagnostic line says so. Raise `maxConcurrent`
+if that line shows up. The diagnostic line names the failure
 class (`capacity`, `timeout` and so on) and nothing else. Caller deadline and
 child reaping are separate: a timeout closes the plugin's streams and returns
 the failure policy without waiting for inherited pipe handles to close.
@@ -168,7 +172,11 @@ the direct child is not known to have exited; it never signals an old group ID
 after observing exit. It cannot kill detached descendants after their parent
 exits. Windows subtree cleanup is not qualified.
 Infrastructure failures default to deny **only in enforce mode**;
-`onError: "noop"` explicitly selects failure no-op. Detect-only never throws,
+`onError: "noop"` explicitly selects failure no-op. The plugin then does not pass
+`--expect-enforce` either, so a config root that is gone or does not load runs
+the call, detect-only. Telltale itself still denies it when a settings file it
+can read says `hooks.mode: enforce`, or when settings cannot be read and the last
+that loaded enforced. Detect-only never throws,
 including on transport failure. Diagnostics contain no raw arguments/replies.
 
 ### What Telltale cannot control

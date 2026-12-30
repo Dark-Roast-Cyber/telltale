@@ -15,9 +15,12 @@
   diagnostics, which Copilot CLI answers by blocking the call. A detect-only hook also
   gives up on a harness that does not read its output.
 - Fixed, hooks, OpenCode and Pi plugins: with `mode: "enforce"`, a config root that is gone
-  or does not load now denies the call, where the call ran. The plugin waits 60 s for
+  or does not load now denies the call, where the call ran; with `onError: "noop"` it still
+  runs. The plugin waits 60 s for
   Telltale when it enforces (`timeoutMs`, up to 120000), as it gave up before Telltale did.
   A call over 1 MiB is now evaluated and recorded; it was not, and ran in `detect_only`.
+  In `detect_only` a call no longer waits for a free slot when no time to evaluate it
+  would be left: it runs, without a record.
   Copy the new plugin file over the old one together with the binary.
 - Docs, hooks: what each harness does when the `telltale` binary is removed or moved while
   its hook files still name it, and the order for upgrading and removing. Copilot CLI

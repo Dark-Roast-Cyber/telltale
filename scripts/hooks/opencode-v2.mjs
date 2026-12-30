@@ -14,6 +14,8 @@ const failureClass = error =>
 // it only records, where a longer wait would only hold up the call.
 const DEFAULT_TIMEOUT_MS = { enforce: 60000, detect_only: 15000 }
 const MAX_TIMEOUT_MS = { enforce: 120000, detect_only: 30000 }
+// What a detect-only child needs to finish or give up by itself.
+const DETECT_ONLY_CHILD_MS = 11000
 
 export function createPlugin({
   executable,
@@ -35,13 +37,16 @@ export function createPlugin({
       !Number.isInteger(maxQueued) || maxQueued < 0 || maxQueued > 256)
     throw new Error("Telltale: invalid operator plugin configuration")
   const limitMs = Math.min(timeoutMs, MAX_TIMEOUT_MS[mode])
+  // How long a call may wait for a child slot. Detect-only, one that could then
+  // not finish is not started: the call runs, and the harness waits no longer.
+  const queueMs = mode === "enforce" ? limitMs : Math.max(0, limitMs - DETECT_ONLY_CHILD_MS)
 
   let active = 0
   const waiting = [] // Callbacks waiting for a child slot, oldest first.
 
   // Hold a child slot, waiting behind earlier callbacks when all are busy.
   // The wait counts against the callback's own deadline.
-  function slot(deadline) {
+  function slot() {
     if (active < maxConcurrent) {
       active++
       return Promise.resolve()
@@ -52,7 +57,7 @@ export function createPlugin({
       entry.timer = setTimeout(() => {
         waiting.splice(waiting.indexOf(entry), 1)
         reject(new Error("timeout"))
-      }, deadline - performance.now())
+      }, queueMs)
       waiting.push(entry)
     })
   }
@@ -66,15 +71,16 @@ export function createPlugin({
     }
   }
   const args = ["hooks", "opencode", "hook", "--json-reply",
-    // Enforcing, a configuration that does not load denies the call.
-    mode === "enforce" ? "--expect-enforce" : "--detect-only",
+    // A configuration that does not load denies the call, unless the operator
+    // chose that a failure runs it.
+    ...(mode === "detect_only" ? ["--detect-only"] : onError === "deny" ? ["--expect-enforce"] : []),
     ...configDirs.flatMap(p => ["--config-dir", p])]
 
   // No size limit here: Telltale has one, and records a call that is over it.
   async function request(payload) {
     const input = JSON.stringify(payload)
     const deadline = performance.now() + limitMs
-    await slot(deadline)
+    await slot()
     if (performance.now() >= deadline) {
       free()
       throw new Error("timeout")

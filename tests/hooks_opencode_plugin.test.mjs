@@ -83,7 +83,7 @@ test("a timed-out child is killed and the capacity slot is reusable", async t =>
   t.after(() => fs.rmSync(pidfile, { force: true }))
   const before = await callback({ executable: executable(t,
     `require('fs').writeFileSync(${JSON.stringify(pidfile)},String(process.pid));setInterval(()=>{},1000)`),
-    mode: "enforce", timeoutMs: 500, maxConcurrent: 1 })
+    mode: "enforce", timeoutMs: 2000, maxConcurrent: 1 })
   await assert.rejects(before(event), /hook unavailable/)
   const pid = Number(fs.readFileSync(pidfile))
   await waitFor(() => assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }))
@@ -228,15 +228,20 @@ test("a queue size outside its bounds is refused when the plugin is created", ()
     maxQueued: 257 }), /invalid operator plugin configuration/)
 })
 
-test("each mode runs Telltale with the flag that says what the mode expects", async t => {
+test("Telltale is told to deny on a broken configuration only where a failure denies", async t => {
   const file = executable(t, "")
   fs.writeFileSync(file, `#!${process.execPath}
     require('fs').writeFileSync(${JSON.stringify(file + ".args")},JSON.stringify(process.argv.slice(2)));${noop}`)
-  for (const [mode, flag] of [["enforce", "--expect-enforce"], ["detect_only", "--detect-only"]]) {
-    const before = await callback({ executable: file, mode })
+  for (const [mode, onError, flags] of [
+    ["enforce", "deny", ["--expect-enforce"]],
+    ["enforce", "noop", []],
+    ["detect_only", "deny", ["--detect-only"]],
+    ["detect_only", "noop", ["--detect-only"]],
+  ]) {
+    const before = await callback({ executable: file, mode, onError })
     assert.equal(await before(event), undefined)
     assert.deepEqual(JSON.parse(fs.readFileSync(file + ".args", "utf8")),
-      ["hooks", "opencode", "hook", "--json-reply", flag, "--config-dir", "/synthetic/config"])
+      ["hooks", "opencode", "hook", "--json-reply", ...flags, "--config-dir", "/synthetic/config"])
   }
 })
 
@@ -268,6 +273,21 @@ test("the default deadline outlasts Telltale's own: 25 s enforcing, 10 s detect-
   assert.ok(detect > 12000 && detect <= 15000, `${detect}`)
   // A limit chosen for enforcing does not hold up a call that is only watched.
   assert.ok(await longest({ mode: "detect_only", timeoutMs: 60000 }) <= 30000)
+})
+
+test("detect-only starts no child that has no time to finish", async t => {
+  const file = executable(t, "")
+  fs.writeFileSync(file, `#!${process.execPath}
+    require('fs').appendFileSync(${JSON.stringify(file + ".log")},'x');setInterval(()=>{},1000)`)
+  // 11 s are a child's own; what is left of the limit is for the queue.
+  const before = await callback({ executable: file, timeoutMs: 11300, maxConcurrent: 1 })
+  const start = performance.now()
+  const first = before(event)
+  assert.equal(await before(event), undefined)
+  assert.ok(performance.now() - start < 5000, "the second call waited out the first")
+  assert.equal(await first, undefined)
+  assert.ok(performance.now() - start >= 11000, "the first call lost its time to the queue")
+  assert.equal(fs.readFileSync(file + ".log", "utf8"), "x")
 })
 
 test("detect-only runs the call whatever fails", async t => {
