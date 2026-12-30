@@ -22,12 +22,10 @@ compile_error!(
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use telltale_core::hooks::config::{AskRoute, Config, GrantCover, OnError, RuleContent};
 use telltale_core::hooks::engine::Engine;
-#[cfg(any(unix, windows))]
-use telltale_core::hooks::engine::Limits;
 use telltale_core::hooks::evaluator;
 #[cfg(any(unix, windows))]
 use telltale_core::hooks::evaluator::ClientOutcome;
@@ -35,7 +33,7 @@ use telltale_core::hooks::gate::{Answer, DETECT_ONLY_DEADLINE, Gate};
 use telltale_core::hooks::harness::{Harness, NamelessBlock, Parsed, names_event};
 use telltale_core::hooks::harnesses::codex_cli;
 use telltale_core::hooks::identity;
-use telltale_core::hooks::runtime::{Context, Event, Runtime};
+use telltale_core::hooks::runtime::{Context, Event, HOOK_DEADLINE_PASSED, Runtime};
 
 use declared::Declared;
 
@@ -1368,16 +1366,14 @@ fn hook(
         declared::remember_enforcing(&dir, harness, gate == Gate::Enforce);
     }
     if gate == Gate::DetectOnly {
+        let config = loaded
+            .as_ref()
+            .map_or_else(|_| fallback_config(), Config::clone);
         // Detached: the process exits when `hook` returns. A thread that
         // cannot start leaves the harness's own timeout.
         let _ = std::thread::Builder::new().spawn(move || {
-            std::thread::sleep(DETECT_ONLY_DEADLINE);
-            no_opinion(harness);
-            eprintln!(
-                "telltale hooks: detect-only hook gave up after {} s without an answer",
-                DETECT_ONLY_DEADLINE.as_secs()
-            );
-            std::process::exit(0);
+            std::thread::sleep(DETECT_ONLY_DEADLINE.saturating_sub(started.elapsed()));
+            give_up(harness, config, json_reply);
         });
     }
     let payload = caught(read_payload);
@@ -1396,6 +1392,33 @@ fn hook(
         // The payload is lost with the panic: it names no event.
         None => unreadable_answer(harness, &config, HOOK_PANICKED, &[]),
     };
+    release(harness, gate, answer, json_reply)
+}
+
+/// How long a hook that gives up waits for its record to be written: what
+/// held the hook up may be the disk the record goes to.
+const LAST_RECORD_WAIT: Duration = Duration::from_millis(500);
+
+/// End a detect-only hook that has not finished by [`DETECT_ONLY_DEADLINE`]:
+/// no opinion, an `error` record (`hook_deadline`) and exit status 0.
+fn give_up(harness: Harness, config: Config, json_reply: bool) -> ! {
+    release(harness, Gate::DetectOnly, Answer::NONE, json_reply);
+    let (done, recorded) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new().spawn(move || {
+        record_unhandled(&config, harness, "", HOOK_DEADLINE_PASSED);
+        eprintln!(
+            "telltale hooks: detect-only hook gave up after {} s without an answer",
+            DETECT_ONLY_DEADLINE.as_secs()
+        );
+        let _ = done.send(());
+    });
+    let _ = recorded.recv_timeout(LAST_RECORD_WAIT);
+    std::process::exit(0);
+}
+
+/// Hand the harness what `gate` releases of `answer`, and return the exit
+/// status.
+fn release(harness: Harness, gate: Gate, answer: Answer, json_reply: bool) -> i32 {
     let answer = gate.release(answer);
     if json_reply {
         // Optional subprocess framing, AFTER the gate. A no-op is explicit;
@@ -1673,9 +1696,11 @@ fn answer_from_runtime(
 ) -> Answer {
     // The runtime's waits are cut to what is left of the hook's deadline, and
     // so is the wait for the evaluator.
+    let limits = Gate::for_mode(config.mode).limits();
     let runtime = |config: Config| {
         Runtime::new(config)
             .with_diagnostics(stderr_diagnostics())
+            .with_limits(limits)
             .started_at(started)
     };
     // No evaluator transport here: skip the endpoint and the fingerprint
@@ -1700,11 +1725,12 @@ fn answer_from_runtime(
         && !matches!(event, Event::SessionStart { .. })
         && let Ok(socket) = config.resolved_socket_path()
     {
-        let remaining = Limits::default()
+        // An evaluator that does not answer leaves time to evaluate here.
+        let remaining = limits
             .hook_deadline
+            .saturating_sub(limits.piece_scan)
             .saturating_sub(started.elapsed());
-        let timeout =
-            std::time::Duration::from_millis(config.evaluator.request_timeout_ms).min(remaining);
+        let timeout = Duration::from_millis(config.evaluator.request_timeout_ms).min(remaining);
         match evaluator::request(&socket, harness, &config.fingerprint(), bytes, timeout) {
             ClientOutcome::Answered(output) => return Answer::output(output),
             ClientOutcome::DeliveredNoAnswer { code, request_id } => {

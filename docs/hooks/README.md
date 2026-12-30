@@ -220,13 +220,20 @@ all of them before anything else runs:
 | --- | --- |
 | A decision on stdout | Nothing is written to stdout, whatever was evaluated |
 | A non-zero exit status (a block on Copilot CLI; exit 2 on Claude Code) | The exit status is 0 |
-| Not returning in time, where the harness blocks on a failed hook (`settings --fail-closed`) | The hook gives up and exits 0 after 20 s |
+| Not returning in time, where the harness blocks on a failed hook (`settings --fail-closed`) | The hook gives up and exits 0 after 10 s, with an `error` record (`hook_deadline`) |
 
 This holds on every path, not only for rule verdicts: an unreadable or
 oversized payload, a failure policy of `deny` (`on_error`, `on_unevaluable`),
 a session lock that stays taken, and a panic all end the same way. What the
 hook would have returned is in telemetry (`decision.returned: false`), and so
 is what it could not read (`error` records).
+
+The harness still holds the call until the hook ends: a fraction of a second
+with the [evaluator](architecture.md#performance), one or two without it, and
+more for very large input. Only waiting is known to reach the 10 s: a session's
+lock that another process holds, an evaluator that does not answer, or a badly
+overloaded machine. Such a call runs without a verdict, and its record says so.
+Reading the configuration is not interrupted.
 
 The gate opens only for a configuration that **was read and says
 `hooks.mode: enforce`**. Everything else is detect-only:

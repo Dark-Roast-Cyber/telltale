@@ -919,6 +919,9 @@ mod hooks_copilot_cli_contract;
 #[cfg(feature = "hooks")]
 #[path = "cli/hooks_cursor_contract.rs"]
 mod hooks_cursor_contract;
+#[cfg(feature = "hooks")]
+#[path = "cli/hooks_detect_only.rs"]
+mod hooks_detect_only;
 #[cfg(all(feature = "hooks", any(unix, windows)))]
 #[path = "cli/hooks_evaluator.rs"]
 mod hooks_evaluator;

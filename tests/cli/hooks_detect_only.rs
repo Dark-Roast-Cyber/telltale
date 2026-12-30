@@ -1,0 +1,278 @@
+//! The detect-only guarantee (ADR 0008) through the real binary, for every
+//! harness in the registry: whatever the call, its payload, the configuration
+//! or the host is like, the hook hands the harness no opinion and exit status
+//! 0, by its deadline, and what it saw or could not see is recorded.
+//! A harness without a row in `hooks_harness_matrix::ENTRIES` fails here.
+//! Commands in payloads are data on the hook's stdin; nothing ever runs them.
+
+use crate::hooks_common as common;
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+use telltale_core::hooks::harness::Harness;
+
+use super::hooks_harness_matrix::{ASKED, DENIED, ENTRIES, Entry};
+
+/// The strictest failure policies, which an enforcing hook would block by.
+const STRICT: &str = "hooks:\n  on_error: deny\n  on_unevaluable: deny\n";
+
+/// One harness's hook in directories of its own.
+struct Host {
+    entry: &'static Entry,
+    dir: tempfile::TempDir,
+    config: Option<PathBuf>,
+    state: PathBuf,
+    evaluator: &'static str,
+}
+
+struct Seen {
+    records: Vec<Value>,
+    stderr: String,
+    took: Duration,
+}
+
+impl Host {
+    fn new(entry: &'static Entry) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        Self {
+            config: Some(common::config_root(dir.path(), STRICT)),
+            state: dir.path().join("state"),
+            evaluator: "0",
+            entry,
+            dir,
+        }
+    }
+
+    /// One hook run on `payload`, or on input that never ends for `None`,
+    /// that must leave the harness alone.
+    fn silent(&self, case: &str, payload: Option<&[u8]>) -> Seen {
+        let mut hook = Command::new(env!("CARGO_BIN_EXE_telltale"));
+        hook.args(["hooks", self.entry.harness, "hook"])
+            .args(self.entry.flags);
+        if let Some(config) = &self.config {
+            hook.arg("--config-dir").arg(config);
+        }
+        for var in ["HOME", "APPDATA", "LOCALAPPDATA"] {
+            hook.env(var, "/nonexistent-home-for-test");
+        }
+        let started = Instant::now();
+        let mut child = hook
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_STATE_HOME")
+            .env("TELLTALE_HOOKS_EVALUATOR", self.evaluator)
+            .env("TELLTALE_HOOKS_STATE_DIR", &self.state)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take();
+        if let Some(payload) = payload {
+            // The hook reads all of its input, so the harness sees no error.
+            stdin.take().unwrap().write_all(payload).unwrap();
+        }
+        // Not `wait_with_output`, which would close stdin.
+        let status = child.wait().unwrap();
+        let took = started.elapsed();
+        drop(stdin);
+        let out = child.wait_with_output().unwrap();
+        let context = format!("{}, {case}", self.entry.harness);
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(status.code(), Some(0), "{context}: {stderr}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            self.entry.silence(),
+            "{context}: {stderr}"
+        );
+        let records = std::fs::read_to_string(self.state.join("telemetry.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        Seen {
+            records,
+            stderr,
+            took,
+        }
+    }
+
+    fn call(&self, command: &str) -> Vec<u8> {
+        (self.entry.payload)(command).to_string().into_bytes()
+    }
+}
+
+impl Seen {
+    fn has_error(&self, code: &str) -> bool {
+        self.records
+            .iter()
+            .any(|record| record["kind"] == "error" && record["error_code"] == code)
+    }
+
+    /// The one decision, which keeps the verdict and says it was not returned.
+    fn assert_verdict(&self, context: &str, verdict: &str) {
+        let decisions: Vec<_> = self
+            .records
+            .iter()
+            .filter(|record| record["kind"] == "decision")
+            .collect();
+        assert_eq!(decisions.len(), 1, "{context}: {}", self.stderr);
+        let decision = &decisions[0]["decision"];
+        assert_eq!(decision["verdict"], verdict, "{context}");
+        assert_eq!(decision["returned"], false, "{context}");
+    }
+}
+
+/// `check` on every harness of the registry, side by side.
+fn on_every_harness(check: impl Fn(&'static Entry) + Sync) {
+    std::thread::scope(|scope| {
+        for harness in Harness::ALL {
+            let entry = ENTRIES
+                .iter()
+                .find(|entry| entry.harness == harness.name())
+                .unwrap_or_else(|| panic!("no row for {} in ENTRIES", harness.name()));
+            let check = &check;
+            scope.spawn(move || check(entry));
+        }
+    });
+}
+
+#[test]
+fn no_harness_is_stopped_by_a_verdict_or_a_payload() {
+    on_every_harness(|entry| {
+        let harness = entry.harness;
+        for (command, verdict) in [(DENIED, "deny"), (ASKED, "ask")] {
+            let host = Host::new(entry);
+            host.silent(verdict, Some(&host.call(command)))
+                .assert_verdict(harness, verdict);
+        }
+        let call = Host::new(entry).call(DENIED);
+        let oversized = Host::new(entry).call(&"x".repeat(33 << 20));
+        let payloads: [(&str, &[u8]); 7] = [
+            ("cut", &call[..call.len() * 2 / 3]),
+            ("empty", b""),
+            ("nameless", br#"{"tool_input":{"command":"ls"}}"#),
+            ("not JSON", b"not json"),
+            (
+                "call without fields",
+                br#"{"hook_event_name":"PreToolUse","tool_name":"Bash"}"#,
+            ),
+            (
+                "damaged stop",
+                br#"{"hook_event_name":"Stop","session_id":7}"#,
+            ),
+            ("oversized", &oversized),
+        ];
+        for (case, payload) in payloads {
+            let seen = Host::new(entry).silent(case, Some(payload));
+            assert!(
+                seen.records.iter().any(|record| record["kind"] == "error"),
+                "{harness}, {case}: nothing recorded: {}",
+                seen.stderr
+            );
+            if case == "oversized" {
+                assert!(seen.has_error("payload_oversized"), "{harness}");
+            }
+        }
+    });
+}
+
+#[test]
+fn no_harness_is_stopped_by_a_configuration_or_state_that_cannot_be_used() {
+    on_every_harness(|entry| {
+        let harness = entry.harness;
+        let mut host = Host::new(entry);
+        host.config = None;
+        host.silent("no configuration", Some(&host.call(DENIED)))
+            .assert_verdict(harness, "deny");
+
+        for (case, config) in [
+            ("broken", "hooks:\n  on_error: deny\n  thresholds: [\n"),
+            ("unknown key", "hooks:\n  bogus: 1\n"),
+        ] {
+            let host = Host::new(entry);
+            common::config_root(host.dir.path(), config);
+            let seen = host.silent(case, Some(&host.call(DENIED)));
+            seen.assert_verdict(harness, "deny");
+            assert!(seen.has_error("config_invalid"), "{harness}, {case}");
+        }
+
+        let mut host = Host::new(entry);
+        host.config = Some(host.dir.path().join("gone"));
+        let seen = host.silent("directory gone", Some(&host.call(DENIED)));
+        seen.assert_verdict(harness, "deny");
+        assert!(seen.has_error("config_invalid"), "{harness}");
+
+        // Nothing can be recorded where nothing can be written: stderr says so.
+        let mut host = Host::new(entry);
+        let file = host.dir.path().join("a file");
+        std::fs::write(&file, "").unwrap();
+        host.state = file.join("state");
+        let seen = host.silent("unwritable state", Some(&host.call(DENIED)));
+        assert!(
+            seen.stderr.contains("telemetry write failed"),
+            "{harness}: {}",
+            seen.stderr
+        );
+    });
+}
+
+/// Every session lock below `state`, held until the files are dropped.
+fn hold_session_locks(state: &Path) -> Vec<std::fs::File> {
+    let held: Vec<_> = std::fs::read_dir(state.join("sessions"))
+        .unwrap()
+        .map(|session| {
+            let lock = std::fs::File::options()
+                .write(true)
+                .open(session.unwrap().path().join("lock"))
+                .unwrap();
+            lock.lock().unwrap();
+            lock
+        })
+        .collect();
+    assert!(!held.is_empty());
+    held
+}
+
+/// The hook gives up after 10 s. The rest is for a loaded machine to start
+/// and end the process.
+const BOUND: Duration = Duration::from_secs(15);
+
+#[test]
+fn no_harness_waits_longer_than_the_deadline_and_the_record_says_why() {
+    on_every_harness(|entry| {
+        let harness = entry.harness;
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let seen = Host::new(entry).silent("input that never ends", None);
+                assert!(seen.has_error("hook_deadline"), "{harness}");
+                assert!(seen.took < BOUND, "{harness}: {:?}", seen.took);
+            });
+            scope.spawn(|| {
+                let mut host = Host::new(entry);
+                host.silent("first call", Some(&host.call("ls")));
+                let _held = hold_session_locks(&host.state);
+                // Both waits of one hook share the deadline.
+                #[cfg(unix)]
+                let _evaluator = {
+                    use std::os::unix::fs::PermissionsExt;
+                    let socket = host.state.join("evaluator.sock");
+                    let silent = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+                    std::fs::set_permissions(&socket, PermissionsExt::from_mode(0o600)).unwrap();
+                    host.evaluator = "1";
+                    silent
+                };
+                let seen = host.silent("lock held", Some(&host.call(DENIED)));
+                assert!(
+                    seen.has_error("state_lock_timeout") || seen.has_error("hook_deadline"),
+                    "{harness}: {:?}",
+                    seen.records
+                );
+                assert!(seen.took < BOUND, "{harness}: {:?}", seen.took);
+            });
+        });
+    });
+}

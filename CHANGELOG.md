@@ -6,6 +6,10 @@
 
 ## Unreleased (since 0.9.0-rc.1)
 
+- Changed, hooks: a detect-only hook that is kept waiting gives up after 10 s, not 20 s,
+  so it holds up a tool call for less time. The call runs, and a `hook_deadline` error
+  record now says that it was not evaluated; before there was no record. An evaluator that
+  does not answer always leaves time to evaluate the call in the hook itself.
 - Docs, sources and hooks: how to scan the sessions of agents that run
   [inside OpenShell](docs/session-sources.md#agents-inside-openshell-experimental) from a
   downloaded copy, and what their hooks need there. Experimental: read from OpenShell

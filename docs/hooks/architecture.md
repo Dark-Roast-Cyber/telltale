@@ -251,8 +251,8 @@ group; failed cleanup cannot release a still-live slot.
 - **Detect-only by default.** A hook builds an answer (stdout JSON and an exit
   status) and never writes it itself; `gate` releases it only when the
   configuration was read and says `hooks.mode: enforce`. Otherwise nothing
-  reaches the harness: empty stdout, exit 0, and an exit after 20 s if the hook
-  has not finished. Everything below about `ask`, `deny` and failure policies
+  reaches the harness: empty stdout, exit 0, and an exit after 10 s if the hook
+  has not finished, with one `error` record (`hook_deadline`). Everything below about `ask`, `deny` and failure policies
   describes what is returned while enforcing and what is only recorded
   otherwise.
 - **Fail-open by default** (`on_error: allow`) because Claude Code itself
@@ -297,8 +297,10 @@ group; failed cleanup cannot release a still-live slot.
   are installed with). Every later wait is cut to what is left of it: the wait
   for the evaluator, the wait for the session's lock (10 s at most), the
   recovery budget and the piece time limit (`Limits::within`). The default
-  waits fit in it; a `hooks.evaluator.request_timeout_ms` raised well above its
-  default can use it up. A call waits for its session's lock, then gets the
+  waits fit in it, and the wait for the evaluator is cut to leave the piece time
+  limit, whatever `hooks.evaluator.request_timeout_ms` says. In detect-only mode
+  the deadline is 9 s, inside the 10 s at which the hook gives up
+  (`gate::DETECT_ONLY_DEADLINE`). A call waits for its session's lock, then gets the
   strict policy (`state_lock_timeout`). How long it waited is recorded apart
   from its scans, in milliseconds: `evaluation.lock_wait_ms` on its decision
   or result finding (from the process that took the lock, the evaluator's
