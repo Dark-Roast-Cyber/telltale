@@ -20,6 +20,7 @@ use crate::ui::icons;
 
 mod catalog;
 mod data;
+mod files;
 mod rows;
 mod view;
 
@@ -42,15 +43,17 @@ pub static FEATURE: Feature = Feature {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Tab {
     #[default]
-    Telltale,
+    Scanning,
     Outputs,
+    Files,
     App,
 }
 
 impl Tab {
-    const ALL: [(Self, &'static str); 3] = [
-        (Self::Telltale, "Telltale"),
+    const ALL: [(Self, &'static str); 4] = [
+        (Self::Scanning, "Scanning"),
         (Self::Outputs, "Outputs"),
+        (Self::Files, "Files"),
         (Self::App, "App"),
     ];
 }
@@ -80,12 +83,37 @@ struct Page {
 
 fn init(pages: &mut Pages) {
     pages.insert(Page::default());
+    pages.insert(files::Page::default());
 }
 
 fn open(app: &mut App, _: &mut Tx) {
     load(app);
     load_outputs(app);
     load_version(app);
+    if app.page::<Page>().tab == Tab::Files {
+        files::open(app);
+    }
+}
+
+/// Opens another tab, which reads again what the one before it can change.
+fn show(app: &mut App, tab: Tab, tx: &mut Tx) {
+    if app.page::<Page>().tab == tab {
+        return;
+    }
+    app.leave(tx, move |app, tx| {
+        app.page_mut::<Page>().tab = tab;
+        open(app, tx);
+    });
+}
+
+/// Opens the configuration files, and the one a message names as
+/// `folder/name`.
+pub fn show_files(app: &mut App, named: Option<String>, tx: &mut Tx) {
+    app.leave(tx, move |app, tx| {
+        app.page_mut::<Page>().tab = Tab::Files;
+        files::want(app, named.clone());
+        app.open(FEATURE.id, tx);
+    });
 }
 
 fn load_version(app: &mut App) {
@@ -386,6 +414,41 @@ fn retry(app: &mut App, key: &str) {
     save_next(app);
 }
 
+/// Saves what is being typed. A field does so itself when it loses the focus,
+/// but not when it goes away with its page.
+pub fn enter_typed(app: &mut App) {
+    let page = app.page_mut::<Page>();
+    let mut typed = Vec::new();
+    for (key, edit) in &mut page.texts {
+        if std::mem::take(&mut edit.focused) {
+            typed.push((key.clone(), Err(edit.text.clone())));
+        }
+    }
+    for (key, state) in &mut page.numbers {
+        if state.is_focused() && !state.is_invalid() {
+            typed.push((key.clone(), Ok(state.value())));
+            *state = NumberFieldState::new(state.value());
+        }
+    }
+    for (key, typed) in typed {
+        let Some(setting) = app.page::<Page>().setting(&key) else {
+            continue;
+        };
+        let value = match (typed, control(&key, setting)) {
+            (Err(text), _) => from_text(&text, setting),
+            (
+                Ok(None),
+                Control::Number {
+                    optional: false, ..
+                },
+            ) => continue,
+            (Ok(number), Control::Number { scale, .. }) => from_field(number, scale),
+            _ => continue,
+        };
+        change(app, &key, value);
+    }
+}
+
 /// Forgets a refused change.
 fn undo(app: &mut App, key: &str) {
     let page = app.page_mut::<Page>();
@@ -428,6 +491,9 @@ fn save_next(app: &mut App) {
         }
         if changed || stale {
             load(app);
+        }
+        if changed && app.page::<Page>().tab == Tab::Files {
+            files::open(app);
         }
         return;
     };

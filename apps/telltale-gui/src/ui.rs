@@ -1,6 +1,8 @@
 //! The look the pages share. Use these before building anything new, so pages
 //! stay alike.
 
+use std::path::Path;
+
 use rune::time::LocalTime;
 use rune::{Color, El, ScrollSpec, Shadow, Span, TextEdit, TextStyle, Tx, col, el, hex, row, text};
 use rune_kit::{
@@ -10,8 +12,9 @@ use rune_kit::{
 use time::OffsetDateTime;
 
 use crate::app::App;
-use crate::config::MANAGED;
+use crate::config::{MANAGED, named_file};
 use crate::events::{Finding, Rules, Severity, inert_line};
+use crate::features::show_files;
 use crate::harness::Install;
 
 // The only spaces. `look.rs` fails a page that uses another one.
@@ -264,13 +267,16 @@ pub fn failed(k: &Kit, reason: &str) -> El {
     if !is_about_config(reason) {
         return empty(k, "This could not be loaded", &plain(reason), Some(retry));
     }
-    let problem = config_problem(k, &plain(reason), [open_files(k, "failed-files"), retry]);
+    let problem = config_problem(k, "failed-files", reason, Some(retry));
     col().w_full().padding(EDGE).child(column(problem))
 }
 
 /// Says that the configuration does not load, in the same way on every page.
-pub fn config_problem(k: &Kit, reason: &str, actions: impl IntoIterator<Item = El>) -> El {
-    problem(k, CONFIG_PROBLEM, reason, actions).key("config-problem")
+/// Its button, `key`, leads to the file that the `reason` names.
+pub fn config_problem(k: &Kit, key: &str, reason: &str, more: Option<El>) -> El {
+    let files = open_files(k, key, named_file(reason));
+    let actions = [files].into_iter().chain(more);
+    problem(k, CONFIG_PROBLEM, &plain(reason), actions).key("config-problem")
 }
 
 /// Something that keeps Telltale from working, why, and what to do about it.
@@ -299,11 +305,19 @@ pub fn link(words: impl Into<String>) -> Link {
     Link::new(words).underline(LinkUnderline::Always)
 }
 
-/// Leads to the page where any configuration can be mended.
-pub fn open_files(k: &Kit, key: &str) -> El {
-    Button::new("Open config files")
+/// Leads to the files where any configuration can be mended, and to the one
+/// that is `named`, as `folder/name`.
+pub fn open_files(k: &Kit, key: &str, named: Option<String>) -> El {
+    let file = named
+        .as_deref()
+        .and_then(|named| Path::new(named).file_name());
+    let label = file.map_or_else(
+        || "Open config files".to_owned(),
+        |file| format!("Open {}", inert_line(&file.to_string_lossy())),
+    );
+    Button::new(label)
         .variant(ButtonVariant::Neutral)
-        .on_press(|app: &mut App, tx: &mut Tx| app.open("files", tx))
+        .on_press(move |app: &mut App, tx: &mut Tx| show_files(app, named.clone(), tx))
         .build(k)
         .key(key.to_owned())
 }
@@ -817,7 +831,6 @@ pub mod icons {
         RULES "telltale-rules" r#"<path d="M3 4.5L4 5.5L5.75 3.5M8 4.5H13M3 8H5M8 8H13M3 11.5H5M8 11.5H13"/>"#;
         HOOKS "telltale-hooks" r#"<path d="M8 2.5L13 4.25V8C13 10.75 11 12.75 8 13.75C5 12.75 3 10.75 3 8V4.25Z"/><path d="M6 8L7.5 9.5L10.25 6.5"/>"#;
         SETTINGS "telltale-settings" r#"<path d="M3 5H8M11.5 5H13M3 11H4.5M8 11H13"/><circle cx="9.75" cy="5" r="1.75"/><circle cx="6.25" cy="11" r="1.75"/>"#;
-        FILES "telltale-files" r#"<path d="M4 2.5H9L12 5.5V13.5H4Z"/><path d="M9 2.5V5.5H12M6 8.5H10M6 11H10"/>"#;
         COMMANDS "telltale-commands" r#"<path d="M3 4.5L6.5 8L3 11.5M8.5 11.5H13"/>"#;
         DELETE "telltale-delete" r#"<path d="M3 4.5H13M6 4.5V3H10V4.5M4.5 4.5L5 13H11L11.5 4.5M7 7V10.5M9 7V10.5"/>"#;
     }

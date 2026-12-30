@@ -289,7 +289,7 @@ fn editor(
                     .color(k.c.text_muted)
                     .help(details(value)),
             )
-            .child(ui::open_files(k, &id).label(format!("Edit {label} in config files"))),
+            .child(ui::open_files(k, &id, None).label(format!("Edit {label} in config files"))),
     }
 }
 

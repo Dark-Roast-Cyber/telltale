@@ -647,7 +647,7 @@ fn reason(stderr: &str) -> String {
 }
 
 /// The one configuration file a reason names, as `folder/name`.
-fn named_file(reason: &str) -> Option<String> {
+pub fn named_file(reason: &str) -> Option<String> {
     let start = FOLDERS.iter().find_map(|folder| {
         let start = reason.find(folder.name)?;
         let after = reason[start + folder.name.len()..].chars().next();

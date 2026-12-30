@@ -19,7 +19,7 @@ use crate::cli::{Cancel, Catalog, Cli, Output};
 use crate::config;
 use crate::environment::Environment;
 use crate::events::{self, Batch, Events};
-use crate::features::{FEATURES, Feature, Group, Pages};
+use crate::features::{FEATURES, Feature, Group, Pages, enter_typed};
 use crate::jobs::{Jobs, Load};
 use crate::monitor::{Monitor, MonitorState};
 use crate::ui;
@@ -286,6 +286,7 @@ impl App {
     /// Does `then`, which drops unsaved changes; asks first when there are
     /// some.
     pub fn leave(&mut self, tx: &mut Tx, then: impl Fn(&mut App, &mut Tx) + 'static) {
+        enter_typed(self);
         let Some(name) = &self.unsaved else {
             return then(self, tx);
         };
@@ -540,6 +541,7 @@ fn on_close_request(app: &mut App, tx: &mut Tx) -> CloseResponse {
 }
 
 fn on_quit_request(app: &mut App, tx: &mut Tx) -> QuitResponse {
+    enter_typed(app);
     if app.unsaved.is_none() {
         return QuitResponse::Quit;
     }
@@ -957,7 +959,10 @@ pub mod testing {
             ("files", file),
             ("overview", "findings".to_owned()),
         ] {
-            runtime.update(|app, tx| app.open(page, tx));
+            runtime.update(|app, tx| match page {
+                "files" => crate::features::show_files(app, None, tx),
+                _ => app.open(page, tx),
+            });
             settle_all(&mut runtime);
             runtime.frame(1.0);
             assert!(!shows_focus(&runtime), "{page} without focus");
@@ -986,7 +991,10 @@ pub mod testing {
         let mut runtime = runtime(app(root.path(), program.to_str()));
         let danger = crate::ui::kit(true).c.danger;
         for page in ["rules", "settings", "hooks", "files"] {
-            runtime.update(|app, tx| app.open(page, tx));
+            runtime.update(|app, tx| match page {
+                "files" => crate::features::show_files(app, None, tx),
+                _ => app.open(page, tx),
+            });
             settle_all(&mut runtime);
             for step in 1..=10 {
                 runtime.frame(1.0 + f64::from(step) * 0.2);

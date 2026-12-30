@@ -1,4 +1,4 @@
-//! Config files: every file Telltale reads, as text.
+//! Files: every file Telltale reads, as text.
 
 use std::path::{Path, PathBuf};
 
@@ -10,7 +10,7 @@ use rune_kit::{
     ScrollBar, Select, SelectAppearance, SelectOption, SelectState, TextInput, glyphs,
 };
 
-use super::{Feature, Group, Pages};
+use super::{load as load_settings, load_outputs};
 use crate::app::{App, Confirm};
 use crate::cli::Cli;
 use crate::config::{self, ConfigFile, FOLDERS, Folder, Rejection};
@@ -18,19 +18,6 @@ use crate::environment::Environment;
 use crate::events::inert_line;
 use crate::jobs::Load;
 use crate::ui::{self, icons};
-
-pub static FEATURE: Feature = Feature {
-    id: "files",
-    title: "Config files",
-    icon: &icons::FILES,
-    group: Group::Manage,
-    requires: &[&["config", "validate"]],
-    init,
-    open,
-    view,
-    actions: Some(actions),
-    badge: None,
-};
 
 const SPLIT: &str = "files-split";
 /// For [`Kit::text_size`].
@@ -46,6 +33,8 @@ pub struct Page {
     selected: Option<ConfigFile>,
     content: Content,
     new: Option<NewFile>,
+    /// To open once the files are listed, as `folder/name`.
+    wanted: Option<String>,
 }
 
 #[derive(Default)]
@@ -126,11 +115,8 @@ impl Page {
     }
 }
 
-fn init(pages: &mut Pages) {
-    pages.insert(Page::default());
-}
-
-fn open(app: &mut App, _: &mut Tx) {
+/// Reads the files again, but for one that has changes.
+pub fn open(app: &mut App) {
     if app.unsaved.is_none() {
         // The user may have left and discarded a draft.
         let page = app.page::<Page>();
@@ -144,16 +130,33 @@ fn open(app: &mut App, _: &mut Tx) {
     reload(app);
 }
 
+/// Opens the file a message names, as `folder/name`.
+pub fn want(app: &mut App, named: Option<String>) {
+    app.page_mut::<Page>().wanted = named;
+}
+
 /// Lists the files and checks them again.
 fn reload(app: &mut App) {
     let environment = app.environment.clone();
     let ticket = app.page_mut::<Page>().files.begin();
     app.spawn(
         move || (config::list(&environment), config::unreadable(&environment)),
-        move |app, (files, unreadable), _| {
+        move |app, (files, unreadable), tx| {
             let page = app.page_mut::<Page>();
+            let is_wanted = |file: &&ConfigFile, wanted: &str| {
+                let wanted = Path::new(wanted);
+                wanted.starts_with(file.folder) && wanted.file_name() == file.path.file_name()
+            };
+            let wanted = page.wanted.take().and_then(|wanted| {
+                // The user's own comes last, and is the one that can be mended.
+                let mut files = files.iter().rev();
+                files.find(|file| is_wanted(file, &wanted)).cloned()
+            });
             page.files.finish(ticket, Ok(files));
             page.unreadable = unreadable;
+            if let Some(file) = wanted {
+                select(app, file, tx);
+            }
         },
     );
     let Some(cli) = app.cli.clone() else { return };
@@ -360,6 +363,9 @@ fn written(
             app.restart_monitor();
             app.notify(message, tx);
             reload(app);
+            // Their tabs show what the files say.
+            load_settings(app);
+            load_outputs(app);
         }
         Err(_) if !shown => app.fail(format!("{} was not saved.", file.name()), tx),
         Err(_) => {}
@@ -411,7 +417,7 @@ fn on_key(app: &mut App, event: &KeyEvent, _: &mut Tx) -> bool {
     is_save
 }
 
-fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
+pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let page = app.page::<Page>();
     if page.files.value.is_none() {
         return ui::loading(k).key("files-loading");
@@ -459,13 +465,20 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         // `on_key` would not hear keys typed in the editor.
         .on_key_preview(on_key)
         .children(check.map(|error| {
-            let problem = ui::config_problem(k, &ui::plain(error), None);
+            // Leads to the file, unless that is open.
+            let named = config::named_file(error).filter(|named| {
+                let open = page.selected.as_ref().map(ConfigFile::name);
+                open.is_none_or(|open| !named.ends_with(&open))
+            });
+            let file = named.map(|named| ui::open_files(k, "files-named", Some(named)));
+            let problem = ui::problem(k, ui::CONFIG_PROBLEM, &ui::plain(error), file);
+            let problem = problem.key("config-problem");
             el().w_full().padding(ui::INSET).child(problem)
         }))
         .child(body)
 }
 
-fn actions(_: &App, k: &Kit, _: &mut Vec<El>) -> El {
+pub fn new_button(k: &Kit) -> El {
     Button::new("New file")
         .variant(ButtonVariant::Neutral)
         .on_press(|app: &mut App, tx: &mut Tx| app.leave(tx, ask_new))
@@ -508,7 +521,13 @@ fn file_list(app: &App, page: &Page, k: &Kit) -> El {
             list = list.section(SidebarSection::new(folder.title).rows(rows));
         }
     }
-    col().pt(ui::NEAR).child(list.build(k))
+    let list = col().w_full().pt(ui::NEAR).child(list.build(k));
+    // Alone it is a page like the other tabs.
+    if page.selected.is_none() {
+        let list = list.grow(1.0).min_h(0.0).max_w(ui::READABLE);
+        return col().items_center().child(list);
+    }
+    list
 }
 
 fn file_row(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {
@@ -787,6 +806,7 @@ mod tests {
 
     use rune::{Key, Mods, Runtime};
 
+    use super::super::{Tab, show, show_files};
     use super::*;
     use crate::app::testing;
     use crate::look;
@@ -800,7 +820,7 @@ mod tests {
         fs::write(folder.join("a.yaml"), contents).unwrap();
         fs::write(folder.join("b.yaml"), "other").unwrap();
         let mut runtime = testing::runtime(testing::app(root, Some(FAKE)));
-        runtime.update(|app, tx| app.open("files", tx));
+        runtime.update(|app, tx| show_files(app, None, tx));
         settle(&mut runtime);
         runtime.click(&row_key(root, "a.yaml"));
         testing::settle(&mut runtime, |app| app.page::<Page>().draft().is_some());
@@ -864,7 +884,7 @@ mod tests {
     fn without_files_the_page_says_what_applies() {
         let root = tempfile::tempdir().unwrap();
         let mut runtime = testing::runtime(testing::app(root.path(), Some(FAKE)));
-        runtime.update(|app, tx| app.open("files", tx));
+        runtime.update(|app, tx| show_files(app, None, tx));
         settle(&mut runtime);
         look::check(&mut runtime, "no-file");
         assert!(runtime.find("new-file-open").is_some());
@@ -885,7 +905,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let app = testing::app(root.path(), Some("/bin/false"));
         let mut runtime = testing::runtime(app);
-        runtime.update(|app, tx| app.open("files", tx));
+        runtime.update(|app, tx| show_files(app, None, tx));
         settle(&mut runtime);
         assert!(runtime.find("no-file").is_some() && !shows(&runtime, "its defaults"));
     }
@@ -978,7 +998,7 @@ mod tests {
         type_text(&mut runtime, "x");
         runtime.update(|app, tx| app.open("rules", tx));
         runtime.click("confirm-go");
-        runtime.update(|app, tx| app.open("files", tx));
+        runtime.update(|app, tx| show_files(app, None, tx));
         testing::settle(&mut runtime, |app| {
             let page = app.page::<Page>();
             page.draft().is_some_and(|draft| !draft.is_changed())
@@ -994,7 +1014,7 @@ mod tests {
         let mut app = testing::app(root.path(), Some(FAKE));
         app.environment.system_config = Some(system.clone());
         let mut runtime = testing::runtime(app);
-        runtime.update(|app, tx| app.open("files", tx));
+        runtime.update(|app, tx| show_files(app, None, tx));
         settle(&mut runtime);
         runtime.click(&format!("file-{}", system.join("rules.d/a.yaml").display()));
         testing::settle(&mut runtime, |app| app.page::<Page>().draft().is_some());
@@ -1034,5 +1054,62 @@ mod tests {
         runtime.click("confirm-go");
         settle(&mut runtime);
         assert!(!path.exists() && runtime.state.page::<Page>().selected.is_none());
+    }
+
+    #[test]
+    fn another_tab_opens_only_after_the_draft_is_given_up() {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = opened(root.path(), "mine");
+        type_text(&mut runtime, "x");
+        let changed = |runtime: &Runtime<App>| {
+            let page = runtime.state.page::<Page>();
+            page.draft().is_some_and(Draft::is_changed)
+        };
+        runtime.update(|app, tx| show(app, Tab::Scanning, tx));
+        runtime.frame(0.5);
+        assert!(runtime.find("file-editor").is_some());
+        runtime.click("confirm-cancel");
+        assert!(changed(&runtime) && runtime.state.unsaved.is_some());
+        // Nor does a link to the files, or reading them again, lose it.
+        runtime.update(|app, tx| app.refresh(tx));
+        settle(&mut runtime);
+        assert!(changed(&runtime));
+        runtime.update(|app, tx| show(app, Tab::Scanning, tx));
+        runtime.frame(1.0);
+        runtime.click("confirm-go");
+        runtime.frame(2.0);
+        assert!(runtime.find("file-editor").is_none() && runtime.state.unsaved.is_none());
+        runtime.update(|app, tx| show(app, Tab::Files, tx));
+        testing::settle_all(&mut runtime);
+        assert!(!changed(&runtime));
+    }
+
+    #[test]
+    fn a_broken_configuration_leads_to_the_file_it_names() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("config/telltale/settings.d");
+        fs::create_dir_all(&folder).unwrap();
+        for name in ["10-mine.yaml", "20-team.yaml"] {
+            fs::write(folder.join(name), "{}").unwrap();
+        }
+        let program = root.path().join("telltale");
+        let refusal = "invalid risk thresholds: low=90 (settings file settings.d/20-team.yaml)";
+        let script = format!("#!/bin/sh\necho '{refusal}' >&2; exit 1\n");
+        testing::script(&program, &script);
+        let mut runtime = testing::runtime(testing::app(root.path(), program.to_str()));
+        runtime.update(|app, tx| app.open("rules", tx));
+        testing::settle_all(&mut runtime);
+        runtime.frame(1.0);
+        assert!(shows(&runtime, "Open 20-team.yaml"));
+        runtime.click("failed-files");
+        testing::settle_all(&mut runtime);
+        runtime.frame(2.0);
+        let page = runtime.state.page::<Page>();
+        let open = page.selected.as_ref().map(ConfigFile::name);
+        assert_eq!(open.as_deref(), Some("20-team.yaml"));
+        assert!(runtime.find("file-editor").is_some());
+        // The message stays, without a button to where one is.
+        assert!(runtime.find("config-problem").is_some());
+        assert!(runtime.find("files-named").is_none());
     }
 }

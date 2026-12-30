@@ -13,12 +13,13 @@ use crate::app::App;
 
 mod agents;
 mod commands;
-mod files;
 mod findings;
 mod hooks;
 mod overview;
 mod rules;
 mod settings;
+
+pub use settings::{enter_typed, show_files};
 
 /// In sidebar order.
 pub static FEATURES: &[&Feature] = &[
@@ -28,7 +29,6 @@ pub static FEATURES: &[&Feature] = &[
     &rules::FEATURE,
     &hooks::FEATURE,
     &settings::FEATURE,
-    &files::FEATURE,
     &commands::FEATURE,
 ];
 

@@ -20,6 +20,7 @@ use crate::cli::Cli;
 use crate::config::{self, MANAGED, Rejection};
 use crate::environment::Environment;
 use crate::events::inert_line;
+use crate::features::show_files;
 use crate::harness::agent_name;
 use crate::ui;
 
@@ -137,7 +138,7 @@ pub(super) fn dialog(draft: &Draft, k: &Kit, layer: &mut Vec<El>) {
             .variant(ButtonVariant::Contrast)
             .on_press(|app: &mut App, tx: &mut Tx| {
                 close(app);
-                app.open("files", tx);
+                show_files(app, None, tx);
             })
             .build(k)
             .key("suppress-files");

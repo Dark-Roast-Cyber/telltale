@@ -4,7 +4,7 @@ use rune::{ColorScheme, El, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, SegmentedControl, Switch, TextInput, glyphs};
 
 use super::data::{Outputs, Queue, Settings, Sink, SinkQueue};
-use super::{Page, Tab, catalog, is_elsewhere, rows};
+use super::{Page, Tab, catalog, files, is_elsewhere, rows};
 use crate::app::{self, App};
 use crate::features::FEATURES;
 use crate::ui;
@@ -16,8 +16,9 @@ const FIXED: [&str; 2] = ["overview", "settings"];
 pub fn page(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let page = app.page::<Page>();
     let body = match page.tab {
-        Tab::Telltale => telltale(page, k, layer),
+        Tab::Scanning => scanning(page, k, layer),
         Tab::Outputs => outputs(app, page, k),
+        Tab::Files => files::view(app, k, layer),
         Tab::App => scroll(k, "settings-app", app_sections(app, k)),
     };
     col().w_full().h_full().child(header(page, k)).child(body)
@@ -34,9 +35,7 @@ fn header(page: &Page, k: &Kit) -> El {
         .key("settings-tabs")
         .label("Kind of setting")
         .fit()
-        .on_pick(|app: &mut App, index, _: &mut Tx| {
-            app.page_mut::<Page>().tab = Tab::ALL[index].0;
-        })
+        .on_pick(|app: &mut App, index, tx: &mut Tx| super::show(app, Tab::ALL[index].0, tx))
         .build(k);
     let mut bar = row()
         .min_h(28.0)
@@ -45,7 +44,10 @@ fn header(page: &Page, k: &Kit) -> El {
         .center_y()
         .justify_between()
         .child(tabs);
-    if page.tab == Tab::Telltale {
+    if page.tab == Tab::Files {
+        bar = bar.child(files::new_button(k));
+    }
+    if page.tab == Tab::Scanning {
         let search = TextInput::new(&page.search)
             .label("Search settings")
             .placeholder("Search")
@@ -62,17 +64,18 @@ fn header(page: &Page, k: &Kit) -> El {
         let least = k.text_size(120.0);
         bar = bar.child(col().grow(1.0).min_w(least).max_w(260.0).child(search));
     }
+    let header = col().w_full().px(ui::EDGE).pt(ui::EDGE);
+    let header = header.child(ui::column(bar));
+    if page.tab == Tab::Files {
+        let line = ui::line_across(k);
+        return col().w_full().child(header.pb(ui::INSET)).child(line);
+    }
     // With the page's own edge below, as far from the first section as sections
     // are from each other.
-    col()
-        .w_full()
-        .px(ui::EDGE)
-        .pt(ui::EDGE)
-        .pb(ui::SECTION - ui::EDGE)
-        .child(ui::column(bar))
+    header.pb(ui::SECTION - ui::EDGE)
 }
 
-fn telltale(page: &Page, k: &Kit, layer: &mut Vec<El>) -> El {
+fn scanning(page: &Page, k: &Kit, layer: &mut Vec<El>) -> El {
     let settings = match (&page.settings.value, &page.settings.error) {
         (_, Some(error)) if !page.settings.is_loading() => return ui::failed(k, error),
         (Some(settings), _) => settings,
@@ -97,7 +100,7 @@ fn telltale(page: &Page, k: &Kit, layer: &mut Vec<El>) -> El {
         let elsewhere = "Hook settings are on Hooks, community rules on Rules.";
         return ui::empty(k, "No settings match", elsewhere, Some(clear));
     }
-    scroll(k, "settings-telltale", sections)
+    scroll(k, "settings-scanning", sections)
 }
 
 /// The settings of this page that match every word, in page order.
@@ -152,7 +155,7 @@ fn outputs(app: &App, page: &Page, k: &Kit) -> El {
         k,
         "Delivery",
         &posture(outputs),
-        ui::open_files(k, "outputs-edit"),
+        ui::open_files(k, "outputs-edit", None),
     ));
     let mut sections = vec![ui::section(k, "Where events go", rows)];
     if !outputs.warnings.is_empty() {

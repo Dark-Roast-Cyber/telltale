@@ -146,8 +146,7 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     if !status.configuration.valid {
         let reason = page.problem.as_deref();
         let reason = reason.unwrap_or("Looking for the reason\u{2026}");
-        let files = ui::open_files(k, "hooks-files");
-        content = content.child(ui::config_problem(k, reason, [files]));
+        content = content.child(ui::config_problem(k, "hooks-files", reason, None));
     } else if let Err(error) = settings {
         content = content.child(unread(error, k));
     }

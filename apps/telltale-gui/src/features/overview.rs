@@ -173,8 +173,7 @@ fn first_run(app: &App, k: &Kit, problem: Option<El>) -> El {
 /// of the others.
 fn problem(app: &App, k: &Kit) -> Option<El> {
     if let Some(reason) = &app.events.refused {
-        let files = ui::open_files(k, "overview-files");
-        return Some(ui::config_problem(k, &ui::plain(reason), [files]));
+        return Some(ui::config_problem(k, "overview-files", reason, None));
     }
     let again = Button::new("Try again").variant(ButtonVariant::Neutral);
     let (title, reason, again) = match (&app.monitor.state, &app.scan_problem) {

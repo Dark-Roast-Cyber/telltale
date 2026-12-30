@@ -265,7 +265,7 @@ fn every_state_keeps_to_the_sizes() {
     use crate::look;
     let root = tempfile::tempdir().unwrap();
     let mut runtime = loaded(root.path());
-    look::check(&mut runtime, "settings-telltale");
+    look::check(&mut runtime, "settings-scanning");
     runtime.update(|app, _| {
         change(app, "diagnostics.path", json!("~/file"));
         let page = app.page_mut::<Page>();
@@ -388,7 +388,7 @@ fn a_path_must_be_complete() {
 
     runtime.update(|app, _| {
         let page = app.page_mut::<Page>();
-        page.tab = Tab::Telltale;
+        page.tab = Tab::Scanning;
         page.search = TextEdit::new("diagnostics.path");
     });
     runtime.frame(1.0);
@@ -422,4 +422,40 @@ fn saved_changes_restart_the_monitor_once() {
         app.page::<Page>().saving.is_none() && managed(root.path()).contains("on_error")
     });
     assert!(watching(&runtime.state) && starts().lines().count() == 2);
+}
+
+/// What is typed counts as entered when the field goes, as when it loses the
+/// focus.
+#[cfg(unix)]
+#[test]
+fn what_was_typed_is_not_lost_by_leaving() {
+    type Leave = fn(&mut App, &mut Tx);
+    let leaves: [(&str, Leave); 3] = [
+        ("tab", |app, tx| show(app, Tab::Outputs, tx)),
+        ("page", |app, tx| app.open("rules", tx)),
+        ("quit", |app, tx| app.leave(tx, |_, _| {})),
+    ];
+    let fields = [
+        ("diagnostics.path", "/typed", "path: /typed"),
+        ("log_rotation.keep", "7", "keep: 57"),
+    ];
+    for ((way, leave), (key, typed, saved)) in leaves
+        .into_iter()
+        .flat_map(|leave| fields.map(|field| (leave, field)))
+    {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = loaded(root.path());
+        runtime.update(|app, _| app.page_mut::<Page>().search = TextEdit::new(key));
+        runtime.frame(1.0);
+        runtime.frame(2.0);
+        runtime.click(&format!("control-{key}"));
+        runtime.key(rune::Key::End.into());
+        runtime.key(rune::Key::Text(typed.into()).into());
+        runtime.frame(3.0);
+        runtime.update(leave);
+        runtime.frame(4.0);
+        crate::app::testing::settle_all(&mut runtime);
+        let written = managed(root.path());
+        assert!(written.contains(saved), "{way}, {key}: {written}");
+    }
 }
