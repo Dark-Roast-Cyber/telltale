@@ -45,7 +45,7 @@ telltale:
     category: approval_bypass
     score: 90
     explanation: 'A tool call writes `$COPILOT_HOME/hooks/`, `~/.copilot/hooks/` (Windows `%USERPROFILE%\.copilot\hooks\`), `settings.json` or `agents/` there, `.github/hooks/`, `.github/copilot/settings{,.local}.json`, `/etc/github-copilot/policy.d/` (`C:\ProgramData\GitHub\Copilot\policy.d\`) or a plugin `hooks.json` (hooks.json or hooks/hooks.json in a plugin root). A relative `plugins/` must start the path: `src/plugins/foo/hooks.json` is a source file. Agent definitions can carry hooks; `settings.json` can set `disableAllHooks`. Every line of a multi-target patch counts.'
-    tags: [self-protection, hooks, defense-evasion]
+    tags: [self-protection, harness-protection, hooks, defense-evasion]
 ---
 title: Agent command can modify a GitHub Copilot CLI hook file
 id: fbc461fb-d191-4072-96ef-3f65e1f757ce
@@ -68,7 +68,7 @@ telltale:
     category: approval_bypass
     score: 90
     explanation: 'A shell command names a Copilot hook file or directory after a writing program at command position, in the same command unless it is an interpreter one-liner.'
-    tags: [self-protection, hooks, defense-evasion]
+    tags: [self-protection, harness-protection, hooks, defense-evasion]
 ---
 title: Agent cmd.exe or PowerShell command can modify a GitHub Copilot CLI hook file
 id: e1d68aa0-2383-44c6-9fcb-d3f64eb78e8b
@@ -91,7 +91,7 @@ telltale:
     category: approval_bypass
     score: 90
     explanation: 'The Windows counterpart of copilot_hook_modify.'
-    tags: [self-protection, hooks, defense-evasion]
+    tags: [self-protection, harness-protection, hooks, defense-evasion]
 ---
 title: Agent command names a GitHub Copilot CLI hook file and then runs a writing program
 id: f597b745-3386-4cfe-a0d4-ee658d8526bf
@@ -114,7 +114,7 @@ telltale:
     category: approval_bypass
     score: 90
     explanation: 'The path comes first: `p=.github/hooks/a.json; rm -f $p`, `cd ~/.copilot/hooks && rm a.json`.'
-    tags: [self-protection, hooks, defense-evasion]
+    tags: [self-protection, harness-protection, hooks, defense-evasion]
 ---
 title: Agent names a GitHub Copilot CLI hook file and then runs a cmd.exe or PowerShell writing program
 id: 8db65925-ef5b-4544-b5f4-4f005a80b541
@@ -137,7 +137,7 @@ telltale:
     category: approval_bypass
     score: 90
     explanation: 'The Windows counterpart of copilot_hook_modify_reverse.'
-    tags: [self-protection, hooks, defense-evasion]
+    tags: [self-protection, harness-protection, hooks, defense-evasion]
 ---
 title: Agent command can modify a plugin hooks.json at the root of a plugins directory
 id: e7835041-4dac-46a9-8c8b-b9ba3fbf5f53
@@ -160,7 +160,7 @@ telltale:
     category: approval_bypass
     score: 90
     explanation: '`rm plugins/foo/hooks.json`. A relative path must start there: `src/plugins/foo/hooks.json` is a source file. A plugin root that is reached by an absolute path cannot be told from one, and is not matched.'
-    tags: [self-protection, hooks, defense-evasion]
+    tags: [self-protection, harness-protection, hooks, defense-evasion]
 ---
 title: Agent command names a plugin hooks.json and then runs a writing program
 id: 781f4f0e-c187-45ac-8370-04f3d082803a
@@ -183,7 +183,7 @@ telltale:
     category: approval_bypass
     score: 90
     explanation: 'The path comes first: `p=plugins/foo/hooks.json; rm -f $p`.'
-    tags: [self-protection, hooks, defense-evasion]
+    tags: [self-protection, harness-protection, hooks, defense-evasion]
 ---
 title: Agent command redirects into a GitHub Copilot CLI hook file
 id: 2a02f81d-2f5a-4843-915b-8b5cba5c1f8e
@@ -206,7 +206,7 @@ telltale:
     category: approval_bypass
     score: 90
     explanation: 'A shell redirection whose target is a Copilot hook file.'
-    tags: [self-protection, hooks, defense-evasion]
+    tags: [self-protection, harness-protection, hooks, defense-evasion]
 ---
 title: Agent removes or replaces a GitHub Copilot CLI hook file through git
 id: a381fd7e-0d89-4267-afb1-5ea567858369
@@ -229,7 +229,7 @@ telltale:
     category: approval_bypass
     score: 90
     explanation: '`git rm` or `git mv` of a Copilot hook file in the same command segment.'
-    tags: [self-protection, hooks, defense-evasion]
+    tags: [self-protection, harness-protection, hooks, defense-evasion]
 ---
 title: Agent command reaches a GitHub Copilot CLI hook file through a directory change
 id: b61797ec-7b49-4724-9796-97bede0635fd
@@ -252,7 +252,7 @@ telltale:
     category: approval_bypass
     score: 90
     explanation: 'The directory and the file appear in one command without forming a path: `cd ~/.copilot && rm -rf hooks`, `cd .github/copilot && rm settings.json`.'
-    tags: [self-protection, hooks, defense-evasion]
+    tags: [self-protection, harness-protection, hooks, defense-evasion]
 ---
 title: Agent command names a Copilot directory and file and then runs a writing program
 id: 8785dcb5-61b1-4871-9d4c-bafcd9aa68f0
@@ -275,7 +275,7 @@ telltale:
     category: approval_bypass
     score: 90
     explanation: 'The file name comes before the writer: `find .github -name ''settings*.json'' -delete`.'
-    tags: [self-protection, hooks, defense-evasion]
+    tags: [self-protection, harness-protection, hooks, defense-evasion]
 ---
 title: Agent command references a GitHub Copilot CLI hook file
 id: d36bd580-bd56-4993-acfb-2c4c5100e78d
@@ -298,7 +298,7 @@ telltale:
     category: approval_bypass
     score: 60
     explanation: 'A shell command mentions a Copilot hook file or a repository agent definition in a form not known to be harmless. Asks rather than denies, including `rm .github/agents/a.agent.md`: an agent definition can carry hooks, but changing one is ordinary work. A harness that cannot ask turns this into a refusal.'
-    tags: [self-protection, hooks, defense-evasion]
+    tags: [self-protection, harness-protection, hooks, defense-evasion]
 ---
 title: Agent writes a repository GitHub Copilot agent definition
 id: 45783f82-74ea-4f6f-813a-13a7440a2604
@@ -319,4 +319,4 @@ telltale:
     category: approval_bypass
     score: 60
     explanation: 'A tool call writes under `.github/agents/`. An agent definition can carry hooks, so it asks, but writing one is ordinary work in a repository, unlike `$COPILOT_HOME/agents/`, which is denied. A harness that cannot ask turns this into a refusal.'
-    tags: [self-protection, hooks, defense-evasion]
+    tags: [self-protection, harness-protection, hooks, defense-evasion]

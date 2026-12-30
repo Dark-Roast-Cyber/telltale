@@ -82,6 +82,10 @@ fn host_rule_templates() -> Vec<(&'static str, &'static str)> {
     std::iter::once(SHARED_RULE_TEMPLATE).chain(own).collect()
 }
 
+/// The tag of a self-protection rule about a harness: its files, its directory or how it
+/// is launched. The others are about Telltale's own binary, state and configuration.
+const HARNESS_PROTECTION_TAG: &str = "harness-protection";
+
 /// The bundled host rule documents (name, content), with every placeholder expanded.
 pub fn host_rule_documents() -> &'static [(&'static str, String)] {
     static DOCUMENTS: std::sync::LazyLock<Vec<(&str, String)>> = std::sync::LazyLock::new(|| {
@@ -1424,6 +1428,8 @@ struct Family {
     /// with `_2`, `_3`, ... on the rules past the first chunk of paths.
     prefix: &'static str,
     subject: &'static str,
+    /// About a harness rather than Telltale: its rules get [`HARNESS_PROTECTION_TAG`].
+    harness: bool,
     fragments: Vec<String>,
     /// A path followed by a writer counts. Not for a directory whose name alone
     /// says nothing about what a later command does, nor for a program someone
@@ -1551,6 +1557,7 @@ fn own_state_family(
     coverage.paths += roots.len();
     Family {
         prefix: "own_state",
+        harness: false,
         subject: "this installation's state, telemetry, configuration, socket or rule files",
         fragments: roots
             .iter()
@@ -1596,6 +1603,7 @@ fn harness_home_families(
     [
         Family {
             prefix: "harness_home",
+            harness: true,
             subject: "a hook file in this session's custom harness home",
             fragments: files,
             reversible: true,
@@ -1605,6 +1613,7 @@ fn harness_home_families(
         },
         Family {
             prefix: "harness_home_dir",
+            harness: true,
             subject: "this session's custom harness home",
             fragments: dirs,
             reversible: false,
@@ -1628,6 +1637,7 @@ fn installed_binary_family(
         .collect();
     Family {
         prefix: "installed_binary_path",
+        harness: false,
         subject: "the telltale binary that is running",
         failsafe: fragments.clone(),
         fragments,
@@ -1681,7 +1691,7 @@ fn family_document_with_case(
     coverage.rules += rules.len();
     let documents = rules
         .iter()
-        .map(|rule| rule.to_yaml(case_insensitive))
+        .map(|rule| rule.to_yaml(family.harness, case_insensitive))
         .collect::<Vec<_>>();
     Some(documents.join("---\n"))
 }
@@ -1712,7 +1722,7 @@ impl GeneratedRule {
     }
 
     /// The rule as one Rule v2 document.
-    fn to_yaml(&self, case_insensitive: bool) -> String {
+    fn to_yaml(&self, harness: bool, case_insensitive: bool) -> String {
         let Self {
             id, title, score, ..
         } = self;
@@ -1733,6 +1743,11 @@ impl GeneratedRule {
             ),
         };
         let severity = if *score >= 90 { "high" } else { "medium" };
+        let group = if harness {
+            format!("{HARNESS_PROTECTION_TAG}, ")
+        } else {
+            String::new()
+        };
         let name = format!("{HOST_RULE_ID_PREFIX}{id}");
         let uuid = generated_rule_uuid(&name);
         format!(
@@ -1740,7 +1755,7 @@ impl GeneratedRule {
              logsource:\n    product: ai_agent\n    category: tool_activity\n\
              detection:\n{detection}level: {severity}\ntelltale:\n    \
              category: {HOST_RULE_CATEGORY}\n    score: {score}\n    explanation: {title}.\n    \
-             tags: [self-protection, hooks, defense-evasion]\n"
+             tags: [self-protection, {group}hooks, defense-evasion]\n"
         )
     }
 }
