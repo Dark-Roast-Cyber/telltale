@@ -53,7 +53,7 @@ level: high
 telltale:
     category: approval_bypass
     score: 90
-    explanation: 'A tool call writes a `hooks.json` at or below `.gemini`, `.agents`, `.agent`, `_agents` or `_agent`: the user, workspace and plugin hook files of Antigravity. A write can remove the hook, change its command or set `"enabled": false`. Every line of a multi-target patch counts.'
+    explanation: 'A tool call writes a `hooks.json` where Antigravity loads it: in `.gemini/config`, `.agents`, `.agent`, `_agents` or `_agent`, or at the root of a plugin in `plugins/<name>` of one of these. A file of that name elsewhere does not count. A write can remove the hook, change its command or set `"enabled": false`. Every line of a multi-target patch counts.'
     tags: [self-protection, hooks, defense-evasion]
 ---
 title: Agent command can modify an Antigravity hooks file
