@@ -1485,7 +1485,7 @@ process of its own with a memory limit bounds.
 A `SessionRecord` has `ordinal`, terminal `session_id`, `occurred_at` (source
 time only, never the read time), `kind` (`user_message`, `assistant_message`,
 `tool_call`, `tool_result`, `other`), terminal `tool_name`, redacted `text`,
-`truncated`, `imported`, `injected`, and `record_key`.
+`truncated`, `imported`, `injected`, `output_in_user_message`, and `record_key`.
 
 `SessionRecordOptions`, `SessionRecordContent` and `SessionRecordText` are
 `#[non_exhaustive]`: start from `SessionRecordOptions::default()` or
@@ -1587,6 +1587,13 @@ that also holds command output a harness stores as a user record: for Claude
 `<local-command-stderr>` and `<task-notification>`, for Codex
 `<user_shell_command>`. The rule recognizes what the harness writes: a line
 that opens with one of those tags, or a tag with its closing tag later.
+Such a record has `output_in_user_message()` true. Words the user typed in the same
+message are in its text too and are not told apart from the output, so a caller that
+sends tool results but must not send prompts holds back the whole record. Do not look for
+the tag in the text instead: a cut can remove it. False does not prove that a result holds
+no typed words: a harness can write the user's answer to a question or a refusal into the
+result of the tool. A message with a tag behind words on its line and no closing tag is a
+`user_message`, with the output in it.
 Kinds follow the record shapes each harness writes. Text shaped to pass as a
 prompt and a record shape no harness writes are read as the kind they claim, as a scan reads them, and redacted like any other text. `record_key` is a SHA-256
 over kind, tool name, the text redacted at 4,096 bytes, `occurred_at`, and
@@ -2640,7 +2647,7 @@ Items behind optional features are classified in
 | `SessionRecordOptions` | Session, cursor, bounds and content. |
 | `SessionRecordContent` | Which text a page carries. |
 | `SessionRecordPage` | One page and its cursor. |
-| `SessionRecord` | One record. |
+| `SessionRecord` | One record. `output_in_user_message()` marks a tool result that is a user message. |
 | `SessionRecordKind` | What a record is. |
 | `SessionRecordInjection` | How a user message is known to be the harness's own text. |
 | `SessionRecordText` | How much of each record's text a page returns: cut to a size, or whole. |
