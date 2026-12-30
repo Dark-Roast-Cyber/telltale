@@ -132,7 +132,7 @@ fn secret_start(credential: &str) -> usize {
 
 /// The text each public redaction entry point returns for `input`, which
 /// fits one call, with the entry point's name.
-fn every_redaction(input: &str) -> Vec<(String, String)> {
+pub(super) fn every_redaction(input: &str) -> Vec<(String, String)> {
     let mut outputs = EVERY_CONTEXT
         .into_iter()
         .flat_map(|context| {

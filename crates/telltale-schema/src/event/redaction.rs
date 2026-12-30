@@ -11,8 +11,10 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
 
+mod cookies;
 mod cover;
 mod declared_values;
+mod escaped_names;
 mod far_names;
 mod neighbour_values;
 mod record_text;

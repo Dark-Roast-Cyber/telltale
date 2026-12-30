@@ -451,6 +451,19 @@ impl<'a> Kept<'a> {
     }
 }
 
+/// The parts of `from` that are gone from `to`, which the passes made of it.
+pub(super) fn hidden_parts(from: &str, to: &str) -> Vec<Range<usize>> {
+    let mut read_to = 0;
+    let mut hidden = Vec::new();
+    for (before, part) in Kept::between(from, to).parts {
+        hidden.push(read_to..before);
+        read_to = before + part.len();
+    }
+    hidden.push(read_to..from.len());
+    hidden.retain(|part| !part.is_empty());
+    hidden
+}
+
 /// Where `spans` of `from` are in `to`, which the passes made of it, if they still
 /// show anything. Nothing tells what is left of a span between two parts, so all of
 /// that counts. A span can run past the end of `from`.

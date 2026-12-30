@@ -6,6 +6,20 @@
 
 ## Unreleased (since 0.9.0-rc.1)
 
+- Fixed, privacy: a secret could stay readable where its name stood directly behind a line
+  break written as an escape (`\n`, `%0A`, `&#10;`) and a path, a URL, another secret or a
+  package's name stood before that. The marker for what stood before took the name along,
+  or the name was not read, and the value behind it was shown. Such text is common in tool
+  results and logs. The value is now masked in events, action records, hooks records and
+  transcripts. Evidence that changes by this can be reported once more. Records that are
+  already stored are not changed. Limits remain, for example a short value in a field that
+  is full: see the [privacy model](docs/privacy-model.md#2-redacted-excerpt).
+- Changed, privacy: the values of cookies in `Cookie:` headers, the first cookie of a
+  `Set-Cookie:` header, and the cookies of each `-b` and `--cookie` of a `curl` are
+  masked, a URL in one included. They were shown unless another rule masked them. The
+  names of the cookies and attributes such as `Path` and `Expires` stay. Evidence that
+  changes by this can be reported once more. Cookies in other forms are not recognized:
+  the [privacy model](docs/privacy-model.md#2-redacted-excerpt) lists the limits.
 - Known limit, scan and watch: when a chain that was reported completes again in the same
   session, there may be no new alert. For a second script that is downloaded and run, only
   the download is reported. A second credential read and upload with `azcopy`, also to

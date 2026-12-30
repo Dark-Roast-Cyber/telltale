@@ -343,12 +343,14 @@ fn multiline_reads_url_text_before_private_key_blocks() {
 
 mod assignment_scan;
 mod assignments;
+mod cookies;
 mod cover;
 mod cut_values;
 mod device_namespace_paths;
 mod drive_and_spaced_paths;
 mod encoded_urls;
 mod escaped_credentials;
+mod escaped_names;
 mod escaped_paths;
 mod excerpts;
 mod far_lists;
