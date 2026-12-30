@@ -7,7 +7,7 @@ use rune::{El, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Collapsible, IconButton, IconButtonVariant, Kit, glyphs};
 use serde::Deserialize;
 use telltale_schema::clients::ClientId;
-use telltale_sources::clients::{ClientSourceDef, PathRoot, client_def};
+use telltale_sources::clients::{ClientSourceDef, PathRoot, client_def, supported_clients};
 use time::OffsetDateTime;
 
 use super::{Feature, Group, Pages, hooks};
@@ -92,7 +92,7 @@ struct Agent {
     id: String,
     name: String,
     presence: Presence,
-    /// Telltale can read this agent's sessions.
+    /// A scan reads this agent's sessions: always, or because this one was told to.
     supported: bool,
     /// Session files in the last scan.
     sessions: u32,
@@ -180,7 +180,7 @@ impl Agent {
             id: id.to_owned(),
             name,
             presence,
-            supported: ClientId::from_name(id).is_some(),
+            supported: supported_clients().iter().any(|def| def.id.as_str() == id),
             sessions: 0,
             hooks: None,
             harness: String::new(),
@@ -190,7 +190,12 @@ impl Agent {
 
     fn about(&self, scanned: bool) -> String {
         if !self.supported {
-            return "Telltale cannot read its sessions".into();
+            let about = if sources(&self.id).is_empty() {
+                "Telltale cannot read its sessions"
+            } else {
+                "Experimental: its sessions are read only if a scan is told to"
+            };
+            return about.into();
         }
         let mut about = match (self.sessions, scanned) {
             (0, true) => "No sessions in the last scan".to_owned(),

@@ -32,6 +32,7 @@ fn an_agent_joins_its_sessions_and_hooks() {
     let inventory = inventory(&[
         ("claude", "Claude Code", "indicator_present"),
         ("cursor", "Cursor IDE", "indicator_present"),
+        ("gemini", "Gemini CLI", "indicator_present"),
         ("codex", "Codex CLI", "not_found_in_checked_candidate"),
     ]);
     let sessions = BTreeMap::from([("claude".to_owned(), 3), ("codex".to_owned(), 5)]);
@@ -41,12 +42,14 @@ fn an_agent_joins_its_sessions_and_hooks() {
         Some(&status("claude-code", "present")),
     );
     let ids: Vec<_> = agents.iter().map(|agent| agent.id.as_str()).collect();
-    assert_eq!(ids, ["codex", "claude", "cursor"]);
+    assert_eq!(ids, ["codex", "claude", "cursor", "gemini"]);
     // A session that was read is as good as a folder that was found.
     assert_eq!(agents[0].presence, Presence::Found);
     assert_eq!(agents[1].hooks, Some(Install::Installed));
     assert_eq!(agents[1].about(true), "3 session files");
-    assert_eq!(agents[2].about(true), "Telltale cannot read its sessions");
+    // Cursor is read on opt-in only, so none is not what a scan found.
+    assert!(agents[2].about(true).starts_with("Experimental"));
+    assert_eq!(agents[3].about(true), "Telltale cannot read its sessions");
 }
 
 #[test]
