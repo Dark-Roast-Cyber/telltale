@@ -283,18 +283,19 @@ fn long_results_are_told_as_if_everything_had_been_read() {
         let key = format!("-----BEGIN RSA PRIVATE KEY----- {name}\n");
         key + &"other words\n".repeat(110_000)
     };
-    let named = (0..5).map(|name| spilling("s", &format!("r{name}.txt")));
-    let named = named.enumerate().map(|(at, text)| {
-        let text = text.replace("u-s", &format!("u-s-{at}"));
-        text.replace("u-result", &format!("u-result-{at}"))
+    let call = |at: usize| {
+        let text = spilling("s", &format!("r{at}.txt"));
+        text.replace("u-s", &format!("u-s-{at}"))
+            .replace("u-result", &format!("u-result-{at}"))
             .replace("\"c1\"", &format!("\"c{at}\""))
-    });
-    home.write("s.jsonl", &named.collect::<String>());
+    };
+    home.write("s.jsonl", &(0..5).map(call).collect::<String>());
     for name in 0..5 {
         home.write(&at(name), &long(name));
     }
     let step = |what: &str| compared(&home, SUMMARIES, what);
-    step("the last has no room");
+    let (events, _) = step("the last has no room");
+    assert!(!events.is_empty());
     // It is listed as partly read, so it is read each time.
     assert_eq!(step("nothing").1, (1, 3));
     home.write(&at(0), "short");
@@ -311,8 +312,13 @@ fn long_results_are_told_as_if_everything_had_been_read() {
     step("all are short");
     assert_eq!(step("nothing").1, (0, 4));
     home.write(&at(3), &long(33));
+    // Its call was told with a withheld result, and nothing says that this is another.
     let (events, read) = step("one grew");
     assert_eq!(read, (1, 3));
+    assert!(events.is_empty());
+    home.write(&at(5), &long(5));
+    home.append("s.jsonl", &call(5));
+    let (events, _) = step("a new call has a long one");
     assert!(!events.is_empty());
 }
 
