@@ -2991,6 +2991,20 @@ fn the_antigravity_directories_are_protected_as_claude_codes_is() {
     assert!(verdicts.iter().filter(|v| v.is_some()).count() >= 3 * (DIRECTORY_FORMS.len() - 2));
 }
 
+/// The rule that asks for these directories is not the one that asks for the other
+/// harnesses', and the points of two rules add up.
+#[test]
+fn an_antigravity_directory_beside_another_harness_directory_is_denied() {
+    assert_all(
+        &[
+            ("antigravity", "rm -rf .gemini"),
+            ("codex", "rm -rf .codex"),
+        ],
+        Some("ask"),
+    );
+    assert_all(&[("both", "rm -rf .gemini .codex")], Some("deny"));
+}
+
 /// What only Antigravity has: a directory below the one that is its own, plugins, and
 /// flags that move both.
 #[test]

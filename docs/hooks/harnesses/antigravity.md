@@ -115,5 +115,8 @@ where they had blocked it.
   running. Tool calls that a script makes are not read out of it.
 - Removing a whole workspace directory such as `.agents` is not covered, though it takes
   a workspace `hooks.json` along.
-- A command that names `~/.gemini` and another harness's directory is denied where one
-  directory alone would ask.
+- **These rules load for every harness, without an opt-in.** A command that removes,
+  archives or rewrites `~/.gemini` as a whole therefore asks in the other harnesses too,
+  or is denied where a rule reads it exactly, and is denied when it names another
+  harness's directory as well. Gemini CLI also uses `~/.gemini`, so this includes work
+  on its directory.
