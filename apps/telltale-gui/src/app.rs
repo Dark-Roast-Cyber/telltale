@@ -583,7 +583,7 @@ fn sidebar(app: &App, k: &Kit) -> El {
             if let Some(count) = feature.badge.and_then(|badge| badge(app)) {
                 row = row.detail(count);
             }
-            sidebar = sidebar.child(row.build(k).key(feature.id));
+            sidebar = sidebar.child(ui::focus_mark(k, row.build(k)).key(feature.id));
         }
     }
     sidebar.footer(monitor_switch(app, k)).build(k)
@@ -930,6 +930,48 @@ pub mod testing {
     /// [`settle`] until no job is left.
     pub fn settle_all(runtime: &mut rune::Runtime<App>) {
         settle(runtime, |app| app.working.get() == 0);
+    }
+
+    /// Rune draws no ring in lists, and its element tree does not have one, so
+    /// this looks at what is painted.
+    fn shows_focus(runtime: &rune::Runtime<App>) -> bool {
+        let ring = crate::ui::kit(true).c.border_focus;
+        let ring = [ring.r, ring.g, ring.b].map(rune::theme::srgb_encode);
+        let is_ring = |drawn: [f32; 4]| drawn.iter().zip(ring).all(|(a, b)| (a - b).abs() < 1e-3);
+        let mut drawn = runtime.instances().iter();
+        drawn.any(|instance| is_ring(instance.border))
+    }
+
+    #[test]
+    fn the_keyboard_focus_is_seen_in_every_list() {
+        use crate::events::testing::{batch, detection, id};
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("config/telltale/settings.d")).unwrap();
+        let file = root.path().join("config/telltale/settings.d/10-mine.yaml");
+        std::fs::write(&file, "{}\n").unwrap();
+        let mut runtime = runtime(app(root.path(), Some("/no/such/telltale")));
+        runtime.update(|app, tx| {
+            let hour = time::Duration::hours(1);
+            let found = ["one", "two"].map(|name| detection(name, "high", hour, |_| {}));
+            app.receive(batch(found.into()), tx);
+        });
+        let file = format!("file-{}", file.display());
+        for (page, row) in [
+            ("findings", id("one")),
+            ("files", file),
+            ("overview", "findings".to_owned()),
+        ] {
+            runtime.update(|app, tx| app.open(page, tx));
+            settle_all(&mut runtime);
+            runtime.frame(1.0);
+            assert!(!shows_focus(&runtime), "{page} without focus");
+            runtime.update(|_, tx| tx.focus(row.as_str(), true));
+            runtime.frame(2.0);
+            runtime.frame(3.0);
+            assert!(shows_focus(&runtime), "{row} on {page}");
+            runtime.update(|_, tx| tx.blur());
+            runtime.frame(4.0);
+        }
     }
 
     #[test]

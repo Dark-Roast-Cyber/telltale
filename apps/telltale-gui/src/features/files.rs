@@ -541,9 +541,8 @@ fn file_row(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {
         );
     }
     let open = file.clone();
-    row.on_select(move |app: &mut App, tx| select(app, open.clone(), tx))
-        .build(k)
-        .key(format!("file-{}", file.path.display()))
+    let row = row.on_select(move |app: &mut App, tx| select(app, open.clone(), tx));
+    ui::focus_mark(k, row.build(k)).key(format!("file-{}", file.path.display()))
 }
 
 fn file_pane(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {

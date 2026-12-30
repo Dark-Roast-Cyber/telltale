@@ -393,9 +393,15 @@ pub fn entry(k: &Kit, mark: Color, title: String, ink: Color, about: El) -> El {
         .child(words.child(label(k, title).color(ink)).child(about))
 }
 
+/// Shows where the keyboard is on a `row` of a list, inside its edge: Rune
+/// marks the focus everywhere but there.
+pub fn focus_mark(k: &Kit, row: El) -> El {
+    k.focus_ring(row, 2.0, -2.0)
+}
+
 /// An [`entry`] that opens beside its list, reached with the arrow keys.
 pub fn selectable(k: &Kit, entry: El, selected: bool) -> El {
-    entry
+    focus_mark(k, entry)
         .focusable(true)
         .focus_selected(selected)
         .radius(k.radius.md)
