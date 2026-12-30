@@ -124,7 +124,7 @@ fn a_transcript_maps_its_turns_calls_and_results() {
         step(
             3,
             "GENERIC",
-            json!({"content": "Encountered error", "error": "denied",
+            json!({"content": "Encountered error: denied", "error": "denied",
             "status": "ERROR"}),
         ),
         step(
@@ -214,14 +214,14 @@ fn results_are_known_by_position_only_in_an_unbroken_run() {
     let other = step(2, "SYSTEM_MESSAGE", json!({"content": "x"}));
     let batch = acquire(&[calls(1, &two), other, result(3, "b")]);
     assert_eq!(result_tools(&batch), [(3, None)]);
-    // A planner step out of order. The steps after it are known by their lines.
+    // A planner step out of order.
     let batch = acquire(&[
         calls(9, &two),
         result(2, "a"),
         calls(1, &two),
         result(3, "b"),
     ]);
-    assert_eq!(result_tools(&batch), [(1, None), (3, None)]);
+    assert_eq!(result_tools(&batch), [(2, None), (3, None)]);
     // A line that cannot be read is listed, and costs only its own link and later ones.
     let broken = format!(
         "{}{{\"step_index\": 2, \"type\": \"GENE\n{}{}",
@@ -288,6 +288,54 @@ fn damage_is_listed_and_contained_to_its_step() {
     );
     let kept: Vec<_> = batch.observations.iter().map(step_of).collect();
     assert_eq!(kept, [1, 2, 3, 4, 5]);
+}
+
+/// What the reader does not know is not taken for a step that says nothing.
+#[test]
+fn what_is_not_read_of_a_step_is_listed() {
+    let error = |error: &str| {
+        let rest =
+            json!({"content": "Encountered error: denied", "error": error, "status": "ERROR"});
+        step(6, "GENERIC", rest)
+    };
+    let nameless = json!([{"name": "run_command", "arguments": {"CommandLine": "a"}}]);
+    let held = json!({"content": "x", "tool_calls": [command("held")]});
+    for (step, is_listed, observations) in [
+        (
+            step(1, "PLANNER_RESPONSE", json!({"tool_calls": nameless})),
+            true,
+            1,
+        ),
+        (
+            step(
+                2,
+                "PLANNER_RESPONSE",
+                json!({"text": "Under another name."}),
+            ),
+            true,
+            0,
+        ),
+        (
+            step(3, "PLANNER_RESPONSE", json!({"thinking": "Synthetic."})),
+            false,
+            0,
+        ),
+        (step(4, "USER_INPUT", held.clone()), true, 2),
+        (step(4, "GENERIC", held.clone()), true, 2),
+        (step(5, "SYSTEM_MESSAGE", held), true, 1),
+        (error("denied"), false, 1),
+        (error("something else"), true, 1),
+    ] {
+        // Beside one that is read, because a source of nothing else is refused.
+        let batch = acquire(&[step.clone(), calls(9, &[command("ls")])]);
+        let expected = if is_listed {
+            &["unusable_content"][..]
+        } else {
+            &[]
+        };
+        assert_eq!(codes(&batch), expected, "{step}");
+        assert_eq!(batch.observations.len(), observations + 1, "{step}");
+    }
 }
 
 /// A subagent's transcript is its own conversation. Its task reaches it as a
@@ -391,8 +439,8 @@ fn transcripts_without_a_conversation_share_no_ids() {
     }
 }
 
-/// A step whose number is no number, or does not come after the last one, is known by
-/// its line, which is not taken for the step of that number.
+/// A step whose number is no number, or is that of an earlier step, is known by its
+/// line, which is not taken for the step of that number.
 #[test]
 fn a_step_without_a_place_of_its_own_is_known_by_its_line() {
     let mut unnumbered = calls(0, &[command("d")]);

@@ -19,7 +19,7 @@ use telltale_schema::observation::{ObservationBody, ObservedAt};
 use telltale_schema::source::Source;
 use telltale_sources::acquisition::{AcquisitionOptions, acquire_source};
 use telltale_sources::clients::{
-    ClientDef, ClientSourceDef, experimental_clients, supported_clients,
+    ClientDef, ClientSourceDef, SourcePattern, experimental_clients, supported_clients,
 };
 
 #[path = "upstream_formats/field_mutations.rs"]
@@ -313,6 +313,19 @@ struct Outcome {
     failure_codes: Vec<String>,
 }
 
+/// Where the input of an acquire case is written. A source with a path of its own
+/// form gets one, because it names the session.
+fn input_path(dir: &Path, def: &ClientSourceDef, file_name: &str) -> PathBuf {
+    match def.pattern {
+        SourcePattern::NestedPath(nested) => dir
+            .join(file_name)
+            .join(Path::new(def.relative_path).file_name().expect("store"))
+            .join("00000000-0000-4000-8000-000000000001")
+            .join(nested),
+        _ => dir.join(file_name),
+    }
+}
+
 fn run_acquire(name: &str, acquire: &Acquire, dir: &Path) -> Outcome {
     let (client, def) = source_def(&acquire.source_id);
     let file_name = if acquire.input.sqlite.is_some() {
@@ -320,7 +333,7 @@ fn run_acquire(name: &str, acquire: &Acquire, dir: &Path) -> Outcome {
     } else {
         "input.jsonl"
     };
-    let path = dir.join(file_name);
+    let path = input_path(dir, &def, file_name);
     write_input(name, &acquire.input, &path);
     let source = Source {
         client: client.id,

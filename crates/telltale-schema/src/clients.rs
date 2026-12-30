@@ -119,13 +119,13 @@ impl NativeSource {
     /// Experimental.
     pub const CURSOR_AGENT_TRANSCRIPTS: Self =
         Self::new(ClientId::Cursor, "cursor.agent_transcripts", "cursor");
-    /// Experimental, and not in [`Self::ALL`] yet.
+    /// Experimental.
     pub const ANTIGRAVITY_CLI_TRANSCRIPTS: Self = Self::new(
         ClientId::Antigravity,
         "antigravity.cli_transcripts",
         "antigravity",
     );
-    /// Experimental, and not in [`Self::ALL`] yet.
+    /// Experimental.
     pub const ANTIGRAVITY_APP_TRANSCRIPTS: Self = Self::new(
         ClientId::Antigravity,
         "antigravity.app_transcripts",
@@ -147,6 +147,8 @@ impl NativeSource {
         Self::PI_SESSIONS,
         Self::CLAUDE_COWORK_PROJECTS,
         Self::CURSOR_AGENT_TRANSCRIPTS,
+        Self::ANTIGRAVITY_CLI_TRANSCRIPTS,
+        Self::ANTIGRAVITY_APP_TRANSCRIPTS,
     ];
 
     const fn new(client: ClientId, source_id: &'static str, adapter_type: &'static str) -> Self {

@@ -41,6 +41,12 @@
   with a scripted model; the desktop app reads the same hook file and is unverified. A
   hook that fails lets the call run, and an approval request is returned as a deny. See
   the [contract](docs/hooks/harnesses/antigravity.md).
+- Added, experimental: Google Antigravity transcripts of the CLI and the desktop app
+  (`antigravity.cli_transcripts`, `antigravity.app_transcripts`), with
+  `--experimental-client antigravity`. Results have no call ID, so only the tool's name is
+  derived from their place. The format was read from CLI 1.5.26 and 1.5.30; of the app only
+  one conversation with shell calls was seen. See [what is read and what is
+  not](docs/session-sources.md#google-antigravity-experimental).
 - Added, MCP inventory: Google Antigravity's `~/.gemini/config/mcp_config.json`
   (experimental), read only on opt-in. A file with comments or trailing commas is
   reported as invalid.

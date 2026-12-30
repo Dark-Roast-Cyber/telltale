@@ -169,7 +169,7 @@ fn a_client_that_is_not_opted_in_or_not_known_is_refused() {
     let temp = tempdir().unwrap();
     let settings = config(temp.path(), "unknown");
     let settings = settings.to_str().unwrap();
-    let unknown = "unknown experimental client 'unknown'; expected one of: claude_cowork, cursor";
+    let unknown = "unknown experimental client 'unknown'; expected one of: claude_cowork, cursor, antigravity";
     for verb in [&["scan", "--once"][..], &["watch"]] {
         for (args, expected) in [
             (

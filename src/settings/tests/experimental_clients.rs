@@ -49,7 +49,7 @@ fn experimental_clients_are_off_until_a_file_or_the_flag_lists_them() {
             error,
             format!(
                 "invalid scan.experimental_clients (settings file 50-clients.yaml): \
-                 unknown experimental client '{name}'; expected one of: claude_cowork, cursor"
+                 unknown experimental client '{name}'; expected one of: claude_cowork, cursor, antigravity"
             )
         );
     }

@@ -1,0 +1,54 @@
+{
+  "description": "Each conversation has a directory named by its ID. The shorter transcript and the chunks beside the full one repeat it and are not read.",
+  "harness": "antigravity-cli",
+  "upstream": [
+    "https://github.com/google-antigravity/antigravity-cli/blob/c41a9ac00a3e6f59dac39b694747df65e415c404/CHANGELOG.md"
+  ],
+  "status": "supported",
+  "note": "The vendor publishes no source for the format. Synthetic steps with the shape of the ones that scripted runs of CLI 1.5.26 and 1.5.30 wrote.",
+  "discover": {
+    "client": "antigravity",
+    "files": {
+      ".gemini/antigravity-cli/brain/00000000-0000-4000-8000-0000000a9005/.system_generated/logs/transcript_full.jsonl": {
+        "jsonl": [
+          {
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-12-30T08:00:00Z",
+            "content": "<USER_REQUEST>\nHello.\n</USER_REQUEST>"
+          }
+        ]
+      },
+      ".gemini/antigravity-cli/brain/00000000-0000-4000-8000-0000000a9005/.system_generated/logs/transcript.jsonl": {
+        "jsonl": [
+          {
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-12-30T08:00:00Z",
+            "content": "<USER_REQUEST>\nHello.\n</USER_REQUEST>"
+          }
+        ]
+      },
+      ".gemini/antigravity-cli/brain/00000000-0000-4000-8000-0000000a9005/.system_generated/logs/chunks/transcript_full_0.jsonl": {
+        "jsonl": [
+          {
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-12-30T08:00:00Z",
+            "content": "<USER_REQUEST>\nHello.\n</USER_REQUEST>"
+          }
+        ]
+      }
+    }
+  },
+  "expect": {
+    "selected_sources": 1,
+    "min_records": 1
+  }
+}

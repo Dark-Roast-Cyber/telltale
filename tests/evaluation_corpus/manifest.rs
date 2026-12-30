@@ -156,7 +156,6 @@ pub enum Client {
     Opencode,
     Copilot,
     Pi,
-    Antigravity,
 }
 
 impl Client {
@@ -169,7 +168,6 @@ impl Client {
             Self::Opencode => ClientId::OpenCode,
             Self::Copilot => ClientId::Copilot,
             Self::Pi => ClientId::Pi,
-            Self::Antigravity => ClientId::Antigravity,
         }
     }
 }

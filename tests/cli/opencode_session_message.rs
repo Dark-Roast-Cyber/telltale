@@ -2449,6 +2449,8 @@ mod opencode_session_steps;
 #[path = "opencode_damaged_rows.rs"]
 mod opencode_damaged_rows;
 
+#[path = "antigravity_transcripts.rs"]
+mod antigravity_transcripts;
 #[path = "cursor_transcripts.rs"]
 mod cursor_transcripts;
 #[path = "repeat_alerts.rs"]

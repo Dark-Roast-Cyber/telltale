@@ -18,7 +18,7 @@
 //!
 //! **Observation IDs.** Every conversation numbers its steps from the start, so a
 //! step is known by its conversation and its number together. A step whose number
-//! cannot be used, or does not come after the ones before it, is known by its line.
+//! cannot be used, or that an earlier step has, is known by its line.
 //!
 //! **Results have no call ID.** A result is known for its call only by its
 //! step number; see `native` for when it is, and what is made of it.
@@ -36,7 +36,6 @@ pub(crate) mod tools;
 /// The transcript, below a conversation's directory.
 pub(crate) const TRANSCRIPT: &str = ".system_generated/logs/transcript_full.jsonl";
 
-#[allow(dead_code)] // Not registered yet.
 pub(crate) const SOURCES: &[ClientSourceDef] = &[
     source(
         NativeSource::ANTIGRAVITY_CLI_TRANSCRIPTS,

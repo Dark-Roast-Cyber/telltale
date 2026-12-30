@@ -78,7 +78,10 @@ impl Step<'_> {
         }
         match self.record.discriminator.as_deref() {
             Some("USER_INPUT") => match &self.record.content {
-                Some(content) => self.emit_message(MessageRole::User, content),
+                Some(content) => {
+                    self.emit_message(MessageRole::User, content)?;
+                    self.emit_calls()
+                }
                 None => Err(mapping(
                     "invalid_message",
                     "Antigravity user input has no text",
@@ -88,11 +91,13 @@ impl Step<'_> {
                 if let Some(content) = &self.record.content {
                     self.emit_message(MessageRole::Assistant, content)?;
                 }
-                let calls = &self.record.calls;
-                calls.iter().try_for_each(|call| self.emit_call(call))
+                self.emit_calls()
             }
-            Some("GENERIC") => self.emit_result(),
-            Some(kind) if METADATA_STEP_TYPES.contains(&kind) => Ok(()),
+            Some("GENERIC") => {
+                self.emit_result()?;
+                self.emit_calls()
+            }
+            Some(kind) if METADATA_STEP_TYPES.contains(&kind) => self.emit_calls(),
             _ => Err(mapping(
                 "unknown_discriminator",
                 "Antigravity step type is not supported",
@@ -133,6 +138,12 @@ impl Step<'_> {
             builder = builder.fact_metadata(path, FactMetadata::reported()?);
         }
         self.push(builder.build()?)
+    }
+
+    /// Only a planner step has any. Those of another are listed and read as well.
+    fn emit_calls(&mut self) -> Result<(), CanonicalError> {
+        let calls = &self.record.calls;
+        calls.iter().try_for_each(|call| self.emit_call(call))
     }
 
     fn emit_call(&mut self, call: &AntigravityCall) -> Result<(), CanonicalError> {

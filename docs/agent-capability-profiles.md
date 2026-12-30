@@ -180,6 +180,29 @@ The canonical adapter reports ToolCall and UserContext **Supported** and
 ToolExecution **Unknown**. See
 [session sources](session-sources.md#cursor-experimental).
 
+### Google Antigravity (experimental)
+
+Sources: `antigravity.cli_transcripts` and `antigravity.app_transcripts` (JSONL), read
+only [on opt-in](install.md#experimental-clients). The rows describe the CLI. Of the
+desktop app only shell calls have been seen.
+
+| Capability | Status | Notes |
+| --- | --- | --- |
+| User and assistant messages | Full | Reasoning, harness messages and summaries are not retained. |
+| Tool calls | Full | Name and arguments. An MCP call names its server and tool in the arguments. |
+| Tool results | Partial | Text. The tool's name is derived from the result's place, and absent where that is not certain. |
+| Error state | Partial | From the step's status. A command that exits non-zero is no error. |
+| Exit code | Partial | CLI 1.5.30; in 1.5.26 only in the text. |
+| Call ID | Absent | Not in the transcript. |
+| Timestamp | Full | On every step. |
+| Session ID | Full | From the directory's name. A subagent has its own; its parent is not named. |
+| Model | Partial | On some model responses. |
+| Provider, agent, workspace, process ID | Absent | Not in the transcript. |
+
+The canonical adapter reports ToolCall and UserContext **Supported** and
+ToolExecution **Unknown**. See
+[session sources](session-sources.md#google-antigravity-experimental).
+
 ## Cross-source implications
 
 - Copilot user-context matching sees only main-agent original message text from session events.

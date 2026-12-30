@@ -11,7 +11,7 @@
 //! else is made of the link, and no call ID is made up for it.
 
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 
 use crate::acquisition::containment::{UNUSABLE_RECORD_ID, add_code};
@@ -41,8 +41,8 @@ pub(crate) struct AntigravityRecord {
     /// The `step_index` as it is written. It is unique in a transcript only, so it
     /// names a step in diagnostics and is never an observation's native ID.
     pub(crate) native_id: Option<String>,
-    /// The `step_index` of a step that comes after every numbered one before it.
-    /// Another step has no number of its own and is known by its line.
+    /// The `step_index`, if it is a number that no step before it has. Another step
+    /// has no number of its own and is known by its line.
     pub(crate) step: Option<u64>,
     /// The code of what the step is evaluated without.
     pub(crate) contained: Option<&'static str>,
@@ -105,8 +105,8 @@ struct OpenCalls {
 pub(crate) struct AntigravityReader {
     source_sequence: u64,
     session: (String, bool),
-    /// The highest step number so far.
-    last_step: Option<u64>,
+    /// The step numbers so far.
+    steps: HashSet<u64>,
     open: Option<OpenCalls>,
 }
 
@@ -115,7 +115,7 @@ impl AntigravityReader {
         Self {
             source_sequence: 0,
             session: session(path),
-            last_step: None,
+            steps: HashSet::new(),
             open: None,
         }
     }
@@ -145,10 +145,8 @@ impl RecordReader for AntigravityReader {
         let mut record = native_record(value, &self.session, self.source_sequence);
         self.source_sequence += 1;
         let step = value.get("step_index").and_then(Value::as_u64);
-        record.step = step.filter(|step| self.last_step.is_none_or(|last| *step > last));
-        if record.step.is_some() {
-            self.last_step = record.step;
-        } else if record.native_id.is_some() {
+        record.step = step.filter(|step| self.steps.insert(*step));
+        if record.step.is_none() && record.native_id.is_some() {
             add_code(&mut record.contained, UNUSABLE_RECORD_ID);
         }
         if record.discriminator.as_deref() == Some("GENERIC") {
@@ -166,7 +164,7 @@ impl RecordReader for AntigravityReader {
 
     fn rewind(&mut self, _bytes: usize) -> Result<bool, SourceReadError> {
         self.source_sequence = 0;
-        self.last_step = None;
+        self.steps.clear();
         self.open = None;
         Ok(false)
     }
@@ -226,6 +224,28 @@ fn native_record(
         }
         _ => None,
     };
+    // What the harness always writes, or writes nowhere else. The step is listed, so
+    // that nothing it may hold under another name goes unseen.
+    let is_planner = discriminator == Some("PLANNER_RESPONSE");
+    let holds_no_calls = discriminator.is_some_and(|kind| {
+        kind == "USER_INPUT" || is_result || METADATA_STEP_TYPES.contains(&kind)
+    });
+    let lacks_arguments = |call: &AntigravityCall| {
+        call.name.is_some() && call.arguments.as_ref().is_none_or(Value::is_null)
+    };
+    let is_empty = calls.is_empty() && content.is_none() && value.get("thinking").is_none();
+    // The content of a failed call's result repeats its error.
+    let hides_error = text("error").is_some_and(|error| {
+        let content = content.as_ref().and_then(Value::as_str);
+        !content.is_some_and(|content| content.contains(error))
+    });
+    if calls.iter().any(lacks_arguments)
+        || is_planner && is_empty
+        || holds_no_calls && !calls.is_empty()
+        || hides_error
+    {
+        containment.unusable_content();
+    }
     let mut native_id = match value.get("step_index") {
         Some(Value::Number(step)) => Some(step.to_string()),
         step => stated_text(step),

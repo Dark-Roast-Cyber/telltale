@@ -431,6 +431,53 @@ addition to the default, and a `~` in it is not expanded.
 - **Not read:** the CLI's `store.db` and the desktop app's `state.vscdb`, which hold the
   same conversations.
 
+## Google Antigravity (Experimental)
+
+`antigravity.cli_transcripts` and `antigravity.app_transcripts` are the sources of the
+transcripts that the Antigravity CLI (`agy`) and the desktop app write. They are read
+only [on opt-in](install.md#experimental-clients):
+
+```sh
+telltale scan --once --dry-run --experimental-client antigravity
+```
+
+The vendor documents no transcript format. It was read from stores and scripted runs of
+CLI 1.5.26 and 1.5.30 on Linux. Of the app there was one conversation (2.33.0), which
+held shell calls only. macOS and Windows are untested.
+
+| What | Location |
+| --- | --- |
+| CLI | `~/.gemini/antigravity-cli/brain/<conversation>/.system_generated/logs/transcript_full.jsonl` |
+| Desktop app | `~/.gemini/antigravity/brain/<conversation>/.system_generated/logs/transcript_full.jsonl` |
+
+No environment variable moves the store. Undocumented launch flags can, and a moved
+store is not found.
+
+- **The session is the ID in the path**, a UUID: no record names it. It is the
+  `conversationId` that Antigravity's [hooks](hooks/harnesses/antigravity.md) send. A
+  directory with any other name gives a session named `unusable-session-` and a hash of
+  the path, and each of its records is listed as `unusable_session_id`.
+- **A result has no call ID.** Telltale adds the name of the tool to a result from its
+  place, only while the results follow their calls without a break, and marks the name as
+  derived. It does not link the two in any other way.
+- **A step is known by its conversation and its number.** One with a number that an
+  earlier step has is known by its line and listed as `unusable_record_id`.
+- **Subagents** are conversations of their own. The transcript does not name the parent,
+  and the task a subagent gets is not taken for a user's message. Hooks do report a
+  subagent under the parent's conversation, so the two do not share a session.
+- **Exit codes:** a field in CLI 1.5.30. In 1.5.26 the code is only in the text of the
+  result and is not read out of it.
+- **Counted, not evaluated:** messages of the harness to the model and summaries of
+  earlier steps. Reasoning is not kept.
+- **MCP calls** through `call_mcp_tool` name the server and tool in their arguments. They
+  are not attributed to a configured server.
+- **Not known:** what `/fork` and `/rewind` write. A fork that copies earlier steps
+  would report them again under its own session.
+- **MCP servers:** with the opt-in, `~/.gemini/config/mcp_config.json` is part of the
+  [MCP inventory](mcp-tool-inventory.md).
+- **Not read:** the IDE extension's store, the conversation databases, the shorter
+  `transcript.jsonl` and the `chunks/` beside the full transcript, which repeat it.
+
 ## Agents Inside OpenShell (Experimental)
 
 [OpenShell](https://github.com/NVIDIA/OpenShell) runs other agents in a

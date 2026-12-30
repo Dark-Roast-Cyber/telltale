@@ -16,6 +16,12 @@ no transcript that Cowork wrote has been read.
 line, subagent) and no live validation. It has no format cases, because Cursor has no
 public source to pin one to: the version its format was read from is in
 [session sources](session-sources.md#cursor-experimental).
+`antigravity.cli_transcripts` has synthetic fixtures (attack, benign, damaged and unknown
+line, parallel calls, missing result, subagent) and
+[format cases](../tests/upstream_formats/cases/antigravity). An opt-in scan of one Linux
+host on 2026-12-30 read 51 conversations with 4,698 steps: no unknown step type, nothing
+quarantined and no unclassified tool. `antigravity.app_transcripts` has one synthetic
+fixture, one format case and no live validation.
 
 ## Legend
 

@@ -636,6 +636,24 @@ tools = ["second_tool"]
     assert!(servers[0].supported);
 }
 
+/// Antigravity's file is read only for a caller that names the client.
+#[test]
+fn the_antigravity_config_is_read_only_on_opt_in() {
+    let home = tempdir().unwrap();
+    let directory = home.path().join(".gemini/config");
+    fs::create_dir_all(&directory).unwrap();
+    let config = serde_json::json!({"mcpServers": {"synthetic": {"command": "synthetic"}}});
+    fs::write(directory.join("mcp_config.json"), config.to_string()).unwrap();
+    let read =
+        |clients: &[ClientId]| super::acquire_mcp_inventory_for_clients(home.path(), &[], clients);
+    assert!(read(&[]).is_empty());
+    assert!(read(&[ClientId::Claude, ClientId::Cursor]).is_empty());
+    let found = read(&[ClientId::Antigravity]);
+    assert_eq!(found.len(), 1);
+    let servers = found[0].servers.as_ref().unwrap();
+    assert_eq!(servers[0].source_id, "antigravity.mcp_config");
+}
+
 /// Cursor's files, the user's and a project's, are read only for a caller that
 /// names the client.
 #[test]
