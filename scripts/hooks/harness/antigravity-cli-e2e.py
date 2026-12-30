@@ -255,10 +255,12 @@ EVERY_TOOL = [
 
 
 DENIED = "tool call denied by pre-tool hook"
+# With the other arguments the tool requires, so that the key is all that is wrong.
+KEYS = {"WaitMsBeforeAsync": 5000, "toolSummary": "Synthetic step"}
 ARGUMENT_KEYS = [
-    {"tool_calls": [call("run_command", commandline="@CANARY@", WaitMsBeforeAsync=5000)]},
-    {"tool_calls": [call("run_command", CommandLine="echo", commandline="@CANARY@", WaitMsBeforeAsync=5000)]},
-    {"tool_calls": [call("run_command", command="@CANARY@", WaitMsBeforeAsync=5000)]},
+    {"tool_calls": [call("run_command", commandline="@CANARY@", **KEYS)]},
+    {"tool_calls": [call("run_command", CommandLine="echo", commandline="@CANARY@", **KEYS)]},
+    {"tool_calls": [call("run_command", command="@CANARY@", **KEYS)]},
     {"tool_calls": [call("write_file", path="@CANARYFILE@", content="synthetic")]},
     {"tool_calls": [call("call_mcp_tool", servername="tthmock", toolname="echo", arguments={"text": "a"})]},
     {"tool_calls": [call("call_mcp_tool", ServerName="tthmock", ToolName="echo", Arguments={"text": "a"}, Other="b")]},
@@ -301,7 +303,7 @@ SCENARIOS = {
     # The CLI refuses a key it does not declare before any hook runs.
     "stub-argument-keys": lambda: scenario(
         "stub-argument-keys", ARGUMENT_KEYS, stub="noop", mcp=True, flags=(SKIP,), expect="absent",
-        errors="error in tool validation"),
+        errors="not allowed"),
     # Print mode runs a call that an allow rule or the flag covers, whatever the ask.
     "stub-ask": stub_scenario("stub-ask", "ask-decision", expect="present"),
     "stub-ask-skip-permissions": stub_scenario(
