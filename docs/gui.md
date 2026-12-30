@@ -20,6 +20,10 @@ far. The app shows the latest report and lists the earlier ones under its detail
 | Hooks | Whether risky calls are only recorded or also stopped, and in which agents |
 | Settings | How scans run, where events go, your configuration files, and the app itself |
 
+A change is saved at once. If Telltale refuses it, the app says so where the setting
+is, or in a message once you have left that page. Quitting waits for a save, and
+stops once to show a value that was refused; quit again to leave without it.
+
 In the findings search, every word must match. `session:`, `rule:` and `tool:` look
 at one field, and quotes keep words together: `tool:bash "git push"`. Control and
 hidden characters from a session are written out, such as `\u{202e}`.

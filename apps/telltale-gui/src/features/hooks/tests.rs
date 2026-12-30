@@ -17,6 +17,12 @@ fn program(root: &Path) -> String {
 printf '%s\n' "$*" >> '{root}/calls'
 grep -qsxF "$*" '{root}/broken' && {{ echo 'it broke' >&2; exit 1; }}
 case "$*" in
+  "config validate"*)
+    while [ -e '{root}/hold' ]; do sleep 0.02; done
+    for last; do :; done
+    if [ -e '{root}/refuse' ] && grep -qs 'mode: enforce' "$last"/settings.d/*; then
+      echo 'not today' >&2; exit 1
+    fi ;;
   "hooks status --json") echo '{STATUS}' ;;
   "hooks harnesses") echo 'claude-code   Claude Code' ;;
   "hooks grants --json") echo '{GRANTS_LIST}' ;;
@@ -86,6 +92,57 @@ fn enforcing_is_saved_only_after_a_yes() {
     assert_eq!(mode(&runtime.state), "enforce");
     // The hook's own check ran on the staged copy, before the file changed.
     assert!(calls(root.path()).contains("hooks check --config-dir"));
+}
+
+const STOPS: &str = "risky calls are stopped";
+const NEVER_STOPS: &str = "never stopped";
+
+/// Chooses Enforce, and says yes.
+fn enforce(runtime: &mut rune::Runtime<App>) {
+    runtime.click("mode-enforce");
+    runtime.frame(0.5);
+    runtime.frame(1.0);
+    runtime.click("confirm-go");
+    for step in 1..=10 {
+        runtime.frame(1.0 + f64::from(step) * 0.2);
+    }
+}
+
+#[test]
+fn what_a_save_has_not_done_yet_is_not_said_to_be_in_effect() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = opened(root.path());
+    let hold = root.path().join("hold");
+    std::fs::write(&hold, "").unwrap();
+    enforce(&mut runtime);
+    runtime.update(|app, _| settings::change(app, GRANTS, false.into()));
+    runtime.frame(4.0);
+    let says = testing::says(&runtime);
+    std::fs::remove_file(hold).unwrap();
+    assert!(
+        says.contains(NEVER_STOPS) && !says.contains(STOPS),
+        "{says}"
+    );
+    assert!(!says.contains("Grants are off"), "{says}");
+    testing::settle_all(&mut runtime);
+    let says = testing::says(&runtime);
+    assert!(says.contains(STOPS), "{says}");
+}
+
+#[test]
+fn a_refused_mode_goes_back_and_is_not_said_to_be_in_effect() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = opened(root.path());
+    std::fs::write(root.path().join("refuse"), "").unwrap();
+    enforce(&mut runtime);
+    testing::settle_all(&mut runtime);
+    let says = testing::says(&runtime);
+    assert!(says.contains("Not saved: Not today"), "{says}");
+    assert!(
+        says.contains(NEVER_STOPS) && !says.contains(STOPS),
+        "{says}"
+    );
+    assert_eq!(mode(&runtime.state), "observe");
 }
 
 /// Reads everything again while the commands in `broken` fail.

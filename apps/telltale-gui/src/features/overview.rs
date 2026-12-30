@@ -43,11 +43,15 @@ fn init(pages: &mut Pages) {
 
 fn open(app: &mut App, _: &mut Tx) {
     events::load_rules(app);
+    // It may have been mended outside this app.
+    if app.events.refused().is_some() {
+        events::check_config(app);
+    }
 }
 
 fn actions(app: &App, k: &Kit, _: &mut Vec<El>) -> El {
     // The first run has its own button in the middle of the page.
-    if is_first_run(app) && problem(app, k).is_none() {
+    if is_first_run(app) && problems(app, k).is_empty() {
         return el();
     }
     scan_button(app, k, ButtonVariant::Neutral)
@@ -109,18 +113,19 @@ fn view(app: &App, k: &Kit, _: &mut Vec<El>) -> El {
     if !app.events.is_shown_whole() {
         return ui::reading_events(app, k);
     }
-    let problem = problem(app, k);
+    let problems = problems(app, k);
     if is_first_run(app) {
-        return first_run(app, k, problem);
+        return first_run(app, k, problems);
     }
     let window = app.page::<Page>().window;
     let now = OffsetDateTime::now_utc();
     let findings = || counted(app.events.findings(), window, now);
-    let mut content =
-        col()
-            .gap(ui::SECTION)
-            .children(problem)
-            .child(headline(app, k, tally(findings()), window));
+    let mut content = col().gap(ui::SECTION).children(problems).child(headline(
+        app,
+        k,
+        tally(findings()),
+        window,
+    ));
     let leading = leading(findings().filter(|finding| finding.severity >= Severity::Medium));
     if let Some(first) = leading.first() {
         let title = if first.is_urgent() {
@@ -148,9 +153,13 @@ fn view(app: &App, k: &Kit, _: &mut Vec<El>) -> El {
 }
 
 /// Before anything was ever scanned.
-fn first_run(app: &App, k: &Kit, problem: Option<El>) -> El {
-    if let Some(problem) = problem {
-        return ui::page(k, "overview-page", problem);
+fn first_run(app: &App, k: &Kit, problems: Vec<El>) -> El {
+    if !problems.is_empty() {
+        return ui::page(
+            k,
+            "overview-page",
+            col().gap(ui::SECTION).children(problems),
+        );
     }
     let scan = scan_button(app, k, ButtonVariant::Contrast);
     if app.scanning || app.monitor.is_on() {
@@ -169,24 +178,40 @@ fn first_run(app: &App, k: &Kit, problem: Option<El>) -> El {
     )
 }
 
-/// What keeps Telltale from checking: only the first cause, which is also that
-/// of the others.
-fn problem(app: &App, k: &Kit) -> Option<El> {
-    if let Some(reason) = &app.events.refused {
-        return Some(ui::config_problem(k, "overview-files", reason, None));
+/// What keeps Telltale from checking, or this app from knowing it.
+fn problems(app: &App, k: &Kit) -> Vec<El> {
+    let mut problems = Vec::new();
+    if app.events.blocked {
+        problems.push(blocked(k));
     }
-    let again = Button::new("Try again").variant(ButtonVariant::Neutral);
-    let (title, reason, again) = match (&app.monitor.state, &app.scan_problem) {
-        (MonitorState::Failed(reason), _) => (
-            "Live monitoring stopped, so new activity is not checked",
-            reason,
-            again.on_press(App::start_monitor),
-        ),
-        (_, Some(reason)) => ("The scan failed", reason, again.on_press(App::scan)),
-        _ => return None,
+    // It is why the others failed, too.
+    if let Some(reason) = app.events.refused() {
+        problems.push(ui::config_problem(k, "overview-files", reason, None));
+        return problems;
+    }
+    let again = || Button::new("Try again").variant(ButtonVariant::Neutral);
+    let stopped = match &app.monitor.state {
+        MonitorState::Failed(reason) => Some(reason),
+        _ => None,
     };
-    let again = again.build(k).key("overview-again");
-    Some(ui::problem(k, title, &ui::plain(reason), [again]))
+    if let Some(reason) = stopped {
+        let title = "Live monitoring stopped, so new activity is not checked";
+        let again = again().on_press(App::start_monitor);
+        let again = again.build(k).key("overview-again");
+        problems.push(ui::problem(k, title, &ui::plain(reason), [again]));
+    }
+    if let Some(reason) = app.scan_problem.as_ref().filter(|it| stopped != Some(it)) {
+        let again = again().on_press(App::scan).build(k).key("scan-again");
+        let problem = ui::problem(k, "The scan failed", &ui::plain(reason), [again]);
+        problems.push(problem.key("scan-problem"));
+    }
+    problems
+}
+
+/// Says that what this app shows of the findings can be old.
+pub(super) fn blocked(k: &Kit) -> El {
+    let title = "New findings cannot be read";
+    ui::problem(k, title, events::BLOCKED, []).key("journal-problem")
 }
 
 /// The size of the one thing on the page to read first.
@@ -239,9 +264,10 @@ fn quiet(k: &Kit, words: impl Into<String>) -> El {
 fn title(health: Option<&Health>, tally: Tally, window: Window) -> String {
     let [critical, high, ..] = tally;
     match (critical, high) {
-        (0, 0) if tally.iter().any(|count| *count > 0) => "Nothing urgent".into(),
         (0, 0) => match health {
+            // What it missed may be urgent.
             Some(health) if health.has_errors() => "The last scan had errors".into(),
+            _ if tally.iter().any(|count| *count > 0) => "Nothing urgent".into(),
             Some(health) if health.sessions() == 0 => NO_SESSIONS.into(),
             _ => format!("Nothing found in {}", window.label()),
         },
@@ -300,22 +326,29 @@ fn nothing_to_check(app: &App, k: &Kit, tally: Tally) -> Option<El> {
     Some(row().flex_wrap().child(words).children(agents))
 }
 
-/// How new the answer is.
+/// How new the answer is, and what it can lack.
 fn freshness(app: &App) -> String {
-    match app.monitor.state {
-        MonitorState::Watching => return "Live monitoring is on".into(),
-        MonitorState::Starting => return "Live monitoring is starting\u{2026}".into(),
-        _ => {}
-    }
-    let Some(health) = &app.events.health else {
-        return "No scan recorded".into();
+    let health = app.events.health.as_ref();
+    let mut words = match (&app.monitor.state, health) {
+        (MonitorState::Watching, _) => "Live monitoring is on".to_owned(),
+        (MonitorState::Starting, _) => "Live monitoring is starting".to_owned(),
+        (_, None) => return "No scan recorded".into(),
+        (_, Some(health)) => {
+            let sessions = ui::count(health.sessions(), "session");
+            format!("Last scan {}, {sessions}", ui::ago_words(health.at))
+        }
     };
-    let sessions = ui::count(health.sessions(), "session");
-    let mut words = format!("Last scan {}, {sessions}", ui::ago_words(health.at));
-    if health.errors > 0 {
-        let errors = ui::count(health.errors as usize, "error");
-        words.push_str(&format!(", {errors}. Some activity can be missing"));
-    } else if OffsetDateTime::now_utc() - health.at > STALE {
+    let Some(health) = health else { return words };
+    if health.has_errors() {
+        let what = match health.errors {
+            0 => "a problem".to_owned(),
+            errors => ui::count(errors as usize, "error"),
+        };
+        words.push_str(&format!(
+            ". The last scan had {what}, so some activity can be missing"
+        ));
+    }
+    if !app.monitor.is_on() && OffsetDateTime::now_utc() - health.at > STALE {
         words.push_str(". Newer activity is not checked");
     }
     words

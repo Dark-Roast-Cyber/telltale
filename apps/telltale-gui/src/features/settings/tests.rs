@@ -212,6 +212,15 @@ fn the_queue_tells_what_is_not_sent() {
     assert_eq!(words(json!({"pending_depth": 0})), "Nothing waiting");
 }
 
+#[test]
+fn a_queue_that_cannot_be_read_is_not_an_empty_one() {
+    let status = |health: &str| format!(r#"{{"durable_queue_health": {health}}}"#);
+    let queues = |health: &str| super::data::queues(&status(health));
+    assert_eq!(queues(r#"{"mode": "unavailable", "sinks": {}}"#), None);
+    assert!(queues(r#"{"mode": "durable", "sinks": {"a": {}}}"#).is_some());
+    assert_eq!(super::data::queues("no_native_health"), None);
+}
+
 /// A `telltale` that has the sample's settings, refuses `keep: 13` and sets
 /// nothing itself.
 #[cfg(unix)]
@@ -335,8 +344,23 @@ fn a_refused_change_keeps_the_draft_and_says_why() {
     settle(&mut runtime);
     let page = runtime.state.page::<Page>();
     assert_eq!(page.drafts[key], json!(13));
-    assert_eq!(page.errors[key], "Keep is unlucky");
+    assert_eq!(page.errors[key], "Not saved: Keep is unlucky");
     assert!(managed(root.path()).is_empty());
+    runtime.frame(1.0);
+    let elements = runtime.elements();
+    let name = |key: &str| {
+        let mut all = elements.iter();
+        all.find(|at| at.key.as_deref() == Some(key))?.label.clone()
+    };
+    let label = catalog::label(key);
+    let named = [
+        name("again-log_rotation.keep"),
+        name("undo-log_rotation.keep"),
+    ];
+    assert_eq!(
+        named,
+        ["Try again", "Undo"].map(|word| Some(format!("{word}: {label}")))
+    );
     runtime.update(|app, _| undo(app, key));
     let page = runtime.state.page::<Page>();
     assert!(page.drafts.is_empty() && page.errors.is_empty());
@@ -457,5 +481,130 @@ fn what_was_typed_is_not_lost_by_leaving() {
         crate::app::testing::settle_all(&mut runtime);
         let written = managed(root.path());
         assert!(written.contains(saved), "{way}, {key}: {written}");
+    }
+}
+
+/// Types `text` at the end of the field of `key`.
+#[cfg(unix)]
+fn type_in(runtime: &mut Runtime<App>, key: &str, text: &str) {
+    runtime.update(|app, _| app.page_mut::<Page>().search = TextEdit::new(key));
+    runtime.frame(1.0);
+    runtime.frame(2.0);
+    runtime.click(&format!("control-{key}"));
+    runtime.key(rune::Key::End.into());
+    runtime.key(rune::Key::Text(text.into()).into());
+    runtime.frame(3.0);
+}
+
+/// `keep: 13` is refused by the stand-in, `~/x` by the app itself.
+#[cfg(unix)]
+const REFUSED: [(&str, &str, &str); 2] = [
+    ("log_rotation.keep", "13", "Keep is unlucky"),
+    ("diagnostics.path", "~/x", "Use a full path"),
+];
+
+#[cfg(unix)]
+#[test]
+fn a_change_refused_after_leaving_its_row_is_told_by_name() {
+    type Leave = fn(&mut App, &mut Tx);
+    let leaves: [(&str, Leave); 2] = [
+        ("tab", |app, tx| show(app, Tab::Outputs, tx)),
+        ("page", |app, tx| app.open("rules", tx)),
+    ];
+    for ((way, leave), (key, typed, reason)) in leaves
+        .into_iter()
+        .flat_map(|leave| REFUSED.map(|field| (leave, field)))
+    {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = loaded(root.path());
+        if key == "log_rotation.keep" {
+            // The field holds the default 5; without it 13 can be typed.
+            runtime.update(|app, _| change(app, key, json!(1)));
+            settle(&mut runtime);
+            runtime.update(|app, _| {
+                let page = app.page_mut::<Page>();
+                page.errors.clear();
+                page.settings
+                    .value
+                    .as_mut()
+                    .unwrap()
+                    .get_mut(key)
+                    .unwrap()
+                    .value = json!(1);
+            });
+        }
+        type_in(&mut runtime, key, typed.strip_prefix('1').unwrap_or(typed));
+        runtime.update(leave);
+        crate::app::testing::settle_all(&mut runtime);
+        runtime.frame(9.0);
+        let says = crate::app::testing::says(&runtime);
+        let label = catalog::label(key);
+        let told = says
+            .split(" | ")
+            .any(|text| text.contains(&label) && text.contains(reason));
+        assert!(told, "{way}, {key}: {says}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn quitting_waits_for_a_typed_value_and_shows_a_refused_one_once() {
+    use crate::app::testing::{quits, says, settle_all};
+    for (key, value, reason) in [
+        ("log_rotation.keep", json!(13), "Keep is unlucky"),
+        ("diagnostics.path", json!("~/x"), "Use a full path"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = loaded(root.path());
+        runtime.update(|app, tx| {
+            change(app, key, value);
+            app.open("rules", tx);
+        });
+        assert!(!quits(&mut runtime), "{key}");
+        settle_all(&mut runtime);
+        for step in 1..=10 {
+            runtime.frame(1.0 + f64::from(step) * 0.2);
+        }
+        let shown = says(&runtime);
+        assert!(shown.contains(&format!("Not saved: {reason}")), "{shown}");
+        assert!(runtime.find(&format!("undo-{key}")).is_some());
+        assert!(quits(&mut runtime), "{key}, the second time");
+    }
+    // What is fine only has to be saved.
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = loaded(root.path());
+    type_in(&mut runtime, "diagnostics.path", "/typed");
+    assert!(!quits(&mut runtime));
+    settle_all(&mut runtime);
+    assert!(managed(root.path()).contains("path: /typed"));
+    assert!(quits(&mut runtime));
+    // And what is no number is not dropped without a word.
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = loaded(root.path());
+    type_in(&mut runtime, "log_rotation.keep", "x");
+    assert!(!quits(&mut runtime));
+    assert!(says(&runtime).contains("Not saved: "));
+    assert!(quits(&mut runtime));
+}
+
+/// A field that has the focus but was not typed in follows a newer value.
+#[cfg(unix)]
+#[test]
+fn an_untouched_field_does_not_write_its_old_value_back() {
+    for (key, newer) in [
+        ("log_rotation.keep", json!(8)),
+        ("diagnostics.path", json!("/newer")),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = loaded(root.path());
+        type_in(&mut runtime, key, "");
+        let mut shown: Value = serde_json::from_str(SAMPLE).unwrap();
+        shown["settings"][key]["value"] = newer;
+        std::fs::write(root.path().join("shown.json"), shown.to_string()).unwrap();
+        runtime.update(|app, _| load(app));
+        settle(&mut runtime);
+        runtime.update(|app, tx| app.open("rules", tx));
+        let drafts = &runtime.state.page::<Page>().drafts;
+        assert!(drafts.is_empty(), "{key}: {drafts:?}");
     }
 }

@@ -15,6 +15,7 @@ use serde_json::Value;
 use super::{Feature, Group, Pages, hooks, rules};
 use crate::app::{App, Confirm};
 use crate::cli::Output;
+use crate::events::inert_line;
 use crate::jobs::Load;
 use crate::ui::icons;
 
@@ -72,14 +73,19 @@ struct Page {
     texts: BTreeMap<String, TextEdit>,
     numbers: BTreeMap<String, NumberFieldState>,
     selects: BTreeMap<String, SelectState>,
-    /// Changes that are not in effect yet: waiting, being saved or refused.
+    /// Changes that are not in effect yet: waiting, being saved, not read back
+    /// yet, or typed and refused.
     drafts: BTreeMap<String, Value>,
+    /// Why a change is not in effect; [`NOT_SAVED`] and the reason, or that
+    /// something else wins over it.
     errors: BTreeMap<String, String>,
     waiting: VecDeque<String>,
     saving: Option<String>,
     /// Saved since the last reload, to compare with what then applies.
     saved: BTreeMap<String, Value>,
 }
+
+const NOT_SAVED: &str = "Not saved: ";
 
 fn init(pages: &mut Pages) {
     pages.insert(Page::default());
@@ -133,15 +139,21 @@ pub(super) fn load(app: &mut App) {
     let ticket = app.page_mut::<Page>().settings.begin();
     app.spawn(
         move || data::load(&cli, &environment),
-        move |app, result, _| {
+        move |app, result, tx| {
             let page = app.page_mut::<Page>();
             // A save that started meanwhile loads again when it is done.
             if page.saving.is_some() {
                 return;
             }
+            let before = page.settings.value.clone();
             page.settings.finish(ticket, result);
-            if !page.settings.is_loading() {
-                page.settle();
+            if page.settings.is_loading() {
+                return;
+            }
+            let without_effect = page.end_saved();
+            page.settle(before.as_ref());
+            for key in without_effect {
+                tell_refused(app, &key, tx);
             }
         },
     );
@@ -171,7 +183,13 @@ pub(super) fn loaded(app: &App) -> Result<bool, &str> {
     }
 }
 
-/// What a setting says that is on or one of several, with the change being made.
+/// What applies now, whatever is being changed.
+pub(super) fn applied<'a>(app: &'a App, key: &str) -> Option<&'a Value> {
+    Some(&app.page::<Page>().setting(key)?.value)
+}
+
+/// What the control of a setting shows: the change being made, else what
+/// applies.
 pub(super) fn value<'a>(app: &'a App, key: &str) -> Option<&'a Value> {
     app.page::<Page>().current(key)
 }
@@ -323,26 +341,41 @@ impl Page {
     }
 
     fn is_pending(&self, key: &str) -> bool {
-        self.saving.as_deref() == Some(key) || self.waiting.iter().any(|other| other == key)
+        self.saving.as_deref() == Some(key)
+            || self.waiting.iter().any(|other| other == key)
+            || self.saved.contains_key(key)
     }
 
-    /// Brings the page in line with a fresh reading, keeping refused changes
-    /// and a field that is being typed in.
-    fn settle(&mut self) {
+    /// Ends the changes that were saved, now that the settings are read again,
+    /// and returns those that Telltale does not use.
+    fn end_saved(&mut self) -> Vec<String> {
+        let Some(settings) = self.settings.current() else {
+            return Vec::new();
+        };
+        let mut without_effect = Vec::new();
+        for (key, wanted) in std::mem::take(&mut self.saved) {
+            if self.drafts.get(&key) == Some(&wanted) {
+                self.drafts.remove(&key);
+            }
+            let Some(setting) = settings.get(&key) else {
+                continue;
+            };
+            if setting.value != wanted && setting.lock.is_none() {
+                let note = "Saved, but Telltale still uses another value.";
+                self.errors.insert(key.clone(), note.into());
+                without_effect.push(key);
+            }
+        }
+        without_effect
+    }
+
+    /// Brings the fields in line with the settings, but for refused changes and
+    /// a field that is being typed in: one that has the focus and no longer
+    /// says what applied `before`.
+    fn settle(&mut self, before: Option<&Settings>) {
         let Some(settings) = &self.settings.value else {
             return;
         };
-        if self.settings.error.is_none() {
-            for (key, wanted) in std::mem::take(&mut self.saved) {
-                let Some(setting) = settings.get(&key) else {
-                    continue;
-                };
-                if setting.value != wanted && setting.lock.is_none() {
-                    let note = "Saved, but Telltale still uses another value.";
-                    self.errors.insert(key, note.into());
-                }
-            }
-        }
         for (key, setting) in settings {
             if self.drafts.contains_key(key) {
                 continue;
@@ -351,14 +384,27 @@ impl Page {
                 Control::Text => {
                     let text = setting.value.as_str().unwrap_or_default();
                     let edit = self.texts.entry(key.clone()).or_default();
-                    if !edit.focused && edit.text != text {
-                        *edit = TextEdit::new(text);
+                    let old = before.and_then(|before| before.get(key)?.value.as_str());
+                    let is_typed = edit.focused && edit.text != old.unwrap_or_default();
+                    if !is_typed && edit.text != text {
+                        edit.replace_text(text);
                     }
                 }
                 Control::Number { scale, .. } => {
-                    self.numbers
-                        .entry(key.clone())
-                        .or_insert_with(|| NumberFieldState::new(to_field(&setting.value, scale)));
+                    let new = to_field(&setting.value, scale);
+                    let state = self.numbers.entry(key.clone());
+                    let state = state.or_insert_with(|| NumberFieldState::new(new));
+                    // Without the focus it shows the setting by itself.
+                    let old = before.and_then(|before| before.get(key));
+                    let is_old = |old: &Setting| match control(key, old) {
+                        Control::Number { scale, .. } => {
+                            !state.is_invalid() && state.value() == to_field(&old.value, scale)
+                        }
+                        _ => false,
+                    };
+                    if state.is_focused() && old.is_some_and(is_old) {
+                        state.set_value(new);
+                    }
                 }
                 Control::Choice(_) => {
                     self.selects.entry(key.clone()).or_default();
@@ -392,6 +438,7 @@ pub(super) fn change(app: &mut App, key: &str, value: Value) {
 
 fn save(app: &mut App, key: &str, value: Value) {
     app.page_mut::<Page>().drafts.insert(key.to_owned(), value);
+    app.quit_told.set(false);
     retry(app, key);
 }
 
@@ -408,7 +455,8 @@ fn retry(app: &mut App, key: &str) {
     let page = app.page_mut::<Page>();
     page.errors.remove(key);
     if let Some(problem) = page.drafts.get(key).and_then(|value| problem(key, value)) {
-        page.errors.insert(key.to_owned(), problem.into());
+        let error = format!("{NOT_SAVED}{problem}");
+        page.errors.insert(key.to_owned(), error);
         // An earlier value may be waiting; this one took its place.
         page.waiting.retain(|other| other != key);
         return;
@@ -420,17 +468,24 @@ fn retry(app: &mut App, key: &str) {
 }
 
 /// Saves what is being typed. A field does so itself when it loses the focus,
-/// but not when it goes away with its page.
-pub fn enter_typed(app: &mut App) {
+/// but not when it goes away with its page. Returns what was refused at once.
+pub fn enter_typed(app: &mut App) -> Vec<String> {
     let page = app.page_mut::<Page>();
-    let mut typed = Vec::new();
+    let (mut typed, mut refused) = (Vec::new(), Vec::new());
     for (key, edit) in &mut page.texts {
         if std::mem::take(&mut edit.focused) {
             typed.push((key.clone(), Err(edit.text.clone())));
         }
     }
     for (key, state) in &mut page.numbers {
-        if state.is_focused() && !state.is_invalid() {
+        if state.is_focused() && state.is_invalid() {
+            let error = format!(
+                "{NOT_SAVED}“{}” is no number for this.",
+                inert_line(state.text())
+            );
+            page.errors.insert(key.clone(), error);
+            refused.push(key.clone());
+        } else if state.is_focused() {
             typed.push((key.clone(), Ok(state.value())));
             *state = NumberFieldState::new(state.value());
         }
@@ -451,7 +506,65 @@ pub fn enter_typed(app: &mut App) {
             _ => continue,
         };
         change(app, &key, value);
+        if app.page::<Page>().errors.contains_key(&key) {
+            refused.push(key);
+        }
     }
+    refused
+}
+
+/// Whether the row that says why `key` was refused is on screen.
+fn is_in_sight(app: &App, key: &str) -> bool {
+    if key.starts_with(hooks::SETTINGS) {
+        return app.is_open(&hooks::FEATURE);
+    }
+    let page = app.page::<Page>();
+    let is_listed = page.tab == Tab::Scanning && page.search.text.is_empty();
+    app.is_open(&FEATURE) && is_listed && key != rules::COMMUNITY
+}
+
+/// Says why a change is not in effect, where its row does not.
+pub fn tell_refused(app: &mut App, key: &str, tx: &mut Tx) {
+    if is_in_sight(app, key) {
+        return;
+    }
+    let errors = &mut app.page_mut::<Page>().errors;
+    let Some(error) = errors.get(key).cloned() else {
+        return;
+    };
+    // It has no row.
+    if key == rules::COMMUNITY {
+        errors.remove(key);
+    }
+    let name = format!("“{}: {}”", catalog::group(key), catalog::label(key));
+    app.fail(
+        match error.strip_prefix(NOT_SAVED) {
+            Some(reason) => format!("{name} was not saved: {reason}"),
+            None => format!("{name}: {error}"),
+        },
+        tx,
+    );
+}
+
+/// Goes to a change that was refused, and tells whether there is one.
+pub fn show_refused(app: &mut App, tx: &mut Tx) -> bool {
+    let page = app.page_mut::<Page>();
+    let mut errors = page.errors.iter();
+    let Some((key, _)) = errors.find(|(_, error)| error.starts_with(NOT_SAVED)) else {
+        return false;
+    };
+    let key = key.clone();
+    if !is_in_sight(app, &key) {
+        if key.starts_with(hooks::SETTINGS) {
+            app.open(hooks::FEATURE.id, tx);
+        } else {
+            let page = app.page_mut::<Page>();
+            (page.tab, page.search) = (Tab::Scanning, TextEdit::default());
+            app.open(FEATURE.id, tx);
+        }
+    }
+    tx.focus_when_shown_and_reveal(format!("control-{key}"), true);
+    true
 }
 
 /// Forgets a refused change.
@@ -460,7 +573,7 @@ fn undo(app: &mut App, key: &str) {
     page.errors.remove(key);
     page.drafts.remove(key);
     page.texts.remove(key);
-    page.settle();
+    page.settle(None);
 }
 
 fn reset(app: &mut App, key: &str) {
@@ -519,26 +632,17 @@ fn save_next(app: &mut App) {
             let key = page.saving.take().unwrap_or_default();
             match result {
                 Ok(()) => {
-                    // Shown until the reload, unless it was changed again.
-                    if page.drafts.get(&key) == Some(&saved)
-                        && let Some(setting) = page
-                            .settings
-                            .value
-                            .as_mut()
-                            .and_then(|settings| settings.get_mut(&key))
-                    {
-                        setting.value = saved.clone();
-                        page.drafts.remove(&key);
-                    }
                     page.saved.insert(key, saved);
                 }
-                // It has no row to say so in.
-                Err((_, error)) if key == rules::COMMUNITY => {
-                    undo(app, &key);
-                    app.fail(error, tx);
-                }
                 Err((_, error)) if page.drafts.get(&key) == Some(&saved) => {
-                    page.errors.insert(key, error);
+                    // What was typed stays to be corrected; a switch goes back.
+                    let control = page.setting(&key).map(|setting| control(&key, setting));
+                    if !matches!(control, Some(Control::Text | Control::Number { .. })) {
+                        page.drafts.remove(&key);
+                    }
+                    let error = format!("{NOT_SAVED}{error}");
+                    page.errors.insert(key.clone(), error);
+                    tell_refused(app, &key, tx);
                 }
                 Err(_) => {}
             }

@@ -1,7 +1,7 @@
 use telltale_schema::event::Event3Record;
 
 use super::*;
-use crate::app::testing::{app, runtime, settle, settle_all};
+use crate::app::testing::{app, runtime, says, settle, settle_all};
 use crate::events::testing::{batch, detection, id, suppress};
 use crate::look;
 
@@ -26,14 +26,6 @@ fn a_count_opens_its_findings() {
     }
     assert!(runtime.find(&id("one")).is_some(), "the finding is listed");
     assert!(runtime.find(&id("two")).is_none(), "the filter is applied");
-}
-
-/// Every text of the window, in its order.
-fn says(runtime: &rune::Runtime<App>) -> String {
-    let elements = runtime.elements();
-    let texts = elements.iter().filter(|at| !at.exiting);
-    let texts: Vec<_> = texts.filter_map(|at| at.text.clone()).collect();
-    texts.join(" | ")
 }
 
 #[test]
@@ -109,7 +101,9 @@ fn every_state_is_told_apart_and_keeps_to_the_sizes() {
             vec![],
             Some(health(3, 2, 9)),
             set(|_| {}),
-            &["The last scan had errors | Last scan 3h ago, 9 sessions, 2 errors. Some activity"],
+            &[
+                "The last scan had errors | Last scan 3h ago, 9 sessions. The last scan had 2 errors, so",
+            ],
         ),
         ("never", vec![], None, set(|_| {}), &["No scans yet"]),
         (
@@ -152,8 +146,10 @@ fn every_state_is_told_apart_and_keeps_to_the_sizes() {
             serious(),
             Some(health(3, 0, 9)),
             set(|app| {
-                app.events.refused = Some("invalid risk thresholds: low=90".into());
-                app.scan_problem = app.events.refused.clone();
+                let refusal = "invalid risk thresholds: low=90";
+                let ticket = app.events.config.begin();
+                app.events.config.finish(ticket, Ok(Some(refusal.into())));
+                app.scan_problem = Some(refusal.into());
                 app.monitor.state = MonitorState::Failed("invalid risk thresholds: low=90".into());
             }),
             &[
@@ -165,7 +161,7 @@ fn every_state_is_told_apart_and_keeps_to_the_sizes() {
             vec![],
             Some(health(3, 0, 9)),
             is(MonitorState::Starting),
-            &["Nothing found in 7 days | Live monitoring is starting\u{2026}"],
+            &["Nothing found in 7 days | Live monitoring is starting"],
         ),
         (
             "on",
@@ -212,6 +208,111 @@ fn every_state_is_told_apart_and_keeps_to_the_sizes() {
     }
 }
 
+/// Whatever was found, and whether live monitoring is on or not.
+#[test]
+fn what_went_wrong_in_the_last_scan_is_always_said() {
+    let scan = |ok, errors| Health {
+        at: OffsetDateTime::now_utc() - HOUR,
+        ok,
+        errors,
+        sources: [("codex".to_owned(), 9)].into(),
+    };
+    let scans = [
+        (scan(true, 0), None, None),
+        (scan(true, 2), None, Some("2 errors")),
+        (scan(false, 0), None, Some("a problem")),
+        (scan(true, 0), Some("disk full"), Some("Disk full")),
+    ];
+    let states = [
+        MonitorState::Off,
+        MonitorState::Starting,
+        MonitorState::Watching,
+        MonitorState::Failed("no monitor".into()),
+    ];
+    for found in [None, Some("low"), Some("high")] {
+        for state in &states {
+            for (health, failed, told) in &scans {
+                let root = tempfile::tempdir().unwrap();
+                let mut runtime = runtime(app(root.path(), Some("/no/such/telltale")));
+                runtime.update(|app, tx| {
+                    let records = found.map(|severity| detection("a", severity, HOUR, |_| {}));
+                    app.receive(batch(records.into_iter().collect()), tx);
+                    app.events.health = Some(health.clone());
+                    app.scan_problem = failed.map(str::to_owned);
+                    app.monitor.state = state.clone();
+                });
+                look::check(&mut runtime, "page-overview");
+                let says = says(&runtime);
+                let case = format!("{found:?}, {state:?}, {told:?}: {says}");
+                assert_eq!(
+                    says.contains("problem"),
+                    *told == Some("a problem"),
+                    "{case}"
+                );
+                assert!(told.is_none_or(|told| says.contains(told)), "{case}");
+                if health.has_errors() {
+                    assert!(!says.contains("Nothing"), "{case}");
+                }
+                if let MonitorState::Failed(_) = state {
+                    assert!(says.contains("No monitor"), "{case}");
+                }
+                runtime.state.monitor.state = MonitorState::Off;
+            }
+        }
+    }
+}
+
+/// `telltale rules catalog` does not read outputs or allowlists.
+#[cfg(unix)]
+#[test]
+fn a_configuration_only_the_check_refuses_is_known_from_the_start() {
+    let root = tempfile::tempdir().unwrap();
+    let program = root.path().join("telltale");
+    let answer = r#"#!/bin/sh
+case "$1 $2" in
+"config validate") echo 'missing sinks' >&2; exit 1 ;;
+"commands "*) echo '{"commands": []}' ;;
+*) echo '{"entries": []}' ;;
+esac
+"#;
+    crate::app::testing::script(&program, answer);
+    let mut runtime = runtime(app(root.path(), program.to_str()));
+    runtime.update(|app, tx| {
+        app.receive(batch(vec![]), tx);
+        // As when the app starts.
+        let program = program.to_string_lossy().into_owned();
+        app.prefs.set("telltale_path", &program).unwrap();
+        app.reconnect(tx);
+    });
+    settle_all(&mut runtime);
+    let says = says(&runtime);
+    assert!(
+        says.contains("The configuration does not load | Missing sinks"),
+        "{says}"
+    );
+}
+
+#[test]
+fn findings_that_can_no_longer_be_read_are_said() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = runtime(app(root.path(), Some("/no/such/telltale")));
+    runtime.update(|app, tx| {
+        app.receive(batch(vec![detection("a", "low", HOUR, |_| {})]), tx);
+        let blocked = events::Batch {
+            blocked: true,
+            ..batch(vec![])
+        };
+        app.receive(blocked, tx);
+        app.notify("Something else", tx);
+    });
+    for page in ["overview", "findings"] {
+        runtime.update(|app, tx| app.open(page, tx));
+        settle_all(&mut runtime);
+        look::check(&mut runtime, "journal-problem");
+        assert!(says(&runtime).contains(events::BLOCKED), "{page}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_failure_is_announced_once() {
@@ -246,6 +347,7 @@ echo '{"entries": []}'
     runtime.update(|app, tx| {
         app.receive(batch(vec![]), tx);
         app.refresh(tx);
+        events::check_config(app);
     });
     settle_all(&mut runtime);
     assert!(runtime.find("config-problem").is_some());
@@ -253,7 +355,7 @@ echo '{"entries": []}'
     runtime.update(|app, tx| app.refresh(tx));
     settle_all(&mut runtime);
     runtime.frame(1.0);
-    assert!(runtime.state.events.refused.is_none());
+    assert!(runtime.state.events.refused().is_none());
 }
 
 /// The button that started the first scan goes away with the empty page.

@@ -101,6 +101,8 @@ fn print(cli: &Cli, harness: &str) -> Result<Printed, String> {
 
 fn close(app: &mut App) {
     app.page_mut::<Page>().setup = None;
+    // The steps may have been done.
+    super::load_status(app);
 }
 
 fn save(app: &mut App, tx: &mut Tx) {

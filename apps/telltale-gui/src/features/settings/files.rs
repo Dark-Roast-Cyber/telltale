@@ -13,7 +13,7 @@ use rune_kit::{
 use super::{load as load_settings, load_outputs};
 use crate::app::{App, Confirm};
 use crate::config::{self, ConfigFile, FOLDERS, Folder, Rejection};
-use crate::events::inert_line;
+use crate::events::{self, inert_line};
 use crate::jobs::Load;
 use crate::ui::{self, icons};
 
@@ -26,8 +26,6 @@ pub struct Page {
     files: Load<Vec<ConfigFile>>,
     /// A folder whose files are missing from `files`.
     unreadable: Option<PathBuf>,
-    /// Its error is why Telltale refuses the configuration on disk.
-    check: Load<()>,
     selected: Option<ConfigFile>,
     content: Content,
     new: Option<NewFile>,
@@ -157,16 +155,7 @@ fn reload(app: &mut App) {
             }
         },
     );
-    let Some(cli) = app.cli.clone() else { return };
-    let environment = app.environment.clone();
-    let ticket = app.page_mut::<Page>().check.begin();
-    app.spawn(
-        move || config::check(&cli, &environment),
-        move |app, result, _| {
-            let check = &mut app.page_mut::<Page>().check;
-            check.finish(ticket, result);
-        },
-    );
+    events::check_config(app);
 }
 
 fn close(app: &mut App) {
@@ -174,6 +163,18 @@ fn close(app: &mut App) {
     page.selected = None;
     page.content = Content::default();
     app.unsaved = None;
+}
+
+/// Back to the list, on the file that was open.
+fn go_back(app: &mut App, tx: &mut Tx) {
+    if let Some(file) = &app.page::<Page>().selected {
+        tx.focus_when_shown(row_key(file), tx.by_keys());
+    }
+    close(app);
+}
+
+fn row_key(file: &ConfigFile) -> String {
+    format!("file-{}", file.path.display())
 }
 
 fn select(app: &mut App, file: ConfigFile, tx: &mut Tx) {
@@ -298,8 +299,10 @@ fn written(
     result: Result<(), Rejection>,
     tx: &mut Tx,
 ) {
+    // The user may have left and given up the draft meanwhile.
+    let given_up = contents.is_some() && app.unsaved.is_none();
     let page = app.page_mut::<Page>();
-    let shown = page.selected.as_ref() == Some(file);
+    let shown = page.selected.as_ref() == Some(file) && !given_up;
     let draft = page.draft_mut().filter(|_| shown);
     let deleted = contents.is_none();
     let message = match (&contents, &result) {
@@ -396,7 +399,7 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                 format!("What {} has is not known.", tilde(folder)),
             ),
             // Telltale found something that is not listed here.
-            None if page.check.error.is_some() => (
+            None if app.events.config.current() != Some(&None) => (
                 "No config files",
                 "Add a file to change what Telltale does.".into(),
             ),
@@ -419,7 +422,8 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     };
     // What is wrong with the open draft comes first, beside its text.
     let refused = page.draft().is_some_and(|draft| draft.problem.is_some());
-    let check = page.check.error.as_ref().filter(|_| !refused);
+    let check = app.events.refused().filter(|_| !refused);
+    let unknown = app.events.config.error.as_ref();
     col()
         .key("files")
         .w_full()
@@ -427,6 +431,11 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .min_h(0.0)
         // `on_key` would not hear keys typed in the editor.
         .on_key_preview(on_key)
+        .children(unknown.map(|error| {
+            let title = "The configuration could not be checked";
+            let problem = ui::problem(k, title, &ui::plain(error), []);
+            el().w_full().padding(ui::INSET).child(problem)
+        }))
         .children(check.map(|error| {
             // Leads to the file, unless that is open.
             let named = config::named_file(error).filter(|named| {
@@ -514,8 +523,14 @@ fn file_row(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {
         row = row.trailing(dot.help("Not saved").label("Not saved"));
     }
     let open = file.clone();
-    let row = row.on_select(move |app: &mut App, tx| select(app, open.clone(), tx));
-    ui::focus_mark(k, row.build(k)).key(format!("file-{}", file.path.display()))
+    let wide = ui::is_wide(k, SPLIT);
+    let row = row.on_select(move |app: &mut App, tx| {
+        if !wide {
+            tx.focus_when_shown("file-back", tx.by_keys());
+        }
+        select(app, open.clone(), tx);
+    });
+    ui::focus_mark(k, row.build(k)).key(row_key(file))
 }
 
 fn file_pane(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {
@@ -549,7 +564,7 @@ fn header(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {
                 .variant(IconButtonVariant::Ghost)
                 .label("Back to the list")
                 .help("Back")
-                .on_press(|app: &mut App, tx: &mut Tx| app.leave(tx, |app, _| close(app)))
+                .on_press(|app: &mut App, tx: &mut Tx| app.leave(tx, go_back))
                 .build(k)
                 .key("file-back"),
         );
@@ -784,7 +799,7 @@ mod tests {
         let mut runtime = testing::runtime(testing::app(root, Some(FAKE)));
         runtime.update(|app, tx| show_files(app, None, tx));
         settle(&mut runtime);
-        runtime.click(&row_key(root, "a.yaml"));
+        runtime.click(&key_of(root, "a.yaml"));
         testing::settle(&mut runtime, |app| app.page::<Page>().draft().is_some());
         runtime
     }
@@ -793,12 +808,12 @@ mod tests {
         testing::settle(runtime, |app| {
             let page = app.page::<Page>();
             !page.files.is_loading()
-                && !page.check.is_loading()
+                && !app.events.config.is_loading()
                 && page.draft().is_none_or(|draft| !draft.saving)
         });
     }
 
-    fn row_key(root: &Path, name: &str) -> String {
+    fn key_of(root: &Path, name: &str) -> String {
         let path = root.join("config/telltale/rules.d").join(name);
         format!("file-{}", path.display())
     }
@@ -929,7 +944,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut runtime = opened(root.path(), "mine");
         type_text(&mut runtime, "x");
-        runtime.click(&row_key(root.path(), "b.yaml"));
+        runtime.click(&key_of(root.path(), "b.yaml"));
         let name = |runtime: &Runtime<App>| {
             let page = runtime.state.page::<Page>();
             page.selected.as_ref().map(ConfigFile::name)
@@ -944,7 +959,7 @@ mod tests {
     fn arrow_keys_stop_at_the_last_file() {
         let root = tempfile::tempdir().unwrap();
         let mut runtime = opened(root.path(), "mine");
-        runtime.click(&row_key(root.path(), "b.yaml"));
+        runtime.click(&key_of(root.path(), "b.yaml"));
         for step in 1..4 {
             runtime.key(Key::Down.into());
             runtime.frame(f64::from(step));
@@ -965,6 +980,21 @@ mod tests {
             let page = app.page::<Page>();
             page.draft().is_some_and(|draft| !draft.is_changed())
         });
+    }
+
+    #[test]
+    fn a_draft_given_up_during_its_save_is_not_unsaved_when_that_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = opened(root.path(), "mine");
+        type_text(&mut runtime, "REFUSED");
+        runtime.update(|app, tx| {
+            save(app);
+            app.open("rules", tx);
+        });
+        runtime.click("confirm-go");
+        testing::settle_all(&mut runtime);
+        assert_eq!(runtime.state.unsaved, None);
+        assert!(shows(&runtime, "a.yaml was not saved"));
     }
 
     #[test]

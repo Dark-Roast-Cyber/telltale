@@ -127,6 +127,7 @@ pub fn row(
 }
 
 fn refused(page: &Page, key: &str, error: &str, k: &Kit) -> El {
+    let setting = catalog::label(key);
     let button = |label: &str, name: &str, act: fn(&mut App, &str)| {
         let target = key.to_owned();
         Button::new(label)
@@ -135,6 +136,7 @@ fn refused(page: &Page, key: &str, error: &str, k: &Kit) -> El {
             .on_press(move |app: &mut App| act(app, &target))
             .build(k)
             .key(format!("{name}-{key}"))
+            .label(format!("{label}: {setting}"))
     };
     let mut line = rune::row()
         .key(format!("error-{key}"))
@@ -154,7 +156,9 @@ fn refused(page: &Page, key: &str, error: &str, k: &Kit) -> El {
     if draft.is_some_and(|value| super::problem(key, value).is_none()) {
         line = line.child(button("Try again", "again", super::retry));
     }
-    line.child(button("Undo", "undo", super::undo))
+    // A switch went back by itself, so there is only the message to take away.
+    let undo = if draft.is_some() { "Undo" } else { "Dismiss" };
+    line.child(button(undo, "undo", super::undo))
 }
 
 fn editor(

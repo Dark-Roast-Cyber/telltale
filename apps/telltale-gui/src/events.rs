@@ -392,18 +392,26 @@ fn load_rules_within(app: &mut App, limit: Duration) {
     };
     app.run_within(Some(limit), ["rules", "catalog"], move |app, output, _| {
         let error = match output.and_then(Rules::read) {
-            Ok(rules) => {
-                app.events.refused = None;
-                return done(app, Ok(rules));
-            }
+            Ok(rules) => return done(app, Ok(rules)),
             Err(error) => error,
         };
-        app.events.refused = Some(error.clone()).filter(|error| crate::ui::is_about_config(error));
         let own = ["rules", "catalog", "--no-local-config"];
         app.run_within(Some(limit), own, move |app, output, _| {
             done(app, output.and_then(Rules::read).map_err(|_| error));
         });
     });
+}
+
+/// Asks Telltale about the whole configuration, which takes it a second or
+/// two: when the app starts, and after what can break or mend it.
+pub fn check_config(app: &mut App) {
+    let Some(cli) = app.cli.clone() else { return };
+    let environment = app.environment.clone();
+    let ticket = app.events.config.begin();
+    app.spawn(
+        move || crate::config::check(&cli, &environment),
+        move |app, result, _| app.events.config.finish(ticket, result),
+    );
 }
 
 /// The scanner's last report about itself.
@@ -435,8 +443,9 @@ pub struct Events {
     sessions: HashMap<u64, Vec<Arc<Finding>>>,
     pub rules: Load<Rules>,
     pub health: Option<Health>,
-    /// Why Telltale refuses the configuration, as of the last [`load_rules`].
-    pub refused: Option<String>,
+    /// Why Telltale refuses the configuration, as of the last
+    /// [`check_config`]; the error is why it could not be asked.
+    pub config: Load<Option<String>>,
     /// History has been read; what follows is live.
     pub ready: bool,
     /// There is a journal, but this app cannot read it.
@@ -474,6 +483,25 @@ impl Events {
         self.findings.iter().find(|finding| finding.is(id))
     }
 
+    /// Why Telltale refuses the configuration, if it is known to.
+    pub fn refused(&self) -> Option<&str> {
+        self.config.current()?.as_deref()
+    }
+
+    /// Takes the summary of a scan that ended just now. Telltale reports its
+    /// health only when something changed since the scan before.
+    pub fn scanned(&mut self, summary: &str) {
+        let Some(health) = &mut self.health else {
+            return;
+        };
+        health.at = OffsetDateTime::now_utc();
+        let summary = serde_json::from_str(summary).unwrap_or(serde_json::Value::Null);
+        let coverage = summary.pointer("/source_processing/selected_source_coverage");
+        if coverage.is_some_and(|coverage| coverage == "complete") {
+            (health.ok, health.errors) = (true, 0);
+        }
+    }
+
     /// Adds a batch and returns the findings that are news since history was
     /// read: not those that are only reported again.
     pub fn apply(&mut self, batch: Batch) -> Vec<Arc<Finding>> {
@@ -489,8 +517,8 @@ impl Events {
                         let client = source.split('.').next().unwrap_or(source);
                         *sources.entry(client.to_owned()).or_default() += count;
                     }
-                    // Other checks report no sources; keep the scan's.
-                    if !sources.is_empty() || self.health.is_none() {
+                    // Other checks say nothing about the last scan.
+                    if health.check_name == "source_discovery" {
                         self.health = Some(Health {
                             at,
                             ok: health.status == "ok",
@@ -802,6 +830,30 @@ mod tests {
             detection("four", "low", HOUR, bare),
         ]));
         assert_eq!(events.findings().len(), 4);
+    }
+
+    /// Telltale reports its health only when something changed.
+    #[test]
+    fn a_scan_without_a_report_of_its_own_still_counts() {
+        let old = OffsetDateTime::now_utc() - HOUR * 9;
+        let health = Health {
+            at: old,
+            ok: true,
+            errors: 2,
+            sources: BTreeMap::new(),
+        };
+        let mut events = Events {
+            health: Some(health),
+            ..Events::default()
+        };
+        let ended = |coverage: &str| {
+            json!({"source_processing": {"selected_source_coverage": coverage}}).to_string()
+        };
+        events.scanned(&ended("partial"));
+        let health = events.health.as_ref().unwrap();
+        assert!(health.at > old && health.errors == 2);
+        events.scanned(&ended("complete"));
+        assert!(!events.health.unwrap().has_errors());
     }
 
     #[cfg(unix)]

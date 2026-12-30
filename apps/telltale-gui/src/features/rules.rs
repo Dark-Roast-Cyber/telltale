@@ -12,7 +12,7 @@ use super::{Feature, Group, Pages, settings};
 use crate::app::{App, Confirm};
 use crate::events::inert;
 use crate::jobs::Load;
-use crate::ui::icons;
+use crate::ui::{self, icons};
 
 mod data;
 mod tools;
@@ -100,7 +100,8 @@ impl Page {
         rules.find(|rule| rule.entry.id == id)
     }
 
-    /// The rule's setting with the edits still being saved.
+    /// What the controls of a rule show: its setting with the edits still being
+    /// saved. The list says what applies.
     fn setting(&self, rule: &Rule) -> Setting {
         self.changes.all().fold(rule.now, |setting, edits| {
             let edit = edits.get(&rule.entry.id).copied();
@@ -108,25 +109,12 @@ impl Page {
         })
     }
 
-    /// Whether the app's own file changes the rule, or is about to.
-    fn is_changed(&self, rule: &Rule) -> bool {
-        let pending = self
-            .changes
-            .all()
-            .any(|edits| edits.contains_key(&rule.entry.id));
-        if pending {
-            self.setting(rule) != rule.base
-        } else {
-            rule.changed
-        }
-    }
-
     fn is_shown(&self, rule: &Rule) -> bool {
         let [state, severity, category] = &self.filter.choices;
         let state = match state.id.as_str() {
-            view::ON => self.setting(rule).enabled,
-            view::OFF => !self.setting(rule).enabled,
-            view::CHANGED => self.is_changed(rule),
+            view::ON => rule.now.enabled,
+            view::OFF => !rule.now.enabled,
+            view::CHANGED => rule.changed,
             _ => true,
         };
         let is = |choice: &Choice, value: &str| choice.id.is_empty() || choice.id == value;
@@ -172,15 +160,8 @@ pub(super) fn load(app: &mut App) {
 
 fn loaded(app: &mut App, ticket: u64, result: Result<Vec<Rule>, String>, tx: &mut Tx) {
     let page = app.page_mut::<Page>();
-    let error = result.as_ref().err().cloned();
     page.rules.finish(ticket, result);
-    if page.rules.is_loading() {
-        return;
-    }
-    if let Some(error) = error {
-        if page.rules.value.is_some() {
-            app.fail(error, tx);
-        }
+    if page.rules.is_loading() || page.rules.error.is_some() {
         return;
     }
     // Edits saved after this load began start another one when they are done.
@@ -213,6 +194,14 @@ pub(super) fn show(app: &mut App, id: &str, tx: &mut Tx) {
     select(app, Some(id.to_owned()));
     app.open(FEATURE.id, tx);
     tx.scroll_into_view(view::row_key(id));
+}
+
+/// Back to the list, on the rule that was open.
+fn close(app: &mut App, tx: &mut Tx) {
+    if let Some(id) = &app.page::<Page>().selected {
+        tx.focus_when_shown(view::row_key(id), tx.by_keys());
+    }
+    select(app, None);
 }
 
 fn select(app: &mut App, id: Option<String>) {
@@ -343,10 +332,15 @@ fn save(app: &mut App) {
     let edits = std::mem::take(&mut page.changes.waiting);
     let own = |id: &String| Some((id.clone(), page.rule(id)?.own));
     let own = edits.keys().filter_map(own).collect();
+    let mut titles = edits.keys().filter_map(|id| Some(page.rule(id)?.title()));
+    let what = match (titles.next(), titles.next()) {
+        (Some(title), None) => format!("The change of “{title}” was"),
+        _ => "The changes of rules were".to_owned(),
+    };
     page.changes.saving = Some(edits.clone());
     app.save(
         move || data::save(&cli, &environment, &edits, &own),
-        |app, result, tx| {
+        move |app, result, tx| {
             let changes = &mut app.page_mut::<Page>().changes;
             let edits = changes.saving.take().unwrap_or_default();
             if result.is_ok() {
@@ -361,7 +355,7 @@ fn save(app: &mut App) {
                 save(app);
             }
             if let Err(error) = result {
-                app.fail(error, tx);
+                app.fail(format!("{what} not saved: {}", ui::plain(&error)), tx);
             }
         },
     );

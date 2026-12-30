@@ -53,8 +53,13 @@ impl Monitor {
             });
             ui.send(move |app, tx| {
                 app.monitor.advance(run, end);
+                if !matches!(app.monitor.state, MonitorState::Failed(_)) {
+                    return;
+                }
+                // The configuration can be why.
+                crate::events::check_config(app);
                 // Overview has the reason, and there it is enough.
-                if matches!(app.monitor.state, MonitorState::Failed(_)) && !app.shows_overview() {
+                if !app.shows_overview() {
                     app.fail("Live monitoring stopped with an error.", tx);
                 }
             });

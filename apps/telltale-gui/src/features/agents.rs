@@ -214,7 +214,7 @@ fn listed(app: &App) -> Option<Vec<Agent>> {
     let none = BTreeMap::new();
     let sessions = app.events.health.as_ref().map(|health| &health.sources);
     let mut agents = agents(
-        page.inventory.value.as_ref()?,
+        page.inventory.current()?,
         sessions.unwrap_or(&none),
         page.hooks.current(),
     );

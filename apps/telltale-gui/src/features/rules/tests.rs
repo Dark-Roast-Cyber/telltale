@@ -194,8 +194,10 @@ case "$1 $2" in
 "rules catalog") echo '{"entries": [{"id": "chain.c", "title": "C", "category": null,
   "severity": null, "session_score": 30, "enabled": false, "package_id": null}]}' ;;
 "rules list") printf 'chain.c\t-\t-\t30\tfalse\t[s]\t\tchain\toverride\n' ;;
-"config show") echo '{"settings": {"rules.community":
-  {"value": '$community', "default": true, "origin": "default"}}}' ;;
+"config show")
+  origin='"origin": "default"'
+  [ -e "$here/locked" ] && origin='"origin": "environment", "source": "TELLTALE_COMMUNITY_RULES"'
+  echo '{"settings": {"rules.community": {"value": '$community', "default": true, '$origin'}}}' ;;
 "config validate")
   for last; do :; done
   [ -e "$here/refuse" ] && grep -qs 'community: false' "$last"/settings.d/* || exit 0
@@ -263,4 +265,37 @@ fn community_rules_are_a_setting_and_a_refusal_puts_the_switch_back() {
     assert!(written(root.path(), "settings.d").contains("community: false"));
     // Which rules there are has changed.
     assert!(calls().split_off(before).contains("rules catalog"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_locked_community_switch_cannot_be_changed() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("locked"), "").unwrap();
+    let mut runtime = answered(root.path());
+    look::check(&mut runtime, "rules-community");
+    let elements = runtime.elements();
+    let is_switch = |at: &&rune::ElementInfo| at.key.as_deref() == Some("rules-community");
+    assert!(elements.iter().find(is_switch).unwrap().disabled);
+    runtime.click("rules-community");
+    runtime.update(|app, _| toggle_community(app));
+    testing::settle_all(&mut runtime);
+    let community = settings::value(&runtime.state, COMMUNITY);
+    assert_eq!(community, Some(&true.into()));
+    assert!(written(root.path(), "settings.d").is_empty());
+}
+
+/// The switch shows the wish, the list what applies.
+#[cfg(unix)]
+#[test]
+fn the_list_says_what_applies_while_a_change_is_saved() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = answered(root.path());
+    // Beside the word for live monitoring.
+    let offs = |runtime: &Runtime<App>| testing::says(runtime).matches("| Off").count();
+    assert_eq!(offs(&runtime), 2);
+    runtime.update(|app, _| change_rule(app, "chain.c", turn(true)));
+    runtime.frame(1.0);
+    assert!(is_on(&runtime.state, "chain.c"));
+    assert_eq!(offs(&runtime), 2, "{}", testing::says(&runtime));
 }

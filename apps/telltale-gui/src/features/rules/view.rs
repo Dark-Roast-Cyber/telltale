@@ -45,10 +45,10 @@ pub fn page(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         tools::dialog(report, k, layer);
     }
     let rules = match (&page.rules.value, &page.rules.error) {
-        (Some(rules), _) => rules,
-        (None, Some(error)) if !page.rules.is_loading() => {
+        (_, Some(error)) if !page.rules.is_loading() => {
             return ui::failed(k, "The rules", error);
         }
+        (Some(rules), _) => rules,
         (None, _) => return ui::loading(k),
     };
     let shown: Rc<[String]> = rules
@@ -62,9 +62,7 @@ pub fn page(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(list(k, shown));
     let detail = page.selected.as_deref();
     let detail = detail.map(|id| details(page, id, k, ui::is_wide(k, "rules-body")));
-    ui::split(k, "rules-body", list, detail, |app| {
-        super::select(app, None)
-    })
+    ui::split(k, "rules-body", list, detail, super::close)
 }
 
 fn is_narrow(page: &Page, k: &Kit) -> bool {
@@ -172,10 +170,10 @@ fn rule_row(page: &Page, id: &str, k: &Kit) -> El {
     let Some(rule) = page.rule(id) else {
         return col().key(row_key(id));
     };
-    let on = page.setting(rule).enabled;
+    let on = rule.now.enabled;
     let end = match on {
         false => "Off",
-        true if page.is_changed(rule) => "Changed",
+        true if rule.changed => "Changed",
         true => "",
     };
     let entry = ui::Entry {
@@ -187,11 +185,16 @@ fn rule_row(page: &Page, id: &str, k: &Kit) -> El {
         end,
     };
     let row = entry.build(k, is_narrow(page, k));
-    let open = id.to_owned();
+    let (open, wide) = (id.to_owned(), ui::is_wide(k, "rules-body"));
     ui::selectable(k, row, page.selected.as_deref() == Some(id))
         .key(row_key(id))
         .role("listitem")
-        .on_press(move |app: &mut App| super::select(app, Some(open.clone())))
+        .on_press(move |app: &mut App, tx: &mut Tx| {
+            if !wide {
+                tx.focus_when_shown("rule-close", tx.by_keys());
+            }
+            super::select(app, Some(open.clone()));
+        })
 }
 
 /// The rule's switch, or a locked one that says what decides instead.
@@ -210,7 +213,7 @@ fn rule_switch(page: &Page, rule: &Rule, k: &Kit) -> El {
 }
 
 fn details(page: &Page, id: &str, k: &Kit, wide: bool) -> El {
-    let close = ui::close_detail(k, wide, |app| super::select(app, None)).key("rule-close");
+    let close = ui::close_detail(k, wide, super::close).key("rule-close");
     let Some(rule) = page.rule(id) else {
         return col()
             .key("rule-details")
@@ -341,7 +344,7 @@ fn controls(page: &Page, rule: &Rule, k: &Kit) -> El {
         ui::setting(k, "Use this rule", state, switch),
         ui::setting(k, "Score", &about, score),
     ];
-    if page.is_changed(rule) {
+    if rule.changed {
         let id = id.clone();
         let reset = Button::new("Reset to default")
             .variant(ButtonVariant::Neutral)

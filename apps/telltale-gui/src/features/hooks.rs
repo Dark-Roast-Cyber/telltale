@@ -12,8 +12,7 @@ use time::format_description::well_known::Rfc3339;
 use super::{Feature, Group, Pages, settings};
 use crate::app::{App, Confirm};
 use crate::cli::Output;
-use crate::config;
-use crate::events::inert_line;
+use crate::events::{self, inert_line};
 use crate::harness::{self, Harness, Install, Name, Status};
 use crate::jobs::Load;
 use crate::ui::{self, icons};
@@ -46,8 +45,6 @@ pub struct Page {
     status: Load<Status>,
     names: Load<BTreeMap<String, Name>>,
     grants: Load<grants::Grants>,
-    /// Why the configuration does not load.
-    problem: Option<String>,
     setup: Option<setup::Setup>,
 }
 
@@ -94,23 +91,11 @@ fn load_status(app: &mut App) {
         let invalid = status
             .as_ref()
             .is_ok_and(|status| !status.configuration.valid);
-        let page = app.page_mut::<Page>();
-        page.status.finish(ticket, status);
-        if !invalid {
-            page.problem = None;
-            return;
+        app.page_mut::<Page>().status.finish(ticket, status);
+        if invalid {
+            // The status names a class of error; the check says which file.
+            events::check_config(app);
         }
-        // The status names a class of error; the check says which file.
-        let Some(cli) = app.cli.clone() else { return };
-        let environment = app.environment.clone();
-        app.spawn(
-            move || config::check(&cli, &environment).err(),
-            |app, reason, _| {
-                let reason = reason.map(|reason| ui::plain(&reason));
-                let unknown = || "Config files may show the reason.".to_owned();
-                app.page_mut::<Page>().problem = Some(reason.unwrap_or_else(unknown));
-            },
-        );
     });
 }
 
@@ -144,8 +129,13 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     };
     let mut content = col().gap(ui::SECTION);
     if !status.configuration.valid {
-        let reason = page.problem.as_deref();
-        let reason = reason.unwrap_or("Looking for the reason\u{2026}");
+        let reason = app.events.refused().unwrap_or({
+            if app.events.config.is_loading() {
+                "Looking for the reason\u{2026}"
+            } else {
+                "Config files may show the reason."
+            }
+        });
         content = content.child(ui::config_problem(k, "hooks-files", reason, None));
     } else if let Err(error) = settings {
         // Instead of the last known settings, which may no longer apply.
@@ -187,8 +177,8 @@ fn effect(status: &Status, enforce: bool) -> &'static str {
 }
 
 fn mode(app: &App, status: &Status, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
-    let chosen = settings::value(app, MODE)?;
-    let mut about = effect(status, chosen == "enforce").to_owned();
+    let applied = settings::applied(app, MODE)?;
+    let mut about = effect(status, applied == "enforce").to_owned();
     let last = status.telemetry.last_decision_at.as_deref();
     if let Some(at) = last.and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok())
         && !about.is_empty()

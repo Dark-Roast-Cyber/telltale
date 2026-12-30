@@ -280,7 +280,12 @@ pub fn load_outputs(cli: &Cli, environment: &Environment) -> Result<Outputs, Str
         .filter_map(|file| serde_yaml::from_str::<Value>(&config::read(&file.path).ok()?).ok());
     if let Some(path) = outbox_path(documents) {
         let status = cli.run(["status", "--outbox-path", &path]);
-        let sinks = status.map(|output| queues(&output.stdout));
+        let sinks = status.ok().and_then(|output| queues(&output.stdout));
+        // Nothing there yet is fine; the first scan makes it.
+        if sinks.is_none() && std::path::Path::new(&path).exists() {
+            let warning = "What waits to be sent is not known: the queue could not be read.";
+            outputs.warnings.push(warning.into());
+        }
         outputs.queue = Some(Queue {
             sinks: sinks.unwrap_or_default(),
             path,
@@ -301,7 +306,8 @@ pub fn outbox_path(documents: impl Iterator<Item = Value>) -> Option<String> {
     Some(delivery.get("outbox_path")?.as_str()?.to_owned())
 }
 
-fn queues(status: &str) -> BTreeMap<String, SinkQueue> {
+/// The queue of each sink, or `None` when Telltale could not read them.
+pub fn queues(status: &str) -> Option<BTreeMap<String, SinkQueue>> {
     #[derive(Deserialize)]
     struct Status {
         durable_queue_health: Health,
@@ -309,9 +315,11 @@ fn queues(status: &str) -> BTreeMap<String, SinkQueue> {
     #[derive(Deserialize)]
     struct Health {
         #[serde(default)]
+        mode: String,
+        #[serde(default)]
         sinks: BTreeMap<String, SinkQueue>,
     }
-    serde_json::from_str::<Status>(status)
-        .map(|status| status.durable_queue_health.sinks)
-        .unwrap_or_default()
+    let status: Status = serde_json::from_str(status).ok()?;
+    let health = status.durable_queue_health;
+    (health.mode != "unavailable").then_some(health.sinks)
 }

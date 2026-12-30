@@ -541,16 +541,18 @@ pub fn is_wide(k: &Kit, key: &'static str) -> bool {
 
 /// A list, and beside it what is open. Escape closes that. The list keeps its
 /// place in the tree, and with it the scroll position and the focus.
-pub fn split(k: &Kit, key: &'static str, list: El, detail: Option<El>, close: fn(&mut App)) -> El {
+pub fn split(
+    k: &Kit,
+    key: &'static str,
+    list: El,
+    detail: Option<El>,
+    close: fn(&mut App, &mut Tx),
+) -> El {
     let is_open = detail.is_some();
     let [least, most] = LIST_WIDTHS.map(|width| k.text_size(width));
     let share = |list: El| list.w_frac(LIST_SHARE).min_w(least).max_w(most);
     let body = panes(k, key, list, share, detail);
-    if is_open {
-        body.on_escape(move |app: &mut App, _| close(app))
-    } else {
-        body
-    }
+    if is_open { body.on_escape(close) } else { body }
 }
 
 /// A [`split`] with a list of another `width`, which Escape leaves alone.
@@ -596,7 +598,7 @@ pub fn detail_head(k: &Kit, title: String, about: El, close: El, wide: bool) -> 
 }
 
 /// The button of a [`split`]'s detail that goes back to the list.
-pub fn close_detail(k: &Kit, wide: bool, close: fn(&mut App)) -> El {
+pub fn close_detail(k: &Kit, wide: bool, close: fn(&mut App, &mut Tx)) -> El {
     let button = if wide {
         IconButton::new(&glyphs::CLOSE).label("Close").help("Close")
     } else {

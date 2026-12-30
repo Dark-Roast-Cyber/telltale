@@ -185,7 +185,8 @@ fn sink_row(sink: &Sink, queue: Option<&Queue>, k: &Kit) -> El {
                 .variant(ButtonVariant::Neutral)
                 .on_press(move |app: &mut App| super::retry_blocked(app, &name))
                 .build(k)
-                .key(format!("sink-retry-{}", sink.name));
+                .key(format!("sink-retry-{}", sink.name))
+                .label(format!("Send again: {}", sink.name));
             side = side.child(retry);
         }
     }
@@ -305,7 +306,7 @@ fn general(app: &App, k: &Kit) -> El {
 
 fn about(app: &App, k: &Kit) -> El {
     let version = &app.page::<Page>().version;
-    let telltale = version.value.as_deref().unwrap_or("Unknown");
+    let telltale = version.current().map(String::as_str).unwrap_or("Unknown");
     let link = ui::link(REPOSITORY.trim_start_matches("https://"))
         .on_press(|app: &mut App, tx: &mut Tx| {
             app.browse(REPOSITORY, tx);

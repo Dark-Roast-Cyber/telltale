@@ -6,7 +6,7 @@ use rune_kit::{Button, ButtonVariant, Collapsible, Kit};
 use telltale_schema::event::{Event3Evidence, Event3Family};
 
 use super::super::{agents, rules};
-use super::{Page, export, select, suppress};
+use super::{Page, close, export, suppress};
 use crate::app::App;
 use crate::events::{Finding, Report, inert, inert_line};
 use crate::harness::agent_name;
@@ -24,7 +24,7 @@ const LEADING_EVIDENCE: usize = 2;
 
 /// The open finding. `beside` is false when it replaces the list.
 pub(super) fn pane(app: &App, k: &Kit, finding: &Finding, beside: bool) -> El {
-    let close = ui::close_detail(k, beside, |app| select(app, None)).key("finding-close");
+    let close = ui::close_detail(k, beside, close).key("finding-close");
     let state = if finding.suppressed {
         text("Suppressed")
             .font(k.ty.small_medium)

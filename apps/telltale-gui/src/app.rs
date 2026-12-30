@@ -19,7 +19,7 @@ use crate::cli::{Cancel, Catalog, Cli, Output};
 use crate::config;
 use crate::environment::Environment;
 use crate::events::{self, Batch, Events};
-use crate::features::{FEATURES, Feature, Group, Pages, enter_typed};
+use crate::features::{FEATURES, Feature, Group, Pages, enter_typed, show_refused, tell_refused};
 use crate::jobs::{Jobs, Load};
 use crate::monitor::{Monitor, MonitorState};
 use crate::ui;
@@ -111,6 +111,10 @@ pub struct App {
     /// Ends every `telltale` command.
     stop: Cancel,
     quitting: Option<QuitCleanup>,
+    /// The user wants to quit, and changes are still being saved.
+    quit_waits: bool,
+    /// The user was shown what quitting would lose. Another change unsets it.
+    pub quit_told: Cell<bool>,
 }
 
 impl App {
@@ -144,6 +148,8 @@ impl App {
             saving: Cell::default(),
             stop,
             quitting: None,
+            quit_waits: false,
+            quit_told: Cell::default(),
         }
     }
 
@@ -189,11 +195,15 @@ impl App {
         done: impl FnOnce(&mut App, T, &mut Tx) + Send + 'static,
     ) {
         self.saving.update(|jobs| jobs + 1);
+        self.quit_told.set(false);
         let page = self.current;
         self.spawn(work, move |app, result, tx| {
             // First, so that a save it starts is counted before this ends.
             done(app, result, tx);
             app.saving.update(|jobs| jobs - 1);
+            if app.saving.get() == 0 {
+                events::check_config(app);
+            }
             // A page opened meanwhile may have read the old configuration.
             if app.current != page {
                 app.refresh(tx);
@@ -305,9 +315,13 @@ impl App {
     /// Does `then`, which drops unsaved changes; asks first when there are
     /// some.
     pub fn leave(&mut self, tx: &mut Tx, then: impl Fn(&mut App, &mut Tx) + 'static) {
-        enter_typed(self);
+        let refused = enter_typed(self);
         let Some(name) = &self.unsaved else {
-            return then(self, tx);
+            then(self, tx);
+            for key in refused {
+                tell_refused(self, &key, tx);
+            }
+            return;
         };
         self.ask(Confirm {
             title: "Discard changes?".into(),
@@ -367,6 +381,7 @@ impl App {
     }
 
     fn load_catalog(&mut self) {
+        events::check_config(self);
         let ticket = self.catalog.begin();
         self.run(["commands"], move |app, output, tx| {
             let result = output.and_then(Output::json);
@@ -431,6 +446,8 @@ impl App {
             return;
         }
         if let Some(cli) = self.cli.clone() {
+            // It scans first, which takes the place of the scan that failed.
+            self.scan_problem = None;
             let linked = self
                 .catalog
                 .value
@@ -474,9 +491,16 @@ impl App {
                 if tx.focused() == Some("scan-now") {
                     tx.focus_when_shown("scan-now", app.scanned_by_keys);
                 }
-                app.scan_problem = output.and_then(Output::text).err();
+                let summary = output.and_then(Output::text);
+                if let Ok(summary) = &summary {
+                    app.events.scanned(summary);
+                }
+                app.scan_problem = summary.err();
                 // The configuration can be what failed, or be mended.
                 events::load_rules(app);
+                if app.scan_problem.is_some() || app.events.refused().is_some() {
+                    events::check_config(app);
+                }
                 match app.scan_problem.clone() {
                     _ if app.shows_overview() => {}
                     None => app.notify("Scan finished.", tx),
@@ -486,10 +510,14 @@ impl App {
         );
     }
 
+    pub fn is_open(&self, feature: &Feature) -> bool {
+        self.current == feature.id
+    }
+
     /// Whether the page is open that says itself how scans and live monitoring
     /// do.
     pub fn shows_overview(&self) -> bool {
-        self.current == FEATURES[0].id
+        self.is_open(FEATURES[0])
     }
 }
 
@@ -524,6 +552,15 @@ fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
         app.notice = None;
         changed = true;
     }
+    if app.quit_waits && app.saving.get() == 0 {
+        app.quit_waits = false;
+        app.quit_told.set(true);
+        let failed = app.notice.as_ref().is_some_and(|notice| notice.error);
+        if !show_refused(app, tx) && !failed {
+            tx.quit();
+        }
+        changed = true;
+    }
     if app.quitting.is_some() && app.saving.get() == 0 {
         app.stop.cancel();
     }
@@ -539,17 +576,38 @@ fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
 /// Closing the window quits. Without a window nothing would call [`poll`],
 /// which ends the wait for running work.
 fn on_close_request(app: &mut App, tx: &mut Tx) -> CloseResponse {
-    app.leave(tx, |_, tx| tx.quit());
+    quit(app, tx);
     CloseResponse::Defer
 }
 
+/// Quits unless something would be lost: `Tx::quit` itself does not ask.
+fn quit(app: &mut App, tx: &mut Tx) {
+    if on_quit_request(app, tx) == QuitResponse::Quit {
+        tx.quit();
+    }
+}
+
+/// A change that is being saved can still be refused, and only a window can say
+/// so. Asked a second time, the app quits; [`on_quit`] lets saves finish.
 fn on_quit_request(app: &mut App, tx: &mut Tx) -> QuitResponse {
     enter_typed(app);
-    if app.unsaved.is_none() {
+    if app.unsaved.is_some() {
+        app.leave(tx, quit);
+        return QuitResponse::Defer;
+    }
+    if app.quit_waits || app.quit_told.get() {
         return QuitResponse::Quit;
     }
-    app.leave(tx, |_, tx| tx.quit());
-    QuitResponse::Defer
+    if app.saving.get() > 0 {
+        app.quit_waits = true;
+        app.notify("Saving your changes, then quitting.", tx);
+        return QuitResponse::Defer;
+    }
+    if show_refused(app, tx) {
+        app.quit_told.set(true);
+        return QuitResponse::Defer;
+    }
+    QuitResponse::Quit
 }
 
 /// Stops every child; [`poll`] ends the quit once they have ended and the
@@ -928,6 +986,28 @@ pub mod testing {
         runtime.frame(0.1);
     }
 
+    /// The key of what has the focus.
+    pub fn focused(runtime: &rune::Runtime<App>) -> Option<String> {
+        let elements = runtime.elements();
+        elements.iter().find(|at| at.focused)?.key.clone()
+    }
+
+    /// Every text of the window, in its order.
+    pub fn says(runtime: &rune::Runtime<App>) -> String {
+        let elements = runtime.elements();
+        let texts = elements.iter().filter(|at| !at.exiting);
+        let texts: Vec<_> = texts.filter_map(|at| at.text.clone()).collect();
+        texts.join(" | ")
+    }
+
+    /// Asks to quit, and whether the app may.
+    pub fn quits(runtime: &mut rune::Runtime<App>) -> bool {
+        let mut answer = None;
+        runtime.update(|app, tx| answer = Some(on_quit_request(app, tx)));
+        runtime.frame(0.1);
+        answer == Some(QuitResponse::Quit)
+    }
+
     /// [`settle`] until no job is left.
     pub fn settle_all(runtime: &mut rune::Runtime<App>) {
         settle(runtime, |app| app.working.get() == 0);
@@ -1294,10 +1374,64 @@ pub mod testing {
         let tx = &mut Tx::default();
         assert_eq!(on_close_request(&mut app, tx), CloseResponse::Defer);
         assert!(app.confirm.is_none());
+        app.saving.set(1);
+        assert_eq!(on_close_request(&mut app, tx), CloseResponse::Defer);
+        assert!(app.quit_waits, "a save can still be refused");
         app.unsaved = Some("a.yaml".into());
         assert_eq!(on_close_request(&mut app, tx), CloseResponse::Defer);
         assert_eq!(on_quit_request(&mut app, tx), QuitResponse::Defer);
         assert!(app.confirm.is_some());
+    }
+
+    /// In a narrow window the list goes away when one of it opens.
+    #[cfg(unix)]
+    #[test]
+    fn the_focus_goes_to_what_opens_and_back_to_its_row() {
+        use crate::events::testing::{batch, detection, id};
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("config/telltale/settings.d");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("10-mine.yaml");
+        std::fs::write(&file, "{}\n").unwrap();
+        let program = root.path().join("telltale");
+        let answers = r#"#!/bin/sh
+case "$1 $2" in
+"rules catalog") echo '{"entries": [{"id": "a.b", "title": "B", "category": null,
+  "severity": null, "session_score": 30, "enabled": true, "package_id": null}]}' ;;
+"rules list") printf 'a.b\t-\t-\t30\ttrue\t[s]\t\tatomic\tcore\n' ;;
+esac
+"#;
+        script(&program, answers);
+        let mut runtime = runtime(app(root.path(), program.to_str()));
+        runtime.set_viewport((720.0, 720.0), 1.0);
+        runtime.update(|app, tx| {
+            let found = detection("one", "high", time::Duration::hours(1), |_| {});
+            app.receive(batch(vec![found]), tx);
+        });
+        let file = format!("file-{}", file.display());
+        for (page, row, close) in [
+            ("findings", id("one"), "finding-close"),
+            ("rules", "rule-a.b".to_owned(), "rule-close"),
+            ("files", file, "file-back"),
+        ] {
+            runtime.update(|app, tx| match page {
+                "files" => crate::features::show_files(app, None, tx),
+                _ => app.open(page, tx),
+            });
+            settle_all(&mut runtime);
+            runtime.frame(1.0);
+            runtime.click(&row);
+            settle_all(&mut runtime);
+            for step in 1..=10 {
+                runtime.frame(1.0 + f64::from(step) * 0.2);
+            }
+            assert_eq!(focused(&runtime).as_deref(), Some(close), "{page}");
+            runtime.click(close);
+            for step in 1..=10 {
+                runtime.frame(4.0 + f64::from(step) * 0.2);
+            }
+            assert_eq!(focused(&runtime), Some(row), "{page}");
+        }
     }
 
     fn copy(feature: &Feature) -> Feature {

@@ -386,14 +386,19 @@ fn is_still(path: &Path, opened: Option<&str>) -> Result<bool, String> {
     Ok(now.as_deref() == opened.map(str::as_bytes))
 }
 
-/// Whether `telltale` loads the configuration as it is now. Blocking.
-pub fn check(cli: &Cli, environment: &Environment) -> Result<(), String> {
-    let stage = Stage::copy(environment, None)?;
+/// Why `telltale` refuses the configuration as it is now, or `None` when it
+/// loads. The error is a `telltale` that could not answer. Blocking.
+pub fn check(cli: &Cli, environment: &Environment) -> Result<Option<String>, String> {
+    // What cannot be copied from here Telltale cannot read either.
+    let stage = match Stage::copy(environment, None) {
+        Ok(stage) => stage,
+        Err(reason) => return Ok(Some(reason)),
+    };
     let Err(refusal) = stage.verdict(cli, environment)? else {
-        return Ok(());
+        return Ok(None);
     };
     if !refusal.contains(PRIVATE_PATH) {
-        return Err(refusal);
+        return Ok(Some(refusal));
     }
     // Hooks do not read these folders, so nothing named the file. It is the
     // one without which the answer changes.
@@ -403,12 +408,12 @@ pub fn check(cli: &Cli, environment: &Environment) -> Result<(), String> {
             fs::remove_file(&file).map_err(describe)?;
             if stage.verdict(cli, environment)? != Err(refusal.clone()) {
                 let name = format!("{folder}/{}", file_name(&file));
-                return Err(refusal.replacen(PRIVATE_PATH, &name, 1));
+                return Ok(Some(refusal.replacen(PRIVATE_PATH, &name, 1)));
             }
             fs::write(&file, contents).map_err(describe)?;
         }
     }
-    Err(refusal)
+    Ok(Some(refusal))
 }
 
 /// Whether a file of that name can be written, new or not.
@@ -882,11 +887,11 @@ mod tests {
         let save = |name, contents| save(&fake(), &environment, "rules.d", name, contents);
         put(&environment, "rules.d/a.yaml", "REFUSED a");
         put(&environment, "rules.d/b.yaml", "REFUSED b");
-        assert!(check(&fake(), &environment).is_err());
+        assert!(check(&fake(), &environment).unwrap().is_some());
         assert!(save("a.yaml", Some("REFUSED again")).is_err());
         save("b.yaml", Some("fine")).unwrap();
         save("a.yaml", None).unwrap();
-        assert_eq!(check(&fake(), &environment), Ok(()));
+        assert_eq!(check(&fake(), &environment), Ok(None));
         assert!(save("b.yaml", Some("REFUSED b")).is_err());
     }
 
@@ -1142,16 +1147,16 @@ mod tests {
         // The variable is the scanner's to have.
         let output = "version: 1\nsinks:\n  - name: s\n    type: splunk_hec\n    endpoint: https://splunk.invalid:8088\n    token: {env: TELLTALE_GUI_NO_SUCH}\n";
         save("outputs.d", "a.yaml", output).unwrap();
-        assert_eq!(check(&cli, &environment), Ok(()));
+        assert_eq!(check(&cli, &environment), Ok(None));
         // A secret file only the scanner can read does not block other files.
         let output = output.replace("{env: TELLTALE_GUI_NO_SUCH}", "{file: /no/such}");
         assert!(save("outputs.d", "a.yaml", &output).is_err());
         fs::write(environment.user_config.join("outputs.d/a.yaml"), &output).unwrap();
         save("settings.d", "a.yaml", "version: 1\n").unwrap();
-        assert!(check(&cli, &environment).is_err());
+        assert!(check(&cli, &environment).unwrap().is_some());
         put(&environment, "outputs.d/a.yaml", "version: 1\nsinks: []\n");
         put(&environment, "outputs.d/b.yaml", "version: 1\nsinks: no\n");
-        let reason = check(&cli, &environment).unwrap_err();
+        let reason = check(&cli, &environment).unwrap().unwrap();
         assert!(names(&reason, "outputs.d/b.yaml"), "{reason}");
     }
 }

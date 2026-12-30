@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use rune::prefs::Prefs;
-use rune::{El, GrowthSpec, ScrollSpec, TextEdit, Tx, col};
+use rune::{El, GrowthSpec, ScrollSpec, TextEdit, Tx, col, el};
 use rune_kit::{Button, ButtonVariant, Kit, ScrollBar, Select, SelectOption, SelectState};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -219,6 +219,15 @@ fn badge(app: &App) -> Option<String> {
     }
 }
 
+/// Back to the list, on the finding that was open.
+fn close(app: &mut App, tx: &mut Tx) {
+    let open = app.page::<Page>().selected.as_deref();
+    if let Some(finding) = open.and_then(|id| app.events.finding(id)) {
+        tx.focus_when_shown(finding.id(), tx.by_keys());
+    }
+    select(app, None);
+}
+
 fn select(app: &mut App, id: Option<String>) {
     mark_seen(app);
     app.page_mut::<Page>().selected = id;
@@ -230,10 +239,11 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     if let Some(draft) = &page.suppress {
         suppress::dialog(draft, k, layer);
     }
-    if !app.events.is_shown_whole() {
+    let is_empty = app.events.findings().len() == 0;
+    if !app.events.is_shown_whole() || (is_empty && app.events.blocked) {
         return ui::reading_events(app, k);
     }
-    if app.events.findings().len() == 0 {
+    if is_empty {
         return ui::empty(
             k,
             "No findings",
@@ -255,7 +265,17 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(filters(app, k, layer, narrow))
         .child(list(app, k));
     let detail = selected.map(|finding| detail::pane(app, k, finding, wide));
-    ui::split(k, "findings-body", list, detail, |app| select(app, None))
+    let content = ui::split(k, "findings-body", list, detail, close);
+    let blocked = app.events.blocked.then(|| {
+        let problem = super::overview::blocked(k);
+        el().w_full().padding(ui::INSET).child(problem)
+    });
+    col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .children(blocked)
+        .child(content)
 }
 
 fn filters(app: &App, k: &Kit, layer: &mut Vec<El>, narrow: bool) -> El {
@@ -381,12 +401,18 @@ fn finding_row(app: &App, k: &Kit, finding: &Arc<Finding>) -> El {
     let selected = app.page::<Page>().selected.as_deref();
     let is_selected = selected.is_some_and(|id| finding.is(id));
     let id = finding.id().to_owned();
-    let narrow = selected.is_some() || !ui::is_wide(k, "findings-body");
+    let wide = ui::is_wide(k, "findings-body");
+    let narrow = selected.is_some() || !wide;
     let row = ui::finding(k, finding, app.events.rules(), narrow);
     ui::selectable(k, row, is_selected)
         .key(finding.id().to_owned())
         .role("option")
-        .on_press(move |app: &mut App| select(app, Some(id.clone())))
+        .on_press(move |app: &mut App, tx: &mut Tx| {
+            if !wide {
+                tx.focus_when_shown("finding-close", tx.by_keys());
+            }
+            select(app, Some(id.clone()));
+        })
 }
 
 #[cfg(test)]
