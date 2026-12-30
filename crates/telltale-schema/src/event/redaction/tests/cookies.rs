@@ -75,6 +75,136 @@ fn values_of_cookies_are_masked_and_names_stay() {
     }
 }
 
+/// Each hides both values, and shows what stands beside them.
+#[test]
+fn every_cookie_of_a_command_or_header_is_masked() {
+    for (input, shown) in [
+        (
+            "curl -b 'sid=Synth42' -b 'route=Synth43' h.example.invalid",
+            &["sid=", "-b 'route=", "' h.example.invalid"][..],
+        ),
+        (
+            "curl -b jar.txt --cookie 'sid=Synth42' h.example.invalid",
+            &["-b jar.txt --cookie 'sid=", "' h.example.invalid"],
+        ),
+        (
+            "curl h.example.invalid \\\n  -H 'X: y' \\\n  -b 'sid=Synth42; route=Synth43'",
+            &["-H 'X: y'", "route="],
+        ),
+        ("curl -b sid=Synth42&&echo done", &["&&echo done"]),
+        ("curl -b sid=Synth42|tee out.txt", &["|tee out.txt"]),
+        (
+            "curl -bblob=Synth42 h.example.invalid",
+            &["-bblob=", " h.example.invalid"],
+        ),
+        (
+            "Cookie: sid=abc'Synth42; route=Synth43",
+            &["Cookie: sid=", "; route="],
+        ),
+        (r#"Cookie: sid="abc'Synth42"; route=Synth43"#, &["; route="]),
+        (
+            r#"curl -H "Cookie: sid=abc'Synth42; route=Synth43" -o out.txt"#,
+            &["; route=", "\" -o out.txt"],
+        ),
+        (
+            r#"{"Cookie":"sid=abc'Synth42; route=Synth43","x":"y=z1"}"#,
+            &["; route=", r#"","x":"y=z1"}"#],
+        ),
+        (
+            r"curl -H 'Cookie: sid=abc'\''Synth42; route=Synth43' -o out.txt",
+            &["; route=", "' -o out.txt"],
+        ),
+        (
+            "curl -H 'Cookie: sid=Synth42' -H 'X: y=z1'",
+            &["' -H 'X: y=z1'"],
+        ),
+        (
+            "{'Cookie': 'sid=Synth42', 'x': 'y=z1'}",
+            &["', 'x': 'y=z1'}"],
+        ),
+        (
+            "Cookie: return_to=https://example.invalid/Synth42; theme=Synth43",
+            &["return_to=", "; theme="],
+        ),
+        (
+            "curl -b 'return_to=https://example.invalid/Synth42' https://h.example.invalid/a",
+            &["return_to=", "https://h.example.invalid/a"],
+        ),
+        (
+            r"read /home/a/x.log\nCookie: return_to=https://example.invalid/Synth42; b=abc'Synth43",
+            &["return_to="],
+        ),
+        (
+            "read /home/a/x.log%0ACookie: sid=Synth42%0AAuthorization: Bearer Synth43",
+            &["sid="],
+        ),
+        (
+            r#"{"Cookie":["a=Synth42; b=c1","t=Synth43"],"x":"y=z1"}"#,
+            &["a=", "; b=", r#""t="#, r#""x":"y=z1""#],
+        ),
+        (
+            r#"{"Set-Cookie":["a=Synth42; Path=/","t=Synth43; Secure"],"x":"y=z1"}"#,
+            &["; Path=/", "; Secure", r#""x":"y=z1""#],
+        ),
+        (r#"{"Cookie":"a=x\u0026Synth42"}"#, &["a="]),
+    ] {
+        for (entry, output) in every_redaction(input) {
+            assert!(!output.contains("Synth4"), "{entry}: {input} => {output}");
+        }
+        let (full, _) = redact_multiline_full(input);
+        for part in shown {
+            assert!(full.contains(part), "{part}: {input} => {full}");
+        }
+        let twice = redact_multiline_full(&full).0;
+        assert_eq!(full, twice);
+    }
+}
+
+/// Where a break written as an escape stands before them, what is before that can take
+/// the name of the header or the command, and that of the cookie too.
+#[test]
+fn cookies_behind_an_escape_are_masked() {
+    let mut shown = Vec::new();
+    for before in super::escaped_names::TAKERS {
+        for escape in super::escaped_names::BREAKS {
+            for cookie in [
+                "Cookie: sid=Synth42",
+                "Cookie: u=https://e.example.invalid/Synth42",
+                "Cookie: a='b1; u=https://e.example.invalid/Synth42",
+                "Set-Cookie: u=https://e.example.invalid/Synth42; Path=/",
+                "curl -b j.txt --cookie sid=Synth42",
+                "curl -b 'u=https://e.example.invalid/Synth42'",
+            ] {
+                for after in [
+                    "",
+                    " and more",
+                    "%0AHost: h1",
+                    r"\nHost: h1",
+                    "&#10;Host: h1",
+                ] {
+                    let input = format!("{before}{escape}{cookie}{after}");
+                    for (entry, output) in every_redaction(&input) {
+                        if output.contains("Synth42") {
+                            shown.push(format!("{entry}: {input} => {output}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let count = shown.len();
+    assert!(shown.is_empty(), "{count} shown, first: {}", shown[0]);
+}
+
+/// Of a field that hooks read in pieces, too: a URL in a cookie is a part of its value.
+#[test]
+fn a_url_in_a_cookie_is_named_whole() {
+    let input = "Cookie: return_to=https://example.invalid/Synth42; theme=dark";
+    let values = super::super::neighbour_values::named_values(input, &|| true).unwrap();
+    let values: Vec<_> = values.into_iter().map(|value| &input[value]).collect();
+    assert_eq!(values, ["https://example.invalid/Synth42", "dark"]);
+}
+
 #[test]
 fn what_is_no_cookie_stays() {
     for input in [
@@ -97,6 +227,16 @@ fn many_cookies_cost_no_more_than_their_length() {
         "curl ",
         "curl -b ",
         "curl -b a=b; ",
+        " -b a=b",
+        "curl -b 'a=b' -b ",
+        "curl \\\n",
+        "'",
+        "a='",
+        "%0a",
+        "a=b&",
+        "[redacted]",
+        "[redacted]https://b",
+        "\\ncurl",
         "a=b1; ",
         "\"set-cookie\":[\"a=b\", ",
         "set-cookie:[a=b",

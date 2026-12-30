@@ -7,7 +7,7 @@ use crate::least_time::least_time;
 use std::time::Duration;
 
 /// Texts that a rule masks or reads up to a blank, one for each kind of rule.
-const TAKERS: [&str; 15] = [
+pub(super) const TAKERS: [&str; 15] = [
     "read /home/a/.config/app.log",
     "read ~/.ssh/id_ed25519",
     "read /Users/a/Library/app.log",
@@ -25,7 +25,7 @@ const TAKERS: [&str; 15] = [
     "done",
 ];
 
-const BREAKS: [&str; 10] = [
+pub(super) const BREAKS: [&str; 10] = [
     r"\n", r"\r\n", r"\t", r"\\n", r"\u000a", r"\x0a", "%0A", "%0d%0a", "&#10;", "&#xA;",
 ];
 
@@ -146,6 +146,10 @@ fn many_names_behind_escapes_cost_no_more_than_their_length() {
         (r"x\ntoken=abcdefgh1 [redacted-secret]", "a"),
         (r"x\ntoken=abcdefgh1 [redacted-secret]", " \""),
         (r"x\ntoken=abcdefgh1 ", "Bearer "),
+        (r"x\ntoken=abcdefgh1 ", "Bearer%20"),
+        (r"x\ntoken=abcdefgh1 ", "[redacted-secret]%0A"),
+        ("", "%0ABasic abcdefgh1%0A"),
+        ("%0ABasic a%20", "a%20"),
     ] {
         use super::super::escaped_names::EscapedNames;
         let time = |bytes: usize| {
@@ -169,4 +173,34 @@ fn a_full_text_still_masks_what_its_own_names_tell() {
     let input = "password=\"first1\\nAuthorization: Bearer s3cr-0Q8hGt5Yb3Nu7Mj2Kv6Xs9; rm -rf cmd0zz arg0yy' password=\"first1\u{1b}[32m- name: a_token\\n  value: s3cr-1abc\" printf cmd1zz arg1yy$(GET https://h.example.invalid/a\\r\\n\"password\":\"UTd4Sz2Q8hGt5Yb3Nu7Mj2Kv6Xs9\\nrm -rf cmd2zz arg2yy`'\u{1b}[32mtoken=\"\"Qz7K3/x+\nprintf cmd3zz arg3yy\u{1b}[32m";
     let output = PrivacySanitizer::sanitize(SanitizationContext::Diagnostic, input);
     assert!(!output.contains("s3cr-1abc"), "{output}");
+}
+
+/// Nor does a break behind the value, in whichever spelling: it ends the value where the
+/// name is read and in the finished text.
+#[test]
+fn a_break_behind_the_value_ends_it() {
+    let mut shown = Vec::new();
+    for before in TAKERS {
+        for escape in ["%0A", r"\n", "&#10;"] {
+            for after in BREAKS.iter().chain(&["%0a", "%09", "%20", "\u{1b}[0m"]) {
+                for name in [
+                    "Basic ",
+                    "Authorization: Bearer ",
+                    "X-Api-Key: ",
+                    "--password ",
+                ] {
+                    let value = "Qz7K3x9A";
+                    let input =
+                        format!("{before}{escape}{name}{value}{after}Host: example.invalid");
+                    for (entry, output) in every_redaction(&input) {
+                        if output.contains(value) {
+                            shown.push(format!("{entry}: {input} => {output}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let count = shown.len();
+    assert!(shown.is_empty(), "{count} shown, first: {}", shown[0]);
 }

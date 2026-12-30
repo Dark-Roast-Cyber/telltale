@@ -21,7 +21,6 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::cookies::Cookies;
 use super::cover::hidden_parts;
 use super::declared_values::{is_quote, merged, shows};
 use super::neighbour_values::{marker_at, markers, names_secret};
@@ -55,7 +54,6 @@ pub(super) struct EscapedNames {
     reversed: BTreeSet<String>,
     /// Those after it.
     later: BTreeSet<String>,
-    cookies: Cookies,
 }
 
 /// The names of `text`: where each starts, and where what it names can start.
@@ -83,7 +81,20 @@ fn names(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
 }
 
 fn is_between(c: char) -> bool {
-    c.is_whitespace() || "\"'`\\,;|<>[]{}()&".contains(c)
+    c.is_whitespace() || c.is_control() || "\"'`\\,;|<>[]{}()&".contains(c)
+}
+
+/// Where `text` ends its line at a percent escape, or its whole length.
+pub(super) fn line_end(text: &str) -> usize {
+    let mut escapes = text.match_indices("%0");
+    let line = escapes.find(|(at, _)| is_line_end(&text[*at..]));
+    line.map_or(text.len(), |(at, _)| at)
+}
+
+fn is_line_end(text: &str) -> bool {
+    ["%0a", "%0A", "%0d", "%0D"]
+        .iter()
+        .any(|end| text.starts_with(end))
 }
 
 /// The words of `text` in order, without the markers and what stands between them.
@@ -96,14 +107,24 @@ fn words(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
                 at += marker;
             } else if is_between(next) {
                 at += next.len_utf8();
+            } else if is_escaped_blank(&text[at..]) {
+                at += 3;
             } else {
                 break;
             }
         }
         let start = at;
-        at += text[at..].find(is_between).unwrap_or(text.len() - at);
+        let mut signs = text[at..].char_indices();
+        let end = signs.find(|(end, c)| is_between(*c) || is_escaped_blank(&text[at + end..]));
+        at = end.map_or(text.len(), |(end, _)| at + end);
         Some(start..at)
     })
+}
+
+/// Whether `text` starts with a percent escape of a blank or a line end. The other escapes
+/// start with a sign that is between two words.
+fn is_escaped_blank(text: &str) -> bool {
+    is_line_end(text) || text.starts_with("%09") || text.starts_with("%20")
 }
 
 /// Whether a value ends in `gap`, which stands before a word of it: at a command's
@@ -112,6 +133,7 @@ fn words(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
 fn ends_value(gap: &str, is_first: bool) -> bool {
     let closes = |(at, _): (usize, &str)| gap[at + 1..].starts_with(char::is_whitespace);
     gap.contains([';', '|', '&', '`', '\r', '\n'])
+        || line_end(gap) < gap.len()
         || gap.contains("$(")
         || !is_first && (gap.contains('\\') || gap.match_indices(['"', '\'']).any(closes))
 }
@@ -153,7 +175,6 @@ impl EscapedNames {
             first: BTreeSet::new(),
             reversed: BTreeSet::new(),
             later: BTreeSet::new(),
-            cookies: Cookies::of(text),
         };
         let mut names = names(text).map(|name| name.start).peekable();
         while let Some(start) = names.next() {
@@ -204,9 +225,8 @@ impl EscapedNames {
 
     /// The ranges of the finished `text` to cover.
     pub(super) fn values(&self, text: &str) -> Vec<Range<usize>> {
-        let cookies = self.cookies.values(text);
         if self.first.is_empty() {
-            return merged(cookies);
+            return Vec::new();
         }
         let mut starts: Vec<usize> = names(text).map(|name| name.end).collect();
         starts.extend(
@@ -220,7 +240,9 @@ impl EscapedNames {
             let next = starts.get(nth + 1).copied().unwrap_or(text.len());
             // What stands behind the next one is read from there, so a run is read once.
             let is_first_whole = words(&text[start..next]).next().is_some_and(|word| {
-                start + word.end < next || text[next..].chars().next().is_none_or(is_between)
+                start + word.end < next
+                    || text[next..].chars().next().is_none_or(is_between)
+                    || is_escaped_blank(&text[next..])
             });
             if start < read_to || !is_first_whole {
                 continue;
@@ -252,7 +274,6 @@ impl EscapedNames {
                 }
             }
         }
-        found.extend(cookies);
         merged(found)
     }
 
@@ -260,21 +281,26 @@ impl EscapedNames {
     /// it, or else one after it.
     fn holds(&self, text: &str, at: &Range<usize>, is_first: bool) -> bool {
         let word = told_as(&text[at.clone()]);
-        let starts_one = |words: &BTreeSet<String>, start: &str| {
-            let from = (Bound::Included(start), Bound::Unbounded);
-            let next = words.range::<str, _>(from).next();
-            next.is_some_and(|next| next.starts_with(start))
-        };
-        let after = &text[at.end..];
         let words = if is_first { &self.first } else { &self.later };
-        let is_cut =
-            after.is_empty() || after == TRUNCATED_SUFFIX || marker_at(text, at.end).is_some();
         words.contains(word)
-            || is_cut && starts_one(words, word)
+            || is_cut_at(text, at.end) && starts_one(words, word)
             || is_first
                 && word.len() >= MIN_END_BYTES
                 && starts_one(&self.reversed, &reversed(word))
     }
+}
+
+/// Whether one of `words` starts with `start`.
+pub(super) fn starts_one(words: &BTreeSet<String>, start: &str) -> bool {
+    let from = (Bound::Included(start), Bound::Unbounded);
+    let next = words.range::<str, _>(from).next();
+    next.is_some_and(|next| next.starts_with(start))
+}
+
+/// Whether a marker or a cut can have taken what stood at `end`.
+pub(super) fn is_cut_at(text: &str, end: usize) -> bool {
+    let after = &text[end..];
+    after.is_empty() || after == TRUNCATED_SUFFIX || marker_at(text, end).is_some()
 }
 
 fn reversed(word: &str) -> String {
