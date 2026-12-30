@@ -1043,8 +1043,10 @@ pub mod testing {
     fn the_keyboard_focus_is_seen_in_every_list() {
         use crate::events::testing::{batch, detection, id};
         let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(root.path().join("config/telltale/settings.d")).unwrap();
-        let file = root.path().join("config/telltale/settings.d/10-mine.yaml");
+        // Joined as the app does, whose rows are named by their path.
+        let folder = root.path().join("config/telltale").join("settings.d");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("10-mine.yaml");
         std::fs::write(&file, "{}\n").unwrap();
         let mut runtime = runtime(app(root.path(), Some("/no/such/telltale")));
         runtime.update(|app, tx| {
