@@ -200,9 +200,13 @@ impl Agent {
     }
 }
 
-/// The joined list, or `None` until the inventory is there.
+/// The joined list, or `None` until all of it is there.
 fn listed(app: &App) -> Option<Vec<Agent>> {
     let page = app.page::<Page>();
+    // Hooks that arrive later would change the rows under the pointer.
+    if page.hooks.is_loading() && page.hooks.value.is_none() && page.hooks.error.is_none() {
+        return None;
+    }
     let none = BTreeMap::new();
     let sessions = app.events.health.as_ref().map(|health| &health.sources);
     let mut agents = agents(

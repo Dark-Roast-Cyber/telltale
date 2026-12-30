@@ -101,6 +101,36 @@ fn every_state_keeps_to_the_sizes() {
     look::check(&mut runtime, "read-dialog");
 }
 
+/// Rows that change after they are shown move what the pointer is on.
+#[test]
+fn the_list_waits_for_the_state_of_the_hooks() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = testing::runtime(testing::app(root.path(), Some("/no/such/telltale")));
+    let mut ticket = 0;
+    runtime.update(|app, tx| {
+        app.open("agents", tx);
+        // Newer than those of the page, whose answers are dropped.
+        let page = app.page_mut::<Page>();
+        ticket = page.hooks.begin();
+        let inventory_ticket = page.inventory.begin();
+        let found = inventory(&[("codex", "Codex CLI", "indicator_present")]);
+        page.inventory.finish(inventory_ticket, Ok(found));
+    });
+    runtime.frame(0.1);
+    assert!(runtime.find("agent-codex").is_none());
+    // A telltale without hooks must not hold up the page.
+    runtime.update(|app, _| {
+        let page = app.page_mut::<Page>();
+        page.hooks.finish(ticket, Err("no such command".into()));
+    });
+    runtime.frame(0.2);
+    assert!(runtime.find("agent-codex").is_some());
+    // Nor does a later reading.
+    runtime.update(|app, _| _ = app.page_mut::<Page>().hooks.begin());
+    runtime.frame(0.3);
+    assert!(runtime.find("agent-codex").is_some());
+}
+
 #[test]
 fn enter_opens_an_agent_and_leads_back_to_it() {
     let root = tempfile::tempdir().unwrap();
@@ -115,6 +145,7 @@ fn enter_opens_an_agent_and_leads_back_to_it() {
         ]);
         page.inventory.finish(ticket, Ok(found));
     });
+    testing::settle_all(&mut runtime);
     runtime.frame(0.1);
     let enter = |runtime: &mut rune::Runtime<App>| {
         runtime.key(rune::Key::Enter.into());
