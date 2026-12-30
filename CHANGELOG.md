@@ -11,6 +11,9 @@
   record now says that it was not evaluated; before there was no record. It waits 6 s at
   most for the evaluator, so one that does not answer leaves 3 s to evaluate the call in
   the hook itself; `hooks.evaluator.request_timeout_ms` can only make that shorter.
+- Fixed, hooks: a hook whose stderr the harness had closed could crash on its own
+  diagnostics, which Copilot CLI answers by blocking the call. A detect-only hook also
+  gives up on a harness that does not read its output.
 - Fixed, hooks, OpenCode and Pi plugins: with `mode: "enforce"`, a config root that is gone
   or does not load now denies the call, where the call ran. The plugin waits 60 s for
   Telltale when it enforces (`timeoutMs`, up to 120000), as it gave up before Telltale did.

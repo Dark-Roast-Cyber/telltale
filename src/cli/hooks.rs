@@ -22,6 +22,7 @@ compile_error!(
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use telltale_core::hooks::config::{AskRoute, Config, GrantCover, OnError, RuleContent};
@@ -1358,13 +1359,7 @@ fn hook(
         })
         .unwrap_or(Gate::Enforce)
     };
-    // Kept where a hook looks for it that cannot read the settings.
-    if !detect_only
-        && loaded.is_ok()
-        && let Ok(dir) = fallback_config().resolved_state_dir()
-    {
-        declared::remember_enforcing(&dir, harness, gate == Gate::Enforce);
-    }
+    let (finished, own_record) = std::sync::mpsc::channel();
     if gate == Gate::DetectOnly {
         let config = loaded
             .as_ref()
@@ -1373,8 +1368,15 @@ fn hook(
         // cannot start leaves the harness's own timeout.
         let _ = std::thread::Builder::new().spawn(move || {
             std::thread::sleep(DETECT_ONLY_DEADLINE.saturating_sub(started.elapsed()));
-            give_up(harness, config, json_reply);
+            give_up(harness, config, json_reply, own_record);
         });
+    }
+    // Kept where a hook looks for it that cannot read the settings.
+    if !detect_only
+        && loaded.is_ok()
+        && let Ok(dir) = fallback_config().resolved_state_dir()
+    {
+        declared::remember_enforcing(&dir, harness, gate == Gate::Enforce);
     }
     let payload = caught(read_payload);
     // From here on the hook is the one of the harness that sent the payload,
@@ -1392,35 +1394,65 @@ fn hook(
         // The payload is lost with the panic: it names no event.
         None => unreadable_answer(harness, &config, HOOK_PANICKED, &[]),
     };
-    release(harness, gate, answer, json_reply)
+    if let Some(status) = release(harness, gate, answer, json_reply) {
+        return status;
+    }
+    // Given up on. What became of the call is recorded by now, so the thread
+    // that gave up need not record it; that thread ends the process.
+    let _ = finished.send(());
+    loop {
+        std::thread::park();
+    }
 }
 
-/// How long a hook that gives up waits for its record to be written: what
-/// held the hook up may be the disk the record goes to.
-const LAST_RECORD_WAIT: Duration = Duration::from_millis(500);
+/// How long a hook that gives up may still take to answer and record it: what
+/// held the hook up may be the disk or the pipe these go to.
+const LAST_WAIT: Duration = Duration::from_millis(500);
+
+/// The part of [`LAST_WAIT`] left to a call that is being recorded just then.
+const OWN_RECORD_WAIT: Duration = Duration::from_millis(250);
 
 /// End a detect-only hook that has not finished by [`DETECT_ONLY_DEADLINE`]:
-/// no opinion, an `error` record (`hook_deadline`) and exit status 0.
-fn give_up(harness: Harness, config: Config, json_reply: bool) -> ! {
-    release(harness, Gate::DetectOnly, Answer::NONE, json_reply);
-    let (done, recorded) = std::sync::mpsc::channel();
-    let _ = std::thread::Builder::new().spawn(move || {
-        record_unhandled(&config, harness, "", HOOK_DEADLINE_PASSED);
-        eprintln!(
+/// no opinion, an `error` record (`hook_deadline`) unless the call gets its own
+/// (`own_record`), and exit status 0, whatever of this can still be done.
+fn give_up(
+    harness: Harness,
+    config: Config,
+    json_reply: bool,
+    own_record: std::sync::mpsc::Receiver<()>,
+) -> ! {
+    let answering = std::thread::Builder::new().spawn(move || {
+        if release(harness, Gate::DetectOnly, Answer::NONE, json_reply).is_none() {
+            // The hook is answering, and ends the process when it has.
+            return;
+        }
+        if own_record.recv_timeout(OWN_RECORD_WAIT).is_err() {
+            record_unhandled(&config, harness, "", HOOK_DEADLINE_PASSED);
+        }
+        diagnose(format_args!(
             "telltale hooks: detect-only hook gave up after {} s without an answer",
             DETECT_ONLY_DEADLINE.as_secs()
-        );
-        let _ = done.send(());
+        ));
+        std::process::exit(0);
     });
-    let _ = recorded.recv_timeout(LAST_RECORD_WAIT);
+    if answering.is_ok() {
+        std::thread::sleep(LAST_WAIT);
+    }
     std::process::exit(0);
 }
 
+/// Whether the harness has its answer. The hook and the thread that gives up
+/// on it can both come to answer, and two answers are not valid output.
+static ANSWERED: AtomicBool = AtomicBool::new(false);
+
 /// Hand the harness what `gate` releases of `answer`, and return the exit
-/// status.
-fn release(harness: Harness, gate: Gate, answer: Answer, json_reply: bool) -> i32 {
+/// status; `None`, and nothing is written, when it has its answer already.
+fn release(harness: Harness, gate: Gate, answer: Answer, json_reply: bool) -> Option<i32> {
+    if ANSWERED.swap(true, Ordering::Relaxed) {
+        return None;
+    }
     let answer = gate.release(answer);
-    if json_reply {
+    Some(if json_reply {
         // Optional subprocess framing, AFTER the gate. A no-op is explicit;
         // empty/truncated stdout is never a successful reply. Native command
         // hooks keep their original stdout and exit semantics.
@@ -1437,7 +1469,7 @@ fn release(harness: Harness, gate: Gate, answer: Answer, json_reply: bool) -> i3
             no_opinion(harness);
         }
         deliver(answer)
-    }
+    })
 }
 
 /// What the harness reads as "no opinion", where that is not empty stdout
@@ -1460,7 +1492,9 @@ fn read_payload() -> Option<Vec<u8>> {
         .take(MAX_PAYLOAD_BYTES + 1)
         .read_to_end(&mut bytes)
     {
-        eprintln!("telltale hooks: cannot read hook payload: {error}");
+        diagnose(format_args!(
+            "telltale hooks: cannot read hook payload: {error}"
+        ));
         return None;
     }
     // Keep memory bounded but drain the rest, so the harness never sees a
@@ -1492,7 +1526,7 @@ fn record_unhandled(config: &Config, harness: Harness, hook_event: &str, code: &
             .record_unhandled(harness.name(), hook_event, code);
     });
     if recorded.is_none() {
-        eprintln!("telltale hooks: recording {code} panicked");
+        diagnose(format_args!("telltale hooks: recording {code} panicked"));
     }
 }
 
@@ -1567,26 +1601,26 @@ fn resolve_config(
         Ok(config) => Ok(config),
         Err(error) => {
             // Details (which may include a path) go to stderr only.
-            eprintln!("telltale hooks: {error}");
+            diagnose(format_args!("telltale hooks: {error}"));
             let config = fallback_config();
             record_unhandled(&config, harness, "", "config_invalid");
             if unreadable {
                 record_unhandled(&config, harness, "", "settings_unreadable");
-                eprintln!(
+                diagnose(format_args!(
                     "telltale hooks: a settings file or folder cannot be read, so whether it sets hooks.mode: enforce is unknown: {}",
                     if gate == Gate::Enforce {
                         "the last settings that loaded enforced, so tool calls are denied"
                     } else {
                         "no settings that enforced loaded last, so NOTHING IS ENFORCED"
                     }
-                );
+                ));
             }
             if gate == Gate::Enforce {
                 Err(())
             } else {
-                eprintln!(
+                diagnose(format_args!(
                     "telltale hooks: the configuration did not load and does not set hooks.mode: enforce: detect-only with the defaults"
-                );
+                ));
                 Ok(config)
             }
         }
@@ -1625,11 +1659,13 @@ fn unreadable_answer(
     bytes: &[u8],
 ) -> Answer {
     let (call_reason, payload_reason) = if code == HOOK_PANICKED {
-        eprintln!("telltale hooks: the hook panicked ({code})");
+        diagnose(format_args!("telltale hooks: the hook panicked ({code})"));
         let reason = "Telltale failed while evaluating it (hook_panicked).";
         (reason, reason)
     } else {
-        eprintln!("telltale hooks: unusable hook payload ({code})");
+        diagnose(format_args!(
+            "telltale hooks: unusable hook payload ({code})"
+        ));
         (
             "Telltale could not read it (payload too large or malformed).",
             "Telltale could not read this hook payload and fails closed.",
@@ -1671,7 +1707,9 @@ fn unusable_event_answer(
     hook_event: &str,
     code: &'static str,
 ) -> Answer {
-    eprintln!("telltale hooks: unusable hook payload ({code})");
+    diagnose(format_args!(
+        "telltale hooks: unusable hook payload ({code})"
+    ));
     record_unhandled(config, harness, hook_event, code);
     if harness.is_pre_tool_use(hook_event) {
         return Answer::output(harness.render_event_verdict(
@@ -1840,9 +1878,16 @@ fn serve(config_dirs: &[PathBuf]) -> i32 {
     }
 }
 
+/// One line on stderr. A hook says everything this way: `eprintln!` panics on
+/// a stderr that the harness closed, and the exit status would then be a crash's,
+/// which some harnesses block on.
+fn diagnose(message: std::fmt::Arguments<'_>) {
+    let _ = writeln!(std::io::stderr().lock(), "{message}");
+}
+
 /// Hooks diagnostics go to this process's stderr, as one line each.
 pub(crate) fn stderr_diagnostics() -> telltale_core::hooks::telemetry::Diagnostics {
-    std::sync::Arc::new(|message: &str| eprintln!("{message}"))
+    std::sync::Arc::new(|message: &str| diagnose(format_args!("{message}")))
 }
 
 #[cfg(test)]

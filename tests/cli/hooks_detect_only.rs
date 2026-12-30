@@ -317,3 +317,58 @@ fn no_harness_waits_longer_than_the_deadline_and_the_record_says_why() {
         });
     });
 }
+
+/// Input that is only complete when the hook gives up: the hook and the
+/// thread that gives up on it both come to answer, and one of them does.
+#[test]
+fn a_hook_that_ends_as_it_is_given_up_answers_once() {
+    on_every_harness(|entry| {
+        std::thread::scope(|scope| {
+            for ms in [9_700, 9_850, 9_950, 10_000, 10_100] {
+                scope.spawn(move || {
+                    let host = Host::new(entry);
+                    std::fs::create_dir_all(&host.state).unwrap();
+                    // Held, so that writing the record takes a while.
+                    let lock = std::fs::File::create(host.state.join("telemetry.jsonl.lock"));
+                    let lock = lock.unwrap();
+                    lock.lock().unwrap();
+                    let seen =
+                        host.silent_after("late", Duration::from_millis(ms), Some(b"not json"));
+                    assert!(!seen.records.is_empty(), "{}, {ms}", entry.harness);
+                });
+            }
+        });
+    });
+}
+
+/// A harness that closed the hook's stderr, or that does not read its stdout,
+/// still gets exit status 0: some block on any other, and all wait.
+#[test]
+fn a_closed_stderr_or_a_full_stdout_stops_no_harness() {
+    on_every_harness(|entry| {
+        let harness = entry.harness;
+        for payload in ["not json", ""] {
+            let (reader, writer) = std::io::pipe().unwrap();
+            drop(reader);
+            let mut child = Host::new(entry).hook().stderr(writer).spawn().unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(payload.as_bytes()).unwrap();
+            drop(stdin);
+            let status = ended(&mut child, harness);
+            assert_eq!(status.code(), Some(0), "{harness}: {payload:?}");
+        }
+
+        let (reader, writer) = std::io::pipe().unwrap();
+        let mut filler = writer.try_clone().unwrap();
+        // Ends with the reader, at the end of this test.
+        std::thread::spawn(move || while filler.write_all(&[0; 4096]).is_ok() {});
+        std::thread::sleep(Duration::from_millis(500));
+        let host = Host::new(entry);
+        let mut child = host.hook().stdout(writer).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(b"not json").unwrap();
+        let started = Instant::now();
+        assert_eq!(ended(&mut child, harness).code(), Some(0), "{harness}");
+        assert!(started.elapsed() < BOUND, "{harness}");
+        drop(reader);
+    });
+}

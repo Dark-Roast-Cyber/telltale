@@ -235,6 +235,13 @@ lock that another process holds, an evaluator that does not answer, or a badly
 overloaded machine. Such a call runs without a verdict, and its record says so.
 Reading the configuration is not interrupted.
 
+There is no `hook_deadline` record where the harness ends the hook first. The
+generated settings give some events 10 s or less: on Claude Code and Codex CLI
+permission requests, prompts, session and subagent events, and `Stop` on Codex
+CLI and Antigravity. The hooks before and after a tool call have 30 s or more.
+OpenCode and Pi wrappers have
+[a limit of their own](harnesses/opencode.md#install-the-pilot).
+
 The gate opens only for a configuration that **was read and says
 `hooks.mode: enforce`**. Everything else is detect-only:
 
