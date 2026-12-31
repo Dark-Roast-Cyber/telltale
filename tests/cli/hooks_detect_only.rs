@@ -335,7 +335,9 @@ fn no_harness_waits_longer_than_the_deadline_and_the_record_says_why() {
 fn a_hook_that_ends_as_it_is_given_up_answers_once() {
     const MOMENTS: [u64; 5] = [9_700, 9_850, 9_950, 10_000, 10_100];
     on_every_harness(|entry| {
-        let row = ENTRIES.iter().position(|other| std::ptr::eq(other, entry));
+        let row = Harness::ALL
+            .iter()
+            .position(|harness| harness.name() == entry.harness);
         let row = row.unwrap();
         std::thread::scope(|scope| {
             for ms in [MOMENTS[row % 5], MOMENTS[(row + 2) % 5]] {
