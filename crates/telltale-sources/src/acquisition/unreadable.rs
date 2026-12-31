@@ -149,18 +149,4 @@ fn lock_wait_at(now: Instant, deadline: Option<Instant>) -> Duration {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_lock_is_waited_for_at_most_half_of_the_time_left() {
-        let now = Instant::now();
-        let wait = |left| lock_wait_at(now, Some(now + Duration::from_millis(left)));
-        assert_eq!(wait(200), Duration::from_millis(100));
-        assert_eq!(wait(9_000), Duration::from_millis(4_500));
-        assert_eq!(wait(60_000), Duration::from_secs(5));
-        assert_eq!(lock_wait_at(now, None), Duration::from_secs(5));
-        let later = now + Duration::from_secs(1);
-        assert_eq!(lock_wait_at(later, Some(now)), Duration::ZERO);
-    }
-}
+mod tests;

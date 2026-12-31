@@ -43,7 +43,7 @@ defines purpose metadata. For example, `approval_bypass` describes behavior,
 `policy_violation` is a detection class, and `alert` is an analytic intent.
 
 Add `atlas.*` tags only for specific mappings and update the
-[ATLAS coverage map](https://github.com/Dark-Roast-Cyber/telltale-detections/blob/main/docs/atlas-coverage.md).
+[ATLAS coverage map](https://github.com/Dark-Roast-Cyber/agent-detections/blob/main/docs/atlas-coverage.md).
 Scans, tests, and validation do not fetch ATLAS data.
 
 ### Name and ID Convention
@@ -85,7 +85,7 @@ Every rule should have a documented rationale for its severity level. This ratio
 ## Community Rules
 
 Community rules are developed in the
-[community detections repository](https://github.com/Dark-Roast-Cyber/telltale-detections)
+[community detections repository](https://github.com/Dark-Roast-Cyber/agent-detections)
 and ship as the `telltale.community` rule package (namespace `tdx`). Telltale
 embeds a pinned release and enables it by default; see
 [Install](install.md#community-rules-and-rule-packages) for the opt-out and for
