@@ -917,7 +917,9 @@ Of 194 synthetic harmless calls on such files, `strict` stopped 59, `standard` 1
   `hooks.thresholds.action_ask`. Its `basis` is `below_threshold`, which is about the
   score that counted. The level in effect is in `telltale hooks check` and
   `telltale hooks status`, not in the record.
-- A [grant for every session](#allowing-a-stopped-call) leaves the recorded rules out.
+- A [grant for every session](#allowing-a-stopped-call) leaves the recorded rules
+  out. A chain that needed one stays in, as the record does not tell, and is shown before
+  you confirm.
 - "Denies on its own" goes by the rule's score in effect and `hooks.thresholds.action_deny`.
 - With the [lock](#tamper-prevention) on, an unset level is `strict` and a lower one is
   invalid configuration.

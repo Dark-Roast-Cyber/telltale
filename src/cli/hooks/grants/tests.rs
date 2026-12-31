@@ -252,6 +252,33 @@ fn a_rule_that_was_only_recorded_is_no_part_of_a_grant() {
     assert!(error.contains("tth.tamper."), "{error}");
 }
 
+/// The record does not say which rules a chain was built from, so one that needed such a
+/// rule, here of an earlier call, is in the grant and is shown before it is confirmed.
+#[test]
+fn a_chain_that_needed_a_recorded_rule_stays_in_a_grant_and_is_shown() {
+    let f = Fixture::new(&decision(|record| {
+        record["decision"]["rule_ids"] = json!(["chain.synthetic", "synthetic.a"]);
+    }));
+    let mut shown = Vec::new();
+    allow(
+        &f.config,
+        &f.dir.path().join("records.jsonl"),
+        &f.grants(),
+        RECORD_ID,
+        None,
+        true,
+        &mut "allow\n".as_bytes(),
+        &mut shown,
+    )
+    .unwrap();
+    assert_eq!(f.written()[0].rule_ids, ["chain.synthetic", "synthetic.a"]);
+    let shown = String::from_utf8(shown).unwrap();
+    assert!(
+        shown.contains("detections: chain.synthetic, synthetic.a"),
+        "{shown}"
+    );
+}
+
 #[test]
 fn an_escaped_tool_label_requires_its_native_name_before_confirmation() {
     const NATIVE: &str = "AKIASYNTHETIC0000000";

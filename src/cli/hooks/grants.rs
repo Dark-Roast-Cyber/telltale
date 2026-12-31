@@ -181,7 +181,9 @@ fn find_record(path: &Path, record_id: &str) -> Result<Value, String> {
 /// The same rules as the hook's (`RequestDecision::grantable`), as far as
 /// the record carries them: the evaluation must be `complete` with no
 /// visibility limits. `recorded_only` are the rules that count in no verdict at the
-/// configured level of harness protection.
+/// configured level of harness protection; they are left out. A chain that needed one
+/// stays in, also where it did not stop the call: the record does not say which rules a
+/// chain was built from. The person sees it before confirming.
 fn grantable(
     record: &Value,
     covers: GrantCover,
