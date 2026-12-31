@@ -673,6 +673,7 @@ fn failures(rows: Vec<String>) {
     );
 }
 
+mod joined_scripts;
 mod nested_commands;
 mod quoting;
 mod reader_bounds;

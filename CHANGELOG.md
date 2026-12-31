@@ -124,6 +124,12 @@
   evaluated. Before, no rule saw them, as OpenCode stores only the script. A command that
   a script puts together at run time, or calls under another name, is [still not
   read](docs/opencode-live-ingestion.md#supported-text).
+- Fixed, detection: a command in the script of a shell or of `eval` was missed, or found
+  without what it runs, where a quote inside the script stood before it or around one of its
+  words, or where the script was joined of several quoted pieces. Such a script is now read
+  as the one text its shell gets, at up to four levels, in sessions, the process chain rules
+  and hooks. Sessions that were already scanned can give new findings when they are scanned
+  again. What was found before keeps its identities and delivery keys.
 - Fixed, scan: where a Codex or OpenCode call holds several commands, a rule on
   `tool.command` is tried against [each of them by itself](docs/rule-format.md#fields).
   Before, it saw none, and rules on `tool.arguments` saw Codex's only as they stand in
