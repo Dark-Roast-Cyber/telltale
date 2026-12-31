@@ -18,6 +18,7 @@ mod declared_values;
 mod escaped_names;
 mod far_names;
 mod neighbour_values;
+mod nested_quotes;
 mod record_text;
 mod shown_words;
 use cover::{End, beside_script, carried, cover, cover_values, joined, opened_values};

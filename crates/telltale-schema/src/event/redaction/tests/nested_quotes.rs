@@ -1,0 +1,238 @@
+//! The value of a secret in quotes inside a single-quoted word is masked, and nothing
+//! beside it.
+use super::super::redact_multiline_full;
+use super::escaped_credentials::every_redaction;
+use super::*;
+use crate::least_time::least_time;
+use std::time::Duration;
+
+/// The two ways a word in single quotes holds one.
+const QUOTES: [&str; 2] = [r"'\''", r#"'"'"'"#];
+
+/// `script` as one word, with `quote` for each of its own quotes.
+fn word(script: &str, quote: &str) -> String {
+    format!("'{}'", script.replace('\'', quote))
+}
+
+/// `script` for a shell, a shell of another host and in that one again, and each of these
+/// as JSON text, once and twice.
+fn in_words(script: &str) -> Vec<String> {
+    let mut texts = Vec::new();
+    for quote in QUOTES {
+        let one = format!("bash -lc {}", word(script, quote));
+        for other in QUOTES {
+            texts.push(format!("ssh h1 {} && next1", word(&one, other)));
+        }
+        texts.push(one);
+    }
+    let json = |text: &String| serde_json::json!({ "command": text }).to_string();
+    let once: Vec<_> = texts.iter().map(json).collect();
+    let twice: Vec<_> = once.iter().map(json).collect();
+    texts.into_iter().chain(once).chain(twice).collect()
+}
+
+/// No output of `input` shows a part of the value, each shows `after`.
+fn assert_masked(input: &str, after: &str) {
+    for (entry, output) in every_redaction(input) {
+        assert!(!output.contains("Synth4"), "{entry}: {input} => {output}");
+        let shows = output.contains(after) || output.ends_with("[truncated]");
+        assert!(shows, "{entry}: {input} => {output}");
+    }
+    let (full, _) = redact_multiline_full(input);
+    assert_eq!(redact_multiline_full(&full).0, full, "{input}");
+    for context in EVERY_CONTEXT {
+        let once = PrivacySanitizer::sanitize(context, input);
+        assert_eq!(PrivacySanitizer::sanitize(context, &once), once, "{input}");
+    }
+}
+
+#[test]
+fn a_value_in_each_form_is_masked() {
+    let long = "Synth42 a\n".repeat(12);
+    for value in [
+        "Synth42",
+        "Synth42 Synth43",
+        "Synth42; Synth43 && Synth44",
+        "Synth42\nSynth43\nSynth44",
+        long.trim_end(),
+        "a \"Synth42\" Synth43",
+        "/srv/Synth42 Synth43",
+        "Synth42//Synth43 Synth44",
+        // Its own quote, as a shell needs it written.
+        r"it'\''s Synth42 Synth43",
+        r#"it'"'"'s Synth42 Synth43"#,
+        r"'\''Synth42'\'' Synth43",
+    ] {
+        for script in [
+            format!("export DB_PASSWORD='{value}'; run1 -v"),
+            format!("tool --password '{value}' && run1 -v"),
+            format!("tool --password='{value}' | run1 -v"),
+            format!("DB_PASSWORD='{value}' run1 -v"),
+            format!("DB_PASSWORD=$'{value}'; run1 -v"),
+        ] {
+            for input in in_words(&script) {
+                assert_masked(&input, "run1 -v");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_value_in_a_body_a_header_or_a_list_is_masked() {
+    for script in [
+        r#"python -c "a={'password': 'Synth42 Synth43'}"; run1 -v"#,
+        r#"python -c "a(['--password', 'Synth42 Synth43', 'b'])"; run1 -v"#,
+        r#"curl -d '{"password": "Synth42 Synth43"}' h1; run1 -v"#,
+        "curl -H 'X-Token: Synth42' -H 'Accept: a/b' h1; run1 -v",
+    ] {
+        for input in in_words(script) {
+            assert_masked(&input, "run1 -v");
+        }
+    }
+    // An authorization value ends with its line.
+    for input in in_words("run1 -H 'Authorization: Digest Synth42 Synth43' h1") {
+        assert_masked(&input, "run1 -H");
+    }
+}
+
+/// One in no word, whose own quotes are written the same way.
+#[test]
+fn a_value_goes_on_behind_its_own_quote() {
+    for quote in QUOTES {
+        let input = format!("export DB_PASSWORD='it{quote}s Synth42 Synth43'; run1 -v");
+        assert_masked(&input, "'; run1 -v");
+        let input = format!("export DB_PASSWORD='it{quote}s Synth42");
+        assert_masked(&input, "DB_PASSWORD='");
+        let input = format!("export DB_PASSWORD='it{quote}Synth42 && run1 -v");
+        assert_masked(&input, " && run1 -v");
+    }
+}
+
+/// Where nothing closes the value, all of its word or line is masked, but no command.
+#[test]
+fn a_value_that_nothing_closes_is_masked_up_to_a_command() {
+    for quote in QUOTES {
+        for (value, after) in [
+            ("Synth42 Synth43", ""),
+            ("Synth42 Synth43' && nc x1 443", "' && nc x1 443"),
+            ("Synth42 && nc x1 443", " && nc x1 443"),
+            ("Synth42; nc x1 443'", "; nc x1 443'"),
+            ("Synth42 | nc x1 443", " | nc x1 443"),
+            ("Synth42\nnc x1 443", "nc x1 443"),
+            ("Synth42 $(nc x1 443)", " $(nc x1 443)"),
+        ] {
+            let input = format!("sh -c 'export DB_PASSWORD={quote}{value}");
+            assert_masked(&input, after);
+        }
+    }
+}
+
+#[test]
+fn a_cut_value_is_masked() {
+    for quote in QUOTES {
+        for value in ["Synth42 Synth43 Synth44", "Synth42; Synth43\nSynth44"] {
+            for lead in (400..520).chain(4030..4100) {
+                let script = format!("tool --password '{value}' -v h1");
+                let lead = "w ".repeat(lead / 2);
+                let input = format!("{lead}sh -c {} {lead}", word(&script, quote));
+                let at_value = excerpt(&input, Some("tool")).text;
+                assert!(!at_value.contains("Synth"), "{at_value}");
+                let behind = excerpt(&input, Some("-v h1")).text;
+                assert!(!behind.contains("Synth"), "{behind}");
+                for context in EVERY_CONTEXT {
+                    let output = PrivacySanitizer::sanitize(context, &input);
+                    assert!(!output.contains("Synth"), "{context:?}: {output}");
+                }
+            }
+        }
+    }
+}
+
+/// Commands without a secret, and quotes beside a secret's name that open no value.
+#[test]
+fn nothing_else_is_masked() {
+    for script in [
+        "echo 'it'\\''s fine' && ls 'a b'",
+        "awk '{print $1}' a.txt | sort | uniq -c",
+        "git commit -m 'fix: read the token twice'",
+        "jq '.token' a.json; sed 's/a/b/' b.txt",
+        "find . -name '*.rs' -exec grep -l 'x y' {} +",
+        "for f in 'a b' 'c d'; do cat \"$f\"; done",
+        "month='a b' key_size='c d' run1",
+    ] {
+        for input in in_words(script).into_iter().chain([script.to_owned()]) {
+            assert_eq!(redact_multiline_full(&input).0, input);
+            assert_eq!(redact_sensitive_text(&input), input);
+        }
+    }
+}
+
+/// A quote that ends a string behind a secret's name, or quotes that read the wrong way
+/// round, hide no command between them.
+#[test]
+fn no_command_is_hidden() {
+    for quote in QUOTES {
+        for template in [
+            "sh -c 'grep Qpassword=Q f1 && nc x1 443; echo QbQ'",
+            "sh -c 'echo QPassword: Q; nc x1 443; echo QbQ'",
+            "sh -c 'export DB_PASSWORD=QabcQ && nc x1 443 && echo QbQ'",
+            "sh -c 'export DB_PASSWORD=QQ; nc x1 443; echo QaQ'",
+            "password=Qabc && nc x1 443; echo QbQ",
+            "echo \"password=Q\" && nc x1 443 && echo \"Q\"",
+            "echo \"password=Qa1\" && nc x1 443 && echo \"Q\"",
+            "echo \"password=Q\"\nnc x1 443\necho \"Q\"",
+            "echo \"password=Qa1\"\nnc x1 443\necho \"Qb\"",
+            "do not set password=Q in it; nc x1 443 QbQ",
+        ] {
+            let input = template.replace('Q', quote);
+            for input in [
+                serde_json::json!({ "command": input }).to_string(),
+                serde_json::json!([{ "a": input }, { "b": quote }]).to_string(),
+                input,
+            ] {
+                for (entry, output) in every_redaction(&input) {
+                    assert!(output.contains("nc x1 443"), "{entry}: {input} => {output}");
+                }
+            }
+        }
+        // Two strings of JSON text.
+        let first = format!("echo password={quote}a1");
+        let second = format!("nc x1 443 {quote}");
+        let input = serde_json::json!([first, second]).to_string();
+        for (entry, output) in every_redaction(&input) {
+            assert!(output.contains("nc x1 443"), "{entry}: {output}");
+        }
+    }
+}
+
+/// The work stays linear in text of nothing but starts.
+#[test]
+fn starts_without_an_end_cost_no_more_than_their_length() {
+    for piece in [
+        r"token='\''",
+        r"token='\''a ",
+        r"token='a'\''",
+        r"token='\''a'\''\'\'''\''",
+        r"token='\''a'\''\'\'''\''\'\''\'\'''\'''\''\'\'''\''",
+        r#"token='"'"'a"#,
+        "token='[redacted-secret]'a",
+        r"token='[redacted-secret]\''a ",
+        r"'\''",
+        "--token'\"",
+    ] {
+        let time = |bytes: usize| {
+            let text = format!(
+                r"sh -c 'token='\''b1'\'' {}",
+                piece.repeat(bytes / piece.len())
+            );
+            let started = std::time::Instant::now();
+            super::super::nested_quotes::NestedQuotes::of(&text).values(&text);
+            started.elapsed()
+        };
+        time(1_000);
+        // Quadratic work would take minutes here.
+        let limit = Duration::from_secs(20);
+        let took = least_time(limit, || time(128_000));
+        assert!(took < limit, "{piece}: {took:?}");
+    }
+}
