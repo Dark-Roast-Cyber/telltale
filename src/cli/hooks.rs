@@ -1322,8 +1322,9 @@ fn unreadable_call_policy(config: &Config) -> OnError {
 /// The gate is settled first, from the configuration alone, and everything
 /// else only builds an [`Answer`] for it. Detect-only (the default) therefore
 /// holds whatever happens below: nothing is written to stdout, the exit
-/// status is 0, and the process ends by [`DETECT_ONLY_DEADLINE`], including
-/// when the payload is unreadable, the configuration is broken or the code
+/// status is 0, and the process ends at most [`LAST_WAIT`] after
+/// [`DETECT_ONLY_DEADLINE`], including when the payload is unreadable, the
+/// configuration is broken or the code
 /// panics. Only `hooks.mode: enforce` in a configuration that was read lets
 /// an answer through.
 ///

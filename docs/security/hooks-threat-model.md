@@ -42,7 +42,7 @@ it. Tests pin this on every entry point (`tests/cli/hooks_detect_only.rs`,
 
 Residual ways a detect-only installation can still stop a call, all outside
 the hook process: the hook command cannot start (missing binary) on a harness
-that blocks on a failed hook, an operator-set hook timeout under 11 s together
+that blocks on a failed hook, an operator-set hook timeout under 12 s together
 with a block-on-failure option, and the optional Codex exec-policy file, which
 Codex applies natively.
 
