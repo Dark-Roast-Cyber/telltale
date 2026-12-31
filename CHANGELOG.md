@@ -109,10 +109,16 @@
   the script or the JSON.
 - Fixed, scan: the calls that Codex's `multi_tool_use.parallel` holds are read as the
   calls they are. Before, their commands were only read as part of one JSON text, so
-  download-and-run chains and the command of a long call were missed.
+  download-and-run chains and the command of a long call were missed. The replay
+  identity of such a call covers the calls it holds.
 - Fixed, scan: the command of Claude Code's `Monitor` tool is read as a shell command.
   Before, one over 4 KiB was not evaluated. Such a call now raises `execution.shell`
   (low), as every `Bash` call does.
+- Embedding: the five changes above can give new findings for calls that were already
+  scanned, and do not change `semantic_identity`: the native action profile stays 22. A
+  host that scans old sessions again only when it changes, and already ran a build with
+  profile 22, does not pick them up there. See the
+  [migration guide](docs/migrations/0.9.0.md#calls-that-hold-other-commands).
 - Fixed, rules: a rule file whose condition is a very long row of `not` ended the process,
   as the parser ran out of stack. `not` now counts toward the limit of 32 levels, and such
   a file is refused like any other that is not valid.

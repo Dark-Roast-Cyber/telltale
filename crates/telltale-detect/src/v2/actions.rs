@@ -1249,7 +1249,8 @@ struct ActionView {
     opened_paths: Range<usize>,
     /// The fields and `recorded_paths` of this call read without its declared
     /// operation, when they differ: the replay identity covers what it covered
-    /// before declarations existed, so a declaration never changes it.
+    /// before declarations existed. A declaration changes it only for a call that
+    /// [`holds_unread_calls`].
     replay_basis: Option<Box<ReplayBasis>>,
 }
 
@@ -1452,7 +1453,7 @@ fn declaration_adds(
 
 /// The view of a call read with its declaration, on a detached budget, which
 /// keeps the replay identity of the reading without it, `base`, when the two
-/// differ. A failed reading leaves `base`.
+/// differ, unless the call [`holds_unread_calls`]. A failed reading leaves `base`.
 fn declared_view(
     observation: &CanonicalObservationV2,
     budget: &RetentionBudget,
@@ -1460,7 +1461,10 @@ fn declared_view(
 ) -> ActionView {
     match read_view(observation, &mut budget.detached(), true) {
         Ok(mut declared) => {
-            if declared.fields != base.fields || declared.recorded_paths != base.recorded_paths {
+            if !holds_unread_calls(observation, &base)
+                && (declared.fields != base.fields
+                    || declared.recorded_paths != base.recorded_paths)
+            {
                 declared.replay_basis = Some(Box::new(ReplayBasis {
                     fields: base.fields,
                     recorded_paths: base.recorded_paths,
@@ -1470,6 +1474,18 @@ fn declared_view(
         }
         Err(_) => base,
     }
+}
+
+/// Whether a call holds other calls of which `base`, its reading without its
+/// declaration, has nothing but the call's own tool name, as where they stand in a
+/// list. By that reading, all such calls of one time and ID would be the same.
+fn holds_unread_calls(observation: &CanonicalObservationV2, base: &ActionView) -> bool {
+    let ObservationBody::Tool(tool) = observation.body() else {
+        return false;
+    };
+    tool.operation()
+        .is_some_and(ToolOperation::replaces_command)
+        && base.fields.keys().all(|field| *field == "tool_name")
 }
 
 /// What the keys of a call's arguments say, or its command text where it has

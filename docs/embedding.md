@@ -1116,6 +1116,9 @@ Three scores exist and must stay distinct: native finding risk
   comment or a here-document. The profile notes below say when that is so. A
   `delivery_key` also holds `semantic_identity`, which every new profile changes, so
   this matters only to a host that compares replay identities itself.
+- It goes by the call as read without what the client's tool table declares, except for
+  a call that holds others and gives no text of its own, such as Codex's
+  `multi_tool_use.parallel`: there it covers the calls held, in their order.
 - Only what was read is compared. An action keeps its replay identity where part of
   the source was left out: older sessions past the limit, observations passed over, the
   unread end of a file, or rows outside a store window. A candidate there with the same
