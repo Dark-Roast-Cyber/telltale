@@ -279,14 +279,14 @@ test("detect-only starts no child that has no time to finish", async t => {
   const file = executable(t, "")
   fs.writeFileSync(file, `#!${process.execPath}
     require('fs').appendFileSync(${JSON.stringify(file + ".log")},'x');setInterval(()=>{},1000)`)
-  // 11 s are a child's own; what is left of the limit is for the queue.
-  const before = await callback({ executable: file, timeoutMs: 11300, maxConcurrent: 1 })
+  // 12 s are a child's own; what is left of the limit is for the queue.
+  const before = await callback({ executable: file, timeoutMs: 12300, maxConcurrent: 1 })
   const start = performance.now()
   const first = before(event)
   assert.equal(await before(event), undefined)
   assert.ok(performance.now() - start < 5000, "the second call waited out the first")
   assert.equal(await first, undefined)
-  assert.ok(performance.now() - start >= 11000, "the first call lost its time to the queue")
+  assert.ok(performance.now() - start >= 12000, "the first call lost its time to the queue")
   assert.equal(fs.readFileSync(file + ".log", "utf8"), "x")
 })
 

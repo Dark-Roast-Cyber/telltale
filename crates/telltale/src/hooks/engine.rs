@@ -390,6 +390,11 @@ impl Engine {
         Ok(engine)
     }
 
+    /// The rules that are only recorded at the level of harness protection, by ID.
+    pub fn recorded_only_rules(&self) -> &BTreeSet<String> {
+        &self.options.set_apart
+    }
+
     /// `protected_paths` are this installation's own state, telemetry, config
     /// and socket paths; with self-protection on, writes to them are detected
     /// even when they are outside the default locations the static rules know.

@@ -293,6 +293,7 @@ fn no_harness_waits_longer_than_the_deadline_and_the_record_says_why() {
                 assert!(seen.took < BOUND, "{harness}: {:?}", seen.took);
             });
             scope.spawn(|| {
+                #[cfg_attr(not(unix), allow(unused_mut))]
                 let mut host = Host::new(entry);
                 let call = host.call(DENIED);
                 let _held = hold_session(&host, &call);
@@ -334,7 +335,13 @@ fn a_hook_that_ends_as_it_is_given_up_answers_once() {
                     lock.lock().unwrap();
                     let seen =
                         host.silent_after("late", Duration::from_millis(ms), Some(b"not json"));
-                    assert!(!seen.records.is_empty(), "{}, {ms}", entry.harness);
+                    assert!(
+                        !seen.records.is_empty(),
+                        "{}, {ms}: {:?}, {}",
+                        entry.harness,
+                        seen.took,
+                        seen.stderr
+                    );
                 });
             }
         });

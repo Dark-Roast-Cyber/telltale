@@ -221,19 +221,5 @@ for a granted call too, whose `session_score_after` stays at
 `session_score_before`. The writer caps a window's score at that bound, so
 a record stays readable even after the ledger was edited by hand, the only
 way a window can exceed it. A strict reader built before this field rejects
-such a record as an unknown field.
-
-## Addendum (2026-12-30): findings that were only recorded
-
-Status: Accepted. The record version stays `telltale_hooks.record.v1`
-because the field is optional and additive.
-
-A `decision` of an enforcing hook from which
-[`hooks.harness_protection`](../README.md#harness-protection) kept a matched rule
-carries `decision.harness_protection`: `level`, the `rule_ids` that did not count (rules,
-and chains that need one of them), the `counted_score` the verdict was reached on, and
-the `verdict` the call's whole score alone reaches. `decision.rule_ids`, `action_score`
-and the session scores still cover every finding. The strict reader accepts the field
-only under `enforce`, with rules the decision lists and a score that is not above the
-call's; a window's bound and a grant's rules are then checked against what counted. A
-strict reader built before this field rejects such a record as an unknown field.
+such a record as an unknown field. [ADR 0011](0011-harness-protection-is-opt-in.md#consequences)
+names the calls of which a window holds less than the whole score.

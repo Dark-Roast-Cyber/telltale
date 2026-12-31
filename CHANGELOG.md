@@ -17,9 +17,11 @@
   configuration stay protected at every level. A hook that only observes returns nothing,
   as before, but its records can name other rules and, in a session with harness findings,
   another verdict. A finding that is only recorded adds nothing to a score, a chain or a
-  count of denials that is acted on; `decision.harness_protection` in the record names it. Consumers
-  that validate hooks records strictly need the updated schema. Seven rules that covered both
-  Telltale and a harness were split, and an override or policy that names one of them now
+  count of denials that is acted on. Its record has the `tth.tamper.` rule and the whole
+  `action_score` beside `verdict: allow`. The schema of the records is the same; a strict
+  reader of an earlier release rejects two rare ones, [named in the
+  ADR](docs/hooks/adr/0011-harness-protection-is-opt-in.md#consequences). Seven rules that
+  covered both Telltale and a harness were split, and an override or policy that names one of them now
   applies to its harness half only. **If a policy lists rules in `enabled_rules`, add the
   seven new names before you upgrade**: `tth.tamper.own_files_write`,
   `tth.tamper.own_files_redirect`, `tth.tamper.own_files_git_write`,
@@ -154,6 +156,12 @@
 - Docs, embedding: [a host's loop](docs/embedding.md#a-hosts-loop) gives the whole order
   of a cycle, with an example host that a test kills at each step, and says what that host
   leaves out.
+- Added, embedding: `SessionRecord::output_in_user_message()` tells which tool results
+  are user messages in which Claude Code or Codex stored command output. Words the user
+  typed in such a message are in the record too and are not told apart, so a host that
+  must not send prompts holds back the whole record. `telltale investigate transcript`
+  shows it as `output_in_user_message`. Kinds, text and record keys are unchanged. See
+  [session records](docs/embedding.md#session-records).
 - Added, embedding: `SourceScan::resume_token_to_store(now)` gives the resume token to
   store. A scan from it reads again what is dated up to ten minutes before `now`. A token
   of an unfinished backlog goes on without that overlap, so where it was near the clock or

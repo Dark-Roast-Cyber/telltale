@@ -6,11 +6,13 @@
 //! ([`super::grants_root`]); the hook only reads it. `allow` and `revoke`
 //! leave a lifecycle record in the hook's records file.
 
+use std::collections::BTreeSet;
 use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use telltale_core::hooks::config::{Config, GrantCover, HOST_RULE_ID_PREFIX};
+use telltale_core::hooks::engine::Engine;
 use telltale_core::hooks::grants::{self, AlwaysGrant, AlwaysScope, GRANTS_DIR};
 use telltale_core::hooks::harness::Harness;
 use telltale_core::hooks::runtime::Runtime;
@@ -178,10 +180,14 @@ fn find_record(path: &Path, record_id: &str) -> Result<Value, String> {
 /// detections (sorted, without repeats), or why a grant could not cover it.
 /// The same rules as the hook's (`RequestDecision::grantable`), as far as
 /// the record carries them: the evaluation must be `complete` with no
-/// visibility limits.
+/// visibility limits. `recorded_only` are the rules that count in no verdict at the
+/// configured level of harness protection; they are left out. A chain that needed one
+/// stays in, also where it did not stop the call: the record does not say which rules a
+/// chain was built from. The person sees it before confirming.
 fn grantable(
     record: &Value,
     covers: GrantCover,
+    recorded_only: &BTreeSet<String>,
 ) -> Result<(&'static str, String, Vec<String>), String> {
     if record["kind"] != "decision" {
         return Err("it is not a decision record".to_owned());
@@ -212,10 +218,8 @@ fn grantable(
                 .collect()
         })
         .unwrap_or_default();
-    // A rule that was only recorded did not stop the call.
-    if let Some(recorded) = decision["harness_protection"]["rule_ids"].as_array() {
-        rule_ids.retain(|id| !recorded.iter().any(|other| other == id));
-    }
+    // Such a rule did not stop the call.
+    rule_ids.retain(|id| !recorded_only.contains(id));
     rule_ids.sort();
     rule_ids.dedup();
     if rule_ids.is_empty() {
@@ -278,8 +282,12 @@ pub(super) fn allow(
         return Err("grants are off (hooks.grants.enabled: false)".to_owned());
     }
     let record = find_record(records, record_id)?;
-    let (harness, tool_label, rule_ids) = grantable(&record, config.grants.covers)
-        .map_err(|cause| format!("record {} cannot be allowed: {cause}", printable(record_id)))?;
+    let engine = Engine::for_config(config).map_err(|error| error.to_string())?;
+    let recorded_only = engine.recorded_only_rules();
+    let (harness, tool_label, rule_ids) = grantable(&record, config.grants.covers, recorded_only)
+        .map_err(|cause| {
+        format!("record {} cannot be allowed: {cause}", printable(record_id))
+    })?;
     if !terminal {
         return Err("run this in a terminal yourself; it asks you to confirm".to_owned());
     }
