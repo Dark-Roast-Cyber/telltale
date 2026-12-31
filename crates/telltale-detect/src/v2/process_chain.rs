@@ -1096,6 +1096,10 @@ fn command_candidates(observation: &CanonicalObservationV2) -> Vec<&str> {
                 _ => None,
             }),
     );
+    let held = tool.operation().into_iter();
+    for command in held.flat_map(super::tool_arguments::held_commands) {
+        add_candidate(&mut seen, &mut candidates, Some(command));
+    }
     add_candidate(
         &mut seen,
         &mut candidates,

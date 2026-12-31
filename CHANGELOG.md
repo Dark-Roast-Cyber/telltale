@@ -112,7 +112,7 @@
   read each by itself too: decoding a file in one command and running a script in the
   next is no `execution.encoded_payload` any more, and what a rule excludes in one command
   does not hide a match in another. A download is still linked to the command of the same
-  call that runs it.
+  call that runs it. The process-chain pack reads each command as well.
 - Fixed, scan: the calls that Codex's `multi_tool_use.parallel` holds are read as the
   calls they are. Before, their commands were only read as part of one JSON text, so
   download-and-run chains and the command of a long call were missed. The replay
