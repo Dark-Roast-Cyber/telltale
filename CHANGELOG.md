@@ -1,10 +1,40 @@
 # Changelog
 
-> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. [`v0.9.0-rc.1`](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.9.0-rc.1) is a prerelease of the next stable release, published as release ID `500341120` from `f634ee563a1723641277583ae3dda0343306802c`; native verification of all seven archives passed in run `52234687475`; see the [0.9.0 migration guide](docs/migrations/0.9.0.md) before adopting it. [`v0.8.6`](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.8.6) is the current stable release, published as release ID `491177542` from `b3f904d5aeeb9e2c5a594beb679c009c8454c65c`. See the [release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/513) for its open gates, and the [0.8 release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/357) for earlier 0.8 verification results. `v0.8.5` is the previous stable, published as release ID `480122251` from `02301b426cf732c074c56ccb2801e97cc5722c15`; five-platform native verification passed in run `49076024386`. `v0.8.4` is published as release ID `477412799` from `4d89853e24a273c91cce84c3ac47497506c96f51`; five-platform native verification passed in run `48669036486`. `v0.8.3` is published as release ID `474601464` from `6988b3d25d21d7b829743cff0138534a238559da`; five-platform native verification passed in run `48220289421`. `v0.8.2` was tagged at `b47c651efa563f2e4cc9398885221c8bffc73630` but has no Release: its release workflow stopped at the dependency audit, before any build, because crates.io had yanked serde 1.0.229. The tag is not reused. `v0.8.1` is published as release ID `467721128` from `6c144ffb4dbfa3e416cebe78100712cea1797aaf`; five-platform native verification passed in run `47114728410`. `v0.8.0` is published as release ID `465255937` from `f458159429293cb39b9d8ac5a3c36ac3f0a7ba7d`; five-platform native verification passed in run `46729168293`. `v0.8.0-rc.2` is published as prerelease ID `463878239` from `6a267e8b5a2c6044b1480267e42604a7f4e4a9f8`; five-platform native verification passed in run `46515045918`. `v0.8.0-rc.1` is published as prerelease ID `463000371` from `babf70769e64fe752802a5767d17e51e4ad617ab`; five-platform native verification passed in run `46373305768`. See the [0.8.0 migration guide](docs/migrations/0.8.0.md) before upgrading to 0.8. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading from 0.6.x. Retained candidate and weekly development notes are historical snapshots, not current release status.
+> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. `v0.9.0-rc.2` is prepared source only (not tagged or published). [`v0.9.0-rc.1`](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.9.0-rc.1) is the published prerelease, as release ID `500341120` from `f634ee563a1723641277583ae3dda0343306802c`; native verification of all seven archives passed in run `52234687475`; see the [0.9.0 migration guide](docs/migrations/0.9.0.md) before adopting it. [`v0.8.6`](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.8.6) is the current stable release, published as release ID `491177542` from `b3f904d5aeeb9e2c5a594beb679c009c8454c65c`. See the [release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/513) for its open gates, and the [0.8 release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/357) for earlier 0.8 verification results. `v0.8.5` is the previous stable, published as release ID `480122251` from `02301b426cf732c074c56ccb2801e97cc5722c15`; five-platform native verification passed in run `49076024386`. `v0.8.4` is published as release ID `477412799` from `4d89853e24a273c91cce84c3ac47497506c96f51`; five-platform native verification passed in run `48669036486`. `v0.8.3` is published as release ID `474601464` from `6988b3d25d21d7b829743cff0138534a238559da`; five-platform native verification passed in run `48220289421`. `v0.8.2` was tagged at `b47c651efa563f2e4cc9398885221c8bffc73630` but has no Release: its release workflow stopped at the dependency audit, before any build, because crates.io had yanked serde 1.0.229. The tag is not reused. `v0.8.1` is published as release ID `467721128` from `6c144ffb4dbfa3e416cebe78100712cea1797aaf`; five-platform native verification passed in run `47114728410`. `v0.8.0` is published as release ID `465255937` from `f458159429293cb39b9d8ac5a3c36ac3f0a7ba7d`; five-platform native verification passed in run `46729168293`. `v0.8.0-rc.2` is published as prerelease ID `463878239` from `6a267e8b5a2c6044b1480267e42604a7f4e4a9f8`; five-platform native verification passed in run `46515045918`. `v0.8.0-rc.1` is published as prerelease ID `463000371` from `babf70769e64fe752802a5767d17e51e4ad617ab`; five-platform native verification passed in run `46373305768`. See the [0.8.0 migration guide](docs/migrations/0.8.0.md) before upgrading to 0.8. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading from 0.6.x. Retained candidate and weekly development notes are historical snapshots, not current release status.
 
 ---
 
-## Unreleased (since 0.9.0-rc.1)
+## 0.9.0-rc.2 — prepared source (not tagged or published)
+
+Second candidate for 0.9.0: corrections and experimental clients since 0.9.0-rc.1. Read the
+[0.9.0 migration guide](docs/migrations/0.9.0.md) first. What most users notice:
+
+- **Update from 0.9.0-rc.1 and earlier: these versions could write secrets to events,
+  action records and hook records.** An update does not clean what is stored already.
+  Local logs, the hooks `telemetry.jsonl` and the stores that events were sent to can
+  still hold such values: check them before you share them, and replace what is exposed.
+- **If you run `hooks.mode: enforce`**, changes to a harness's own files are now recorded
+  and no longer stopped, unless you set `hooks.harness_protection`. A policy that lists
+  rules in `enabled_rules` needs seven new names before the upgrade. See the first entry
+  below.
+- **Check your configuration when you upgrade.** Some files that loaded before are now
+  refused, which stops scans and makes an enforcing hook deny every call. With OpenCode or Pi hooks,
+  replace the plugin file too. See the [migration
+  guide](docs/migrations/0.9.0.md#configuration-that-is-now-refused-or-ignored).
+- Attacks in long tool results, chains in an OpenCode backlog, and calls in very busy
+  sessions are found that were missed before.
+- New and experimental: Google Antigravity, Cursor and Claude Cowork sessions, read only
+  on opt-in, and hooks for Antigravity and Cursor.
+- A repeated `telltale scan` skips sessions that have not changed. The first scan after
+  the update reads all session files once, and can report some findings again. OpenCode
+  stores go on from where they were.
+- Embedding hosts: every `delivery_key` of an action changes once, so a host can be given
+  actions again that it already handled.
+- Durable delivery to Splunk HEC and Elasticsearch no longer stops or leaves out events
+  in several cases of log rotation, full disks and broken connections.
+
+A known limit stays: a second chain of the same kind in one session may raise no new
+alert. The entry below says when.
 
 - **Changed, hooks: an enforcing hook no longer stops changes to a harness's own files by
   default.** The new setting `hooks.harness_protection` decides about findings on a
@@ -44,8 +74,9 @@
   In a file over 128 MiB, following chains has a bound that the calls of a session share;
   calls past it have no record. Context is given up first, then excerpts, in such a file
   both at once. A call that costs more than its own work, or is past that bound, is
-  counted in `omissions().unread_observations`. Such a source can take up to about three times as
-  long as its allowance, not two and a half, and longer with many added rules. See
+  counted in `omissions().unread_observations`. In files made to be costly, such a source took
+  about three times its allowance, not two and a half. A very dense one, or one with many
+  added rules, can take longer. See
   [busy sources](docs/embedding.md#busy-sources), also for files over 128 MiB.
   A source with so many actions that their records passed what it may hold showed
   none of them; it now shows those that fit and counts the rest.
@@ -99,7 +130,8 @@
   `cursor-agent` CLI. It was written from the code of `cursor-agent` 2026.08.04 and never
   run in a real Cursor. Cursor cannot ask, so an `ask` is returned as a deny. `settings
   --fail-closed` makes Cursor block a call whose hook fails. Self-protection covers
-  `.cursor/hooks.json`, the managed hook files and the removal of `~/.cursor`. Cursor also
+  `.cursor/hooks.json`, the managed hook files and the removal of `~/.cursor`; by default
+  it only records, see `hooks.harness_protection`. Cursor also
   runs the hooks in Claude Code's settings: install one of the two. See the
   [Cursor contract](docs/hooks/harnesses/cursor.md).
 - Added, hooks, experimental: `telltale hooks antigravity` for Google Antigravity. It
@@ -180,8 +212,8 @@
   what can be masked beside a password.
 - Known limit, scan and watch: when a chain that was reported completes again in the same
   session, there may be no new alert. For a second script that is downloaded and run, only
-  the download is reported. A second credential read and upload with `azcopy`, also to
-  another target, is not reported at all. The first chain of each kind in a session is.
+  the download is reported, and some second uploads of credentials are not reported at
+  all. The first chain of each kind in a session is.
   Action findings of the library have every chain. See [a second chain in one
   session](docs/rule-format.md#a-second-chain-in-one-session) for what is still reported
   and what helps.
