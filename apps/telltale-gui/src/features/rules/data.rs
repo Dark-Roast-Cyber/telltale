@@ -4,12 +4,11 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::fs;
-use std::path::Path;
 
 use serde::Deserialize;
 use serde_yaml::{Mapping, Value};
 
-use crate::cli::{Cancel, Cli, Output};
+use crate::cli::{Cli, Output};
 use crate::config::{self, ConfigFile, MANAGED};
 use crate::environment::Environment;
 use crate::events::{Severity, inert, inert_line};
@@ -21,7 +20,6 @@ const SETTINGS: &str = "settings.d";
 const LOCAL_RULES: [&str; 3] = ["organization-rules.d", "rules.d", "ui-rules.d"];
 const PACKAGES: &str = "rule-packages.d";
 const COMMUNITY_PACKAGE: &str = "telltale.community";
-const COMMUNITY_SETTING: &str = "rules.community";
 /// An override needs a reason; `telltale rules show` prints it.
 const REASON: &str = "Set in the Telltale app";
 
@@ -56,27 +54,13 @@ impl Edit {
     }
 }
 
-/// Changes to save together.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Edits {
-    pub rules: BTreeMap<String, Edit>,
-    pub community: Option<bool>,
-}
+/// Changes to save together, by rule.
+pub type Edits = BTreeMap<String, Edit>;
 
-impl Edits {
-    pub fn is_empty(&self) -> bool {
-        self.rules.is_empty() && self.community.is_none()
-    }
-
-    pub fn then(&mut self, later: Self) {
-        for (id, edit) in later.rules {
-            self.rules.entry(id).or_default().then(edit);
-        }
-        self.community = later.community.or(self.community);
-    }
-
-    pub fn rule(&self, id: &str) -> Edit {
-        self.rules.get(id).copied().unwrap_or_default()
+/// Adds later edits, which win.
+pub fn merge(edits: &mut Edits, later: Edits) {
+    for (id, edit) in later {
+        edits.entry(id).or_default().then(edit);
     }
 }
 
@@ -148,7 +132,7 @@ pub struct Rule {
     pub severity: Option<Severity>,
     pub source: Source,
     /// As its author wrote it.
-    own: Setting,
+    pub own: Setting,
     /// Without the app's own change.
     pub base: Setting,
     /// In effect.
@@ -183,24 +167,6 @@ impl Rule {
                 .any(|text| text.to_lowercase().contains(word))
         };
         query.split_whitespace().all(has)
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct Community {
-    pub on: bool,
-    pub lock: Option<String>,
-}
-
-#[derive(Clone, Debug)]
-pub struct Snapshot {
-    pub rules: Vec<Rule>,
-    pub community: Community,
-}
-
-impl Snapshot {
-    pub fn rule(&self, id: &str) -> Option<&Rule> {
-        self.rules.iter().find(|rule| rule.entry.id == id)
     }
 }
 
@@ -298,41 +264,30 @@ fn tune(own: Setting, id: &str, layers: &[Layer]) -> Tuning {
 }
 
 /// Reads every rule and what decides its state.
-pub fn load(cli: &Cli, environment: &Environment) -> Result<Snapshot, String> {
+pub fn load(cli: &Cli, environment: &Environment) -> Result<Vec<Rule>, String> {
     let files = config::list(environment);
-    let run = |args: Vec<OsString>| {
-        cli.run(args, &Cancel::default())
-            .map_err(|error| error.to_string())
-    };
-    let words = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
     // Each call loads every rule, so they run side by side.
-    let (catalog, list, settings, own) = std::thread::scope(|scope| {
-        let list = scope.spawn(|| {
-            run(words(&["rules", "list", "--include-disabled", "--verbose"])).and_then(Output::text)
-        });
-        let settings =
-            scope.spawn(|| run(words(&["config", "show"])).and_then(Output::json::<Value>));
-        let own = scope.spawn(|| own_settings(&files, run));
-        let catalog = run(words(&["rules", "catalog"])).and_then(Output::json::<RuleCatalog>);
+    let (catalog, list, own) = std::thread::scope(|scope| {
+        let list = ["rules", "list", "--include-disabled", "--verbose"];
+        let list = scope.spawn(move || cli.run(list).and_then(Output::text));
+        let own = scope.spawn(|| own_settings(&files, |args| cli.run(args)));
+        let catalog = cli.run(["rules", "catalog"]);
         let ended = || "Reading the rules stopped early.".to_owned();
         (
-            catalog,
+            catalog.and_then(Output::json::<RuleCatalog>),
             list.join().unwrap_or_else(|_| Err(ended())),
-            settings.join().unwrap_or_else(|_| Err(ended())),
             own.join().unwrap_or_else(|_| Err(ended())),
         )
     });
-    let community = community(&files, &settings?);
-    snapshot(catalog?, &list?, own?, &files, community)
+    join(catalog?, &list?, own?, &files)
 }
 
-fn snapshot(
+fn join(
     catalog: RuleCatalog,
     list: &str,
     own: Option<HashMap<String, Setting>>,
     files: &[ConfigFile],
-    community: Community,
-) -> Result<Snapshot, String> {
+) -> Result<Vec<Rule>, String> {
     let layers = layers(files)?;
     let policy = in_folder(files, POLICIES).next().map(ConfigFile::name);
     let local = local_rules(files);
@@ -377,7 +332,7 @@ fn snapshot(
         let by_severity = b.severity.cmp(&a.severity);
         by_severity.then_with(|| a.title().cmp(b.title()))
     });
-    Ok(Snapshot { rules, community })
+    Ok(rules)
 }
 
 pub fn severity(name: &str) -> Option<Severity> {
@@ -458,71 +413,21 @@ fn local_rules(files: &[ConfigFile]) -> HashMap<String, String> {
     found
 }
 
-/// `rules.community` in one settings file.
-fn community_in(path: &Path) -> Option<bool> {
-    let document: Value = serde_yaml::from_str(&config::read(path).ok()?).ok()?;
-    document.get("rules")?.get("community")?.as_bool()
-}
-
-/// `rules.community` without the app's own file.
-fn community_base(files: &[ConfigFile]) -> bool {
-    in_folder(files, SETTINGS)
-        .filter(|file| !is_ours(file))
-        .filter_map(|file| community_in(&file.path))
-        .last()
-        .unwrap_or(true)
-}
-
-fn community(files: &[ConfigFile], shown: &Value) -> Community {
-    let setting = shown
-        .get("settings")
-        .and_then(|settings| settings.get(COMMUNITY_SETTING));
-    let part = |name: &str| setting.and_then(|setting| setting.get(name));
-    let later = in_folder(files, SETTINGS)
-        .filter(|file| is_later(file))
-        .filter(|file| community_in(&file.path).is_some())
-        .last()
-        .map(ConfigFile::name);
-    let environment = part("origin").and_then(Value::as_str) == Some("environment");
-    let lock = if environment {
-        part("source").and_then(Value::as_str).map(str::to_owned)
-    } else {
-        later
-    };
-    Community {
-        on: part("value").and_then(Value::as_bool).unwrap_or(true),
-        lock: lock.map(|name| format!("Set by {name}")),
-    }
-}
-
-/// Writes `edits` to the app's own files.
+/// Writes `edits` to the app's own file.
 pub fn save(
     cli: &Cli,
     environment: &Environment,
     edits: &Edits,
     own: &BTreeMap<String, Setting>,
 ) -> Result<(), String> {
-    let files = config::list(environment);
-    if !edits.rules.is_empty() {
-        let layers = layers(&files)?;
-        let changes: Vec<_> = edits
-            .rules
-            .iter()
-            .filter_map(|(id, edit)| Some((id, *edit, tune(*own.get(id)?, id, &layers).base)))
-            .collect();
-        config::update_managed(cli, environment, OVERRIDES, |document| {
-            for (id, edit, base) in changes {
-                override_rule(document, id, edit, base);
+    let layers = layers(&config::list(environment))?;
+    config::update_managed(cli, environment, OVERRIDES, |document| {
+        for (id, edit) in edits {
+            if let Some(own) = own.get(id) {
+                override_rule(document, id, *edit, tune(*own, id, &layers).base);
             }
-        })?;
-    }
-    if let Some(on) = edits.community {
-        let value = (on != community_base(&files)).then(|| Value::from(on));
-        config::update_managed(cli, environment, SETTINGS, |document| {
-            config::set_path(document, COMMUNITY_SETTING, value);
-        })?;
-    }
-    Ok(())
+        }
+    })
 }
 
 /// Applies `edit` to a rule's entry in an override document. What equals
@@ -571,14 +476,10 @@ fn override_rule(document: &mut Mapping, id: &str, edit: Edit, base: Setting) {
     entries.insert(index.min(entries.len()), Value::Mapping(entry));
 }
 
-/// What a save needs to know about the rules it changes.
-pub fn own_of(snapshot: &Snapshot, edits: &Edits) -> BTreeMap<String, Setting> {
-    let own = |id: &String| Some((id.clone(), snapshot.rule(id)?.own));
-    edits.rules.keys().filter_map(own).collect()
-}
-
 #[cfg(test)]
 pub mod tests {
+    use std::path::Path;
+
     use super::*;
 
     const CATALOG: &str = r#"{"schema": "telltale.rule_catalog.v2", "entries": [
@@ -600,7 +501,7 @@ pub mod tests {
     };
 
     /// Three rules: one the app turned off, one off by policy, one chain.
-    pub fn sample() -> Snapshot {
+    pub fn sample() -> Vec<Rule> {
         let root = tempfile::tempdir().unwrap();
         let write = |folder: &str, name: &str, text: &str| {
             let path = root.path().join(folder).join(name);
@@ -612,15 +513,11 @@ pub mod tests {
         write(OVERRIDES, MANAGED, ours);
         write(POLICIES, "team.yaml", "name: team\n");
         let own = ["a.read", "tdx.b"].map(|id| (id.to_owned(), OWN));
-        snapshot(
+        join(
             serde_json::from_str(CATALOG).unwrap(),
             LIST,
             Some(own.into()),
             &config::list(&environment(root.path())),
-            Community {
-                on: true,
-                lock: None,
-            },
         )
         .unwrap()
     }
@@ -650,8 +547,8 @@ pub mod tests {
 
     #[test]
     fn the_catalog_the_list_and_the_files_join_by_rule() {
-        let snapshot = sample();
-        let [read, profile, chain] = &snapshot.rules[..] else {
+        let rules = sample();
+        let [read, profile, chain] = &rules[..] else {
             panic!("three rules");
         };
         assert!(read.changed && read.enabled_lock.is_none() && read.is_severe());
@@ -712,25 +609,5 @@ pub mod tests {
             edited("version: 1", edit),
             format!("version: 1\noverrides:\n- rule_id: a.read\n  reason: {REASON}\n  score: 7\n")
         );
-    }
-
-    #[test]
-    fn the_environment_or_a_later_file_locks_community_rules() {
-        let root = tempfile::tempdir().unwrap();
-        let settings = root.path().join(SETTINGS);
-        fs::create_dir(&settings).unwrap();
-        let shown = |origin: &str| {
-            let text = format!(
-                "settings: {{rules.community: {{value: false, origin: {origin}, source: NAME}}}}"
-            );
-            serde_yaml::from_str::<Value>(&text).unwrap()
-        };
-        let lock =
-            |origin: &str| community(&config::list(&environment(root.path())), &shown(origin)).lock;
-        fs::write(settings.join("50-a.yaml"), "rules: {community: false}").unwrap();
-        assert_eq!(lock("settings_file"), None);
-        assert_eq!(lock("environment").as_deref(), Some("Set by NAME"));
-        fs::write(settings.join("99-z.yaml"), "rules: {community: false}").unwrap();
-        assert_eq!(lock("settings_file").as_deref(), Some("Set by 99-z.yaml"));
     }
 }

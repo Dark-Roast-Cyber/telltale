@@ -3,7 +3,7 @@
 //! this adapter retains scanner policy and compatibility error events only.
 
 use telltale_core::canonical_runtime::{
-    SessionsLeftOut, SourceContext, SourceFailure, SourceResult,
+    SessionsLeftOut, SourceContext, SourceFailure, SourceResult, WindowSize,
 };
 use telltale_detect::baseline::BaselineDeviationConfig;
 use telltale_detect::v2::EvaluationCompletion;
@@ -12,7 +12,7 @@ use telltale_detect::v2::activity::BaselineReplacement;
 use telltale_rules::process_chain::CompiledProcessChainRules;
 #[cfg(test)]
 use telltale_schema::event::path_hash;
-use telltale_schema::observation::{MAX_CANONICAL_RETAINED_BYTES, ObservedAt};
+use telltale_schema::observation::ObservedAt;
 use telltale_sources::acquisition::{
     AcquisitionError, AcquisitionProgress, BoundedUnit, MISSING_END_CODES, QuarantinedUnit,
     SourceAccounting, resume_descriptor,
@@ -174,7 +174,8 @@ pub(super) fn process_canonical_source(
     #[cfg(test)]
     let sqlite = sqlite.map(tests::interleaving::first_read);
     let first = process_window(sqlite);
-    let mut window_bytes = first.as_ref().ok().and_then(|result| result.window_bytes);
+    let used = first.as_ref().ok().and_then(|result| result.window_bytes);
+    let mut size = WindowSize::default().after(used);
     let mut overlap_from = first
         .as_ref()
         .ok()
@@ -218,7 +219,6 @@ pub(super) fn process_canonical_source(
     let mut bounded = ReportedUnits::default();
     bounded.add(&result.bounded, 0, bounded_key);
     let mut windows = 1;
-    let mut fitted = 0;
     while let (Some(options), true, Some(high_water), None) = (
         sqlite,
         result.progress.is_cut(),
@@ -237,7 +237,7 @@ pub(super) fn process_canonical_source(
         }
         let strict = options
             .continue_after(high_water)
-            .with_window_bytes(window_bytes);
+            .with_window_bytes(size.bytes());
         let next = match overlap_from {
             Some(from) => {
                 let overlapped = process_window(Some(
@@ -252,20 +252,7 @@ pub(super) fn process_canonical_source(
             None => process_window(Some(strict)),
         };
         if let Ok(next) = &next {
-            // A shrunken size that keeps fitting doubles again, so a dense
-            // stretch does not shrink the rest of the drain.
-            if next.window_bytes == window_bytes {
-                fitted += 1;
-            } else {
-                fitted = 0;
-                window_bytes = next.window_bytes;
-            }
-            if fitted == WINDOW_GROWTH_AFTER {
-                fitted = 0;
-                window_bytes = window_bytes
-                    .and_then(|bytes| bytes.checked_mul(2))
-                    .filter(|bytes| *bytes < MAX_CANONICAL_RETAINED_BYTES);
-            }
+            size = size.after(next.window_bytes);
         }
         overlap_from = next
             .as_ref()
@@ -378,9 +365,6 @@ fn drain_window_limit() -> usize {
 
 /// Windows between history progress lines on stderr.
 const HISTORY_PROGRESS_WINDOWS: usize = 50;
-
-/// Windows that fit at a shrunken size before the next one tries twice it.
-const WINDOW_GROWTH_AFTER: usize = 4;
 
 /// The most a drain window re-reads before the last high-water: the longest
 /// bundled correlation window.

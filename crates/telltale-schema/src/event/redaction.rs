@@ -13,6 +13,7 @@ use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
 
 mod cookies;
 mod cover;
+mod curl_passwords;
 mod declared_values;
 mod escaped_names;
 mod far_names;

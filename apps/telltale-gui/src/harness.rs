@@ -9,9 +9,9 @@ use serde::Deserialize;
 use telltale_discover::catalog::catalog;
 use telltale_schema::clients::ClientId;
 
-use crate::events::inert_line;
-
 use crate::cli;
+use crate::events::inert_line;
+use crate::ui::capitalized;
 
 /// `telltale hooks status --json`, as far as the app shows it.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -87,8 +87,13 @@ impl Harness {
     pub fn detail(&self) -> String {
         match self.install() {
             Install::Installed => {
-                let mut detail = capitalized(self.scopes("present").join(", "));
+                // For whom is said only where it is not simply the user.
+                let present = self.scopes("present");
                 let altered = self.scopes("altered");
+                if present == ["for you"] && altered.is_empty() {
+                    return String::new();
+                }
+                let mut detail = capitalized(&present.join(", "));
                 if !altered.is_empty() {
                     detail.push_str(&format!("; altered {}", altered.join(", ")));
                 }
@@ -142,20 +147,20 @@ pub fn agent_name(client: &str) -> String {
         .map_or_else(|| inert_line(client), |known| known.display_name.to_owned())
 }
 
-fn capitalized(text: String) -> String {
-    let mut characters = text.chars();
-    match characters.next() {
-        Some(first) => first.to_uppercase().chain(characters).collect(),
-        None => text,
-    }
-}
-
 /// What people call a harness.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Name {
     pub name: String,
     /// What the CLI adds in parentheses, such as "Request-only pilot".
     pub note: Option<String>,
+}
+
+/// The CLI's remark in plain words.
+pub fn remark(note: &str) -> String {
+    if note.starts_with("Request-only") {
+        return "Checks calls, not their results".into();
+    }
+    inert_line(note)
 }
 
 /// `telltale hooks harnesses`: a name and a display name on each line.
@@ -169,7 +174,7 @@ pub fn names(output: &str) -> BTreeMap<String, Name> {
                 .strip_suffix(')')
                 .and_then(|display| display.split_once(" ("));
             let (name, note) = match split {
-                Some((name, note)) => (name, Some(capitalized(note.to_owned()))),
+                Some((name, note)) => (name, Some(capitalized(note))),
                 None => (display, None),
             };
             let name = name.to_owned();
@@ -240,6 +245,24 @@ const GUIDES: &[Guide] = &[
         file: "extensions/telltale.js",
         own_file: true,
         then: "Start a new Pi session.",
+    },
+    Guide {
+        harness: "cursor",
+        client: ClientId::Cursor,
+        variable: None,
+        home: ".cursor",
+        file: "hooks.json",
+        own_file: false,
+        then: "Restart Cursor. It also runs Claude Code's hooks: keep Telltale in one of the two.",
+    },
+    Guide {
+        harness: "antigravity",
+        client: ClientId::Antigravity,
+        variable: None,
+        home: ".gemini/config",
+        file: "hooks.json",
+        own_file: false,
+        then: "Start a new Antigravity session.",
     },
 ];
 
@@ -348,14 +371,15 @@ mod tests {
         let names =
             names("pi            Pi (request-only extension)\ncodex-cli     OpenAI Codex CLI\n");
         assert_eq!(names["pi"].name, "Pi");
-        assert_eq!(names["pi"].note.as_deref(), Some("Request-only extension"));
+        let note = names["pi"].note.as_deref();
+        assert_eq!(note.map(remark).unwrap(), "Checks calls, not their results");
         assert_eq!(names["codex-cli"].name, "OpenAI Codex CLI");
     }
 
     #[test]
     fn one_file_in_two_scopes_counts_once() {
         let both = harness(&[("user", "a", "present"), ("project", "a", "present")]);
-        assert_eq!(both.detail(), "For you");
+        assert_eq!(both.detail(), "");
         let mixed = harness(&[("user", "a", "present"), ("project", "b", "altered")]);
         assert_eq!(mixed.install(), Install::Installed);
         assert_eq!(mixed.detail(), "For you; altered in this project");
