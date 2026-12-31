@@ -438,6 +438,8 @@ fn codex_user_shell_records_are_tool_results() {
             ],
             "{source_id}"
         );
+        let marks = all.records().iter().map(|r| r.output_in_user_message());
+        assert_eq!(marks.collect::<Vec<_>>(), [false, true], "{source_id}");
     }
 }
 
@@ -614,6 +616,87 @@ fn claude_command_output_records_are_tool_results() {
     let qwen = crate::source(ClientId::Qwen, "qwen.projects", SourceKind::Jsonl, path);
     let page = read(&qwen, &transcript(None)).unwrap();
     assert_eq!(page.records()[0].kind(), SessionRecordKind::UserMessage);
+}
+
+/// A tool result that is a user message says so, with typed words in it or
+/// not, however much of its text is returned. The mark is not in the key.
+#[test]
+fn a_tool_result_says_that_it_is_a_user_message() {
+    let user = |second: u32, content: Value| json!({"type":"user","sessionId":"synthetic-claude","uuid":format!("u{second}"),"timestamp":format!("2026-11-20T10:00:0{second}Z"),"message":{"role":"user","content":content}});
+    let output = format!("<bash-stdout>{RESULT_MARKER}</bash-stdout>");
+    let long = format!("{}\n{output}", "typed words ".repeat(20));
+    let lines = [
+        user(1, json!(format!("look at this\n{output}"))),
+        user(1, json!(output)),
+        user(2, json!("an ordinary prompt")),
+        json!({"type":"assistant","sessionId":"synthetic-claude","uuid":"a3","timestamp":"2026-11-20T10:00:03Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"echo synthetic"}}]}}),
+        // The text beside a result block is a prompt of its own.
+        user(
+            4,
+            json!([{"type":"tool_result","tool_use_id":"toolu_1","content":output}, {"type":"text","text":"typed beside it"}]),
+        ),
+        user(5, json!(long)),
+        // The output lost its closing tag: a tag that opens its line is
+        // enough, one behind words is not.
+        user(6, json!(format!("typed\n<bash-stdout>{RESULT_MARKER}"))),
+        user(7, json!(format!("typed <bash-stdout>{RESULT_MARKER}"))),
+    ];
+    let root = tempfile::tempdir().unwrap();
+    let path = write(root.path(), "claude/session.jsonl", &jsonl(&lines));
+    let source = source(ClientId::Claude, "claude.projects", SourceKind::Jsonl, path);
+    let whole = read(&source, &with_results(None)).unwrap();
+    // Computed from the documented parts of a key, without the mark.
+    let keys = whole.records()[..2].iter().map(|r| r.record_key());
+    assert_eq!(
+        keys.collect::<Vec<_>>(),
+        [
+            "rec:v1:sha256:5a6cf9c79e69aa68e1bc62c7361f64e8f0f04f2e9de48d2a3b508e08c58e6737",
+            "rec:v1:sha256:280e8c13c4611f9f6732b61912c5ef7266b0aba7d7b8157ac1455d1893f3ac5f",
+        ]
+    );
+
+    use SessionRecordKind::{ToolCall, ToolResult, UserMessage};
+    let expected = [
+        (ToolResult, true),
+        (ToolResult, true),
+        (UserMessage, false),
+        (ToolCall, false),
+        (ToolResult, false),
+        (UserMessage, false),
+        (ToolResult, true),
+        (ToolResult, true),
+        (UserMessage, false),
+    ];
+    let marks = |page: &SessionRecordPage| -> Vec<_> {
+        let records = page.records().iter();
+        records
+            .map(|r| (r.kind(), r.output_in_user_message()))
+            .collect()
+    };
+    assert_eq!(marks(&whole), expected);
+
+    // A record cut before the tag, and pages of one record.
+    let mut options = with_results(None);
+    options.max_record_bytes = 64;
+    options.max_records = 1;
+    let mut paged = Vec::new();
+    loop {
+        let page = read(&source, &options).unwrap();
+        paged.extend(marks(&page));
+        if paged.len() == 7 {
+            assert!(page.records()[0].truncated(), "cut");
+            assert!(!page.records()[0].text().contains("bash"), "tag cut off");
+        }
+        if !page.has_more() {
+            break;
+        }
+        options.after_ordinal = page.next_after_ordinal();
+        options.after_record_key = page.next_after_record_key().map(str::to_owned);
+    }
+    assert_eq!(paged, expected);
+    options = with_results(None);
+    options.text = telltale_core::SessionRecordText::Full;
+    assert_eq!(marks(&read(&source, &options).unwrap()), expected);
 }
 
 #[cfg(unix)]
