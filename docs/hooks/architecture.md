@@ -235,8 +235,9 @@ as `{protocol: "telltale.hook-reply.v1", mode, output}`. `output: null` confirms
 successful no-op; empty stdout is an unavailable reply. Existing native
 command-hook output is unchanged without the flag. `--detect-only` can only
 restrict loaded configuration and runtime accounting, including broken config;
-it cannot enable enforcement. The v2 pilot plugin uses both flags and has its
-own bounded subprocess/failure policy. Startup plugin load failure remains an
+it cannot enable enforcement. The OpenCode and Pi plugins pass it in detect-only
+mode and `--expect-enforce` in enforce mode, and have their own bounded
+subprocess/failure policy. Startup plugin load failure remains an
 upstream fail-open limit, not a CLI guarantee.
 
 The plugin's caller deadline is independent of stdio closure and child
@@ -251,8 +252,8 @@ group; failed cleanup cannot release a still-live slot.
 - **Detect-only by default.** A hook builds an answer (stdout JSON and an exit
   status) and never writes it itself; `gate` releases it only when the
   configuration was read and says `hooks.mode: enforce`. Otherwise nothing
-  reaches the harness: empty stdout, exit 0, and an exit after 20 s if the hook
-  has not finished. Everything below about `ask`, `deny` and failure policies
+  reaches the harness: empty stdout, exit 0, and an exit after 10 s if the hook
+  has not finished, with one `error` record (`hook_deadline`). Everything below about `ask`, `deny` and failure policies
   describes what is returned while enforcing and what is only recorded
   otherwise.
 - **Fail-open by default** (`on_error: allow`) because Claude Code itself
@@ -297,9 +298,15 @@ group; failed cleanup cannot release a still-live slot.
   are installed with). Every later wait is cut to what is left of it: the wait
   for the evaluator, the wait for the session's lock (10 s at most), the
   recovery budget and the piece time limit (`Limits::within`). The default
-  waits fit in it; a `hooks.evaluator.request_timeout_ms` raised well above its
-  default can use it up. A call waits for its session's lock, then gets the
-  strict policy (`state_lock_timeout`). How long it waited is recorded apart
+  waits fit in it, and the wait for the evaluator is cut to leave the piece time
+  limit, whatever `hooks.evaluator.request_timeout_ms` says. In detect-only mode
+  the deadline is 9 s, inside the 10 s at which the hook gives up
+  (`gate::DETECT_ONLY_DEADLINE`), and the wait for the evaluator is 6 s at most
+  (`gate::DETECT_ONLY_EVALUATOR_WAIT`), which leaves 3 s to evaluate in-process.
+  A lower `request_timeout_ms` shortens it, to no less than 2.5 s (6.5 s while
+  enforcing). In both modes a call may queue in the evaluator for 4 s by default,
+  so parallel calls fall back as rarely in one as in the other. A call waits for
+  its session's lock, then gets the strict policy (`state_lock_timeout`). How long it waited is recorded apart
   from its scans, in milliseconds: `evaluation.lock_wait_ms` on its decision
   or result finding (from the process that took the lock, the evaluator's
   included), and `lock_wait_ms` on the `error` record of a call that gave up

@@ -6,6 +6,25 @@
 
 ## Unreleased (since 0.9.0-rc.1)
 
+- Changed, hooks: a detect-only hook that is kept waiting gives up after 10 s, not 20 s,
+  so it holds up a tool call for less time. The call runs, and a `hook_deadline` error
+  record now says that it was not evaluated; before there was no record. It waits 6 s at
+  most for the evaluator, so one that does not answer leaves 3 s to evaluate the call in
+  the hook itself; `hooks.evaluator.request_timeout_ms` can only make that shorter.
+- Fixed, hooks: a hook whose stderr the harness had closed could crash on its own
+  diagnostics, which Copilot CLI answers by blocking the call. A detect-only hook also
+  gives up on a harness that does not read its output.
+- Fixed, hooks, OpenCode and Pi plugins: with `mode: "enforce"`, a config root that is gone
+  or does not load now denies the call, where the call ran; with `onError: "noop"` it still
+  runs. The plugin waits 60 s for
+  Telltale when it enforces (`timeoutMs`, up to 120000), as it gave up before Telltale did.
+  A call over 1 MiB is now evaluated and recorded; it was not, and ran in `detect_only`.
+  In `detect_only` a call no longer waits for a free slot when no time to evaluate it
+  would be left: it runs, without a record.
+  Copy the new plugin file over the old one together with the binary.
+- Docs, hooks: what each harness does when the `telltale` binary is removed or moved while
+  its hook files still name it, and the order for upgrading and removing. Copilot CLI
+  blocks every tool call then, in detect-only mode too.
 - Docs, sources and hooks: how to scan the sessions of agents that run
   [inside OpenShell](docs/session-sources.md#agents-inside-openshell-experimental) from a
   downloaded copy, and what their hooks need there. Experimental: read from OpenShell
