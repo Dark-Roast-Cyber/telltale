@@ -148,6 +148,13 @@
 - Fixed, rules: a rule file whose condition is a very long row of `not` ended the process,
   as the parser ran out of stack. `not` now counts toward the limit of 32 levels, and such
   a file is refused like any other that is not valid.
+- Fixed, privacy: a secret in single quotes could stay readable where its whole command was
+  quoted once more as one word, as for `bash -c` or `ssh`, and in Codex sessions that
+  record a command as a list of arguments. The value of a password or token, as an
+  assignment or an option, could then be stored in events, action records, hooks records
+  and session records, from every client. It is now masked, also over several lines. Rules,
+  findings and scores do not change. An update does not clean what is already stored. Limits
+  remain: see the [privacy model](docs/privacy-model.md#2-redacted-excerpt).
 - Fixed, privacy: a secret could stay readable where its name stood directly behind a line
   break written as an escape (`\n`, `%0A`, `&#10;`) and a path, a URL, another secret or a
   package's name stood before that. The marker for what stood before took the name along,

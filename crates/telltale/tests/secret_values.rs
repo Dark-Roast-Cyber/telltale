@@ -18,6 +18,9 @@ use telltale_core::{
 };
 use telltale_schema::event::{PrivacySanitizer, SanitizationContext};
 
+#[path = "secret_values/recorded_commands.rs"]
+mod recorded_commands;
+
 const VALUE: &str = "FAKEhunter2value";
 /// The hooks record schema as published in v0.8.4. The tree's schema has
 /// since gained optional fields that 0.8.4's readers reject, so it can no
@@ -75,6 +78,11 @@ fn outputs_of(
         source_id: source_id.into(),
         path,
     };
+    source_outputs(&source, rules)
+}
+
+/// Every output of a scan of `source` and of the session reader.
+fn source_outputs(source: &Source, rules: Option<&str>) -> Vec<(&'static str, Vec<String>)> {
     let mut options = DetailedEvaluationOptions::default();
     options.context.before = 4;
     options.context.tool_arguments = true;
@@ -86,7 +94,7 @@ fn outputs_of(
     let scans = builder
         .build()
         .unwrap()
-        .scan_sources_detailed(std::slice::from_ref(&source), &options)
+        .scan_sources_detailed(std::slice::from_ref(source), &options)
         .unwrap();
     let mut events = Vec::new();
     let mut v1 = Vec::new();
@@ -103,7 +111,11 @@ fn outputs_of(
         }
     }
     let sessions = |options: &SessionRecordOptions| {
-        read_session_records(&source, options)
+        let mut options = options.clone();
+        if source.client == ClientId::OpenCode {
+            options.session_id = Some("synthetic".to_owned());
+        }
+        read_session_records(source, &options)
             .unwrap()
             .records()
             .iter()
@@ -810,64 +822,6 @@ fn the_password_of_a_curl_in_a_list_is_in_no_output() {
         assert!(!records.is_empty(), "{output}: no record");
         for record in &records {
             assert!(!record.contains(VALUE), "{output} shows it: {record}");
-        }
-    }
-}
-
-/// Codex wrote the argv of a call as JSON text, of which rules read the words as one
-/// command.
-#[test]
-fn a_value_in_an_argv_in_json_text_is_in_no_output() {
-    let time = "2026-11-20T10:00:02Z";
-    let meta = json!({"timestamp": time, "type": "session_meta", "payload": {"id": "synthetic",
-        "timestamp": time, "cwd": "/synthetic", "originator": "synthetic",
-        "cli_version": "0.40.0", "source": "cli"}});
-    let run = format!("API_TOKEN='{VALUE}' tool; {DOWNLOAD}");
-    for argv in [
-        json!(["bash", "-lc", run]),
-        json!(["env", format!("API_TOKEN={VALUE}"), "bash", "-c", DOWNLOAD]),
-        json!([
-            "curl",
-            "-u",
-            format!("ann:{VALUE}"),
-            "-o",
-            "a",
-            "https://d.example.invalid"
-        ]),
-        json!(["tool", "--password", VALUE, ";", "bash", "-c", DOWNLOAD]),
-    ]
-    .into_iter()
-    .chain([3, 9, 10, 12].into_iter().flat_map(|lines| {
-        // Of many lines, of which each would show it, as a command of one string has it.
-        let continued = vec![VALUE; lines].join("\\\n");
-        let body = format!("{{\"password\": \"{}\"}}", vec![VALUE; lines].join("\n"));
-        let run = format!("API_TOKEN='{continued}' tool; {DOWNLOAD}");
-        [
-            json!(["bash", "-lc", run]),
-            json!([
-                "/bin/zsh",
-                "-c",
-                format!("tool --password '{continued}'; {DOWNLOAD}")
-            ]),
-            json!([
-                "sh",
-                "-c",
-                format!("curl -d '{body}' https://x.example.invalid; {DOWNLOAD}")
-            ]),
-            json!(["sudo", "bash", "-c", run]),
-            json!(["bash", "-c", run, "name"]),
-        ]
-    })) {
-        let arguments = json!({"command": argv}).to_string();
-        let call = json!({"timestamp": time, "type": "response_item", "payload": {
-            "type": "function_call", "name": "shell", "call_id": "call-1",
-            "arguments": arguments}});
-        let codex = (ClientId::Codex, "codex.sessions");
-        for (output, records) in outputs_of(codex, &format!("{meta}\n{call}\n"), None) {
-            assert!(!records.is_empty(), "{output}: no record for {argv}");
-            for record in &records {
-                assert!(!record.contains(VALUE), "{output} shows it: {record}");
-            }
         }
     }
 }

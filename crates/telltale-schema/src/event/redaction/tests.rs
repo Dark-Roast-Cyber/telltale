@@ -368,6 +368,7 @@ mod neighbour_blanks;
 mod neighbour_cost;
 mod neighbour_markers;
 mod neighbour_values;
+mod nested_quotes;
 mod package_managers;
 mod record_text;
 mod secrets;
