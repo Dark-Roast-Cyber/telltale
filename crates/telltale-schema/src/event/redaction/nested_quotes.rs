@@ -11,6 +11,7 @@
 //! - A word in a word in a word has longer quotes ([`forms`]). The value's own quote is the
 //!   next longer one, so it ends no value.
 //! - Any other `'` ends the word around the value, and so the value.
+//! - It has as many line breaks as one in plain quotes ([`MAX_QUOTED_VALUE_BREAKS`]).
 //! - One that no quote closes is covered up to the end of its word or line, or, where a
 //!   command can stand in that, only its first word.
 //! - A quote behind which a blank or a command's separator stands closes something, and
@@ -23,7 +24,7 @@ use regex::{Captures, Regex};
 
 use super::declared_values::shows;
 use super::neighbour_values::{Told, ends_word, marker_at, markers, names_secret};
-use super::{REDACTED_SECRET, TRUNCATED_SUFFIX, floor_char_boundary};
+use super::{MAX_QUOTED_VALUE_BREAKS, REDACTED_SECRET, TRUNCATED_SUFFIX, floor_char_boundary};
 
 /// The most that is read behind one name for its value.
 const MAX_VALUE_BYTES: usize = 16 * 1024;
@@ -56,7 +57,7 @@ static OPEN_RE: LazyLock<Regex> = LazyLock::new(|| {
     };
     let first = format!("(?:{FORM}|{marked})");
     let flag = r#"--[A-Za-z0-9_.-]+[\\"']*(?:\s+|\s*,\s*)"#;
-    let name = format!(r#"(?:{marker}|[A-Za-z0-9_.-]+)[\\"']*\s*[:=]\s*"#);
+    let name = format!(r#"(?:{marker}|[A-Za-z0-9_.-]+)(?:[\\"']+\]|[\\"']*)\s*[:=]\s*"#);
     let prefix = format!(r"{marker}|\$|[bBrRuUfF]{{1,2}}|");
     // `'[redacted-secret]'"'"'` is a value in no word, and behind it a quote of its own.
     Regex::new(&format!(
@@ -102,18 +103,28 @@ struct Value {
 
 /// The value from `from` on that `quote` opened. A quote of its own is written as `quote`,
 /// a backslash and `quote` twice, or with a `"` on each side of the second. In no word it
-/// is a [`FORM`].
-fn value_at(text: &str, from: usize, quote: &str) -> Value {
+/// is a [`FORM`]. It holds up to `most_breaks` line breaks.
+fn value_at(text: &str, from: usize, quote: &str, most_breaks: usize) -> Value {
     let limit = floor_char_boundary(text, from + MAX_VALUE_BYTES);
     let level = escapes(quote);
     let mut own = Vec::new();
     let mut at = from;
+    let mut breaks_left = most_breaks;
     let how = loop {
-        let next = text.get(at..limit).and_then(|rest| rest.find(['\'', '"']));
+        let rest = text.get(at..limit).unwrap_or_default();
+        let next = rest.find(['\'', '"']);
+        let part = &rest[..next.unwrap_or(rest.len())];
+        let is_break = |(at, sign): &(usize, &str)| *sign == "\r" || !part[..*at].ends_with('\r');
+        let mut breaks = part.match_indices(['\r', '\n']).filter(is_break);
+        if let Some((last, _)) = breaks.nth(breaks_left) {
+            at += last;
+            break End::Open;
+        }
         let Some(next) = next else {
-            at = at.max(limit);
+            at += rest.len();
             break End::Open;
         };
+        breaks_left -= part.match_indices(['\r', '\n']).filter(is_break).count();
         at += next;
         let rest = &text[at..];
         if let Some(after) = rest.strip_prefix('"') {
@@ -174,6 +185,7 @@ fn closes_around(after: &str, is_first: bool) -> bool {
     let (next, has_break) = past_blanks(after);
     is_first && next.len() < after.len()
         || next.starts_with([';', '|', '&', ')'])
+        || next.starts_with(r"\u0026")
         || has_break && next.starts_with(|c: char| !"\\\"'}],".contains(c))
 }
 
@@ -198,6 +210,10 @@ fn own_quote(text: &str, quote: &str) -> Option<usize> {
 /// Whether a quote between `before` and `after` looks like one that opens a string, as
 /// [`super::continued_search`] tells it.
 fn opens_string(before: &str, after: &str) -> bool {
+    // The end of base64, and of no assignment.
+    if before.ends_with("==") && after.starts_with(['\r', '\n']) {
+        return false;
+    }
     let next = after.trim_start_matches([' ', '\t']).chars().next();
     before.ends_with(|c: char| c.is_whitespace() || "=(,:[{".contains(c))
         && next.is_some_and(|next| {
@@ -211,7 +227,7 @@ fn opens_string(before: &str, after: &str) -> bool {
 /// that. `own` are the quotes in it that are its own, from `from` on.
 fn open_end(value: &str, from: usize, own: &[Range<usize>], has_lines: bool) -> usize {
     let line = value.split(['\r', '\n']).next().unwrap_or_default();
-    let has_command = [";", "|", "&", "`", "$(", r"\n", r"\r"]
+    let has_command = [";", "|", "&", "`", "$(", r"\n", r"\r", r"\u0026"]
         .iter()
         .any(|sign| line.contains(sign));
     if has_lines && !has_command {
@@ -238,24 +254,32 @@ pub(super) struct NestedQuotes {
 
 impl NestedQuotes {
     pub(super) fn of(text: &str) -> Self {
+        let has_lines = text.contains(['\r', '\n']);
         let mut told = Vec::new();
-        read(text, None, |value, own| {
+        let mut add = |value: Range<usize>, own: &[Range<usize>]| {
             // Also what stands behind each of its own quotes: the passes can take the rest.
             let ends = own.iter().skip(1).map(|own| own.start).chain([value.end]);
             told.extend(own.iter().zip(ends).map(|(own, end)| own.end..end));
             told.push(value);
-        });
+        };
+        read(text, None, MAX_QUOTED_VALUE_BREAKS, &mut add);
+        if has_lines {
+            // Evidence joins the lines, and then plain quotes hold any number of them.
+            read(text, None, usize::MAX, &mut add);
+        }
         Self {
             has_any: !told.is_empty(),
             told: Told::of(text, &told),
-            has_lines: text.contains(['\r', '\n']),
+            has_lines,
         }
     }
 
     /// The ranges to cover in `text`, which can be the finished one.
     pub(super) fn values(&self, text: &str) -> Vec<Range<usize>> {
         let mut found = Vec::new();
-        read(text, Some(self), |value, _| found.push(value));
+        read(text, Some(self), MAX_QUOTED_VALUE_BREAKS, |value, _| {
+            found.push(value);
+        });
         found
     }
 
@@ -264,7 +288,7 @@ impl NestedQuotes {
     fn holds(&self, value: &str) -> bool {
         shows(value, char::is_alphanumeric)
             && if markers(value).next().is_some() {
-                self.told.has_all_of(value)
+                self.told.has_all_of_or_many(value)
             } else {
                 self.told.holds_start(value)
             }
@@ -274,15 +298,18 @@ impl NestedQuotes {
 /// The values in nested quotes that `text` itself names.
 pub(super) fn nested_values(text: &str) -> Vec<Range<usize>> {
     let mut found = Vec::new();
-    read(text, None, |value, _| found.push(value));
+    read(text, None, MAX_QUOTED_VALUE_BREAKS, |value, _| {
+        found.push(value);
+    });
     found
 }
 
-/// Give `found` each value to cover in `text`, with its own quotes. `source` knows those
-/// of the text before the passes.
+/// Give `found` each value to cover in `text`, of up to `most_breaks` line breaks, with its
+/// own quotes. `source` knows those of the text before the passes.
 fn read(
     text: &str,
     source: Option<&NestedQuotes>,
+    most_breaks: usize,
     mut found: impl FnMut(Range<usize>, &[Range<usize>]),
 ) {
     let is_quoted = || {
@@ -308,7 +335,7 @@ fn read(
         if let Some(own) = open.name("own") {
             (from, quote) = (own.start() + 1, "'".to_owned());
         }
-        let Value { end, how, own } = value_at(text, from, &quote);
+        let Value { end, how, own } = value_at(text, from, &quote, most_breaks);
         let value = &text[from..end];
         if value.is_empty() || value.starts_with(|c: char| c.is_whitespace() || ";|&)".contains(c))
         {
@@ -371,6 +398,9 @@ fn ends_text(text: &str, at: usize) -> bool {
 fn names(name: &str) -> bool {
     let is_end = |c: char| c.is_whitespace() || "\\\"':=,".contains(c);
     let name = name.trim_end_matches(is_end);
+    // `environ['PASSWORD'] =`: a marker has no quote before its bracket.
+    let subscript = name.strip_suffix(']').filter(|key| key.ends_with(is_end));
+    let name = subscript.map_or(name, |key| key.trim_end_matches(is_end));
     name == REDACTED_SECRET || names_secret(name)
 }
 

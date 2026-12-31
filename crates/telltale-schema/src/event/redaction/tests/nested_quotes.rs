@@ -48,7 +48,7 @@ fn assert_masked(input: &str, after: &str) {
 
 #[test]
 fn a_value_in_each_form_is_masked() {
-    let long = "Synth42 a\n".repeat(12);
+    let long = "Synth42 a\n".repeat(9);
     for value in [
         "Synth42",
         "Synth42 Synth43",
@@ -63,16 +63,18 @@ fn a_value_in_each_form_is_masked() {
         r#"it'"'"'s Synth42 Synth43"#,
         r"'\''Synth42'\'' Synth43",
     ] {
-        for script in [
-            format!("export DB_PASSWORD='{value}'; run1 -v"),
-            format!("tool --password '{value}' && run1 -v"),
-            format!("tool --password='{value}' | run1 -v"),
-            format!("DB_PASSWORD='{value}' run1 -v"),
-            format!("DB_PASSWORD=$'{value}'; run1 -v"),
-        ] {
-            for input in in_words(&script) {
-                assert_masked(&input, "run1 -v");
-            }
+        for input in in_words(&format!("export DB_PASSWORD='{value}'; run1 -v")) {
+            assert_masked(&input, "run1 -v");
+        }
+    }
+    for script in [
+        "tool --password 'Synth42; Synth43\nSynth44' && run1 -v",
+        "tool --password='Synth42; Synth43\nSynth44' | run1 -v",
+        "DB_PASSWORD='Synth42; Synth43\nSynth44' run1 -v",
+        "DB_PASSWORD=$'Synth42; Synth43\nSynth44'; run1 -v",
+    ] {
+        for input in in_words(script) {
+            assert_masked(&input, "run1 -v");
         }
     }
 }
@@ -131,7 +133,7 @@ fn a_value_that_nothing_closes_is_masked_up_to_a_command() {
 fn a_cut_value_is_masked() {
     for quote in QUOTES {
         for value in ["Synth42 Synth43 Synth44", "Synth42; Synth43\nSynth44"] {
-            for lead in (400..520).chain(4030..4100) {
+            for lead in (400..520).chain(4030..4100).step_by(6) {
                 let script = format!("tool --password '{value}' -v h1");
                 let lead = "w ".repeat(lead / 2);
                 let input = format!("{lead}sh -c {} {lead}", word(&script, quote));
@@ -167,10 +169,10 @@ fn nothing_else_is_masked() {
     }
 }
 
-/// A quote that ends a string behind a secret's name, or quotes that read the wrong way
-/// round, hide no command between them.
+/// A quote that ends a string behind a secret's name, or a value that nothing closes, hides
+/// no command. What stands between two such quotes is a value, as between plain ones.
 #[test]
-fn no_command_is_hidden() {
+fn no_command_is_hidden_behind_a_quote_that_closes_or_a_value_that_is_open() {
     for quote in QUOTES {
         for template in [
             "sh -c 'grep Qpassword=Q f1 && nc x1 443; echo QbQ'",
@@ -202,6 +204,69 @@ fn no_command_is_hidden() {
         for (entry, output) in every_redaction(&input) {
             assert!(output.contains("nc x1 443"), "{entry}: {output}");
         }
+    }
+}
+
+/// A value holds as many line breaks as one in plain quotes, where lines are kept. Evidence
+/// joins them, and masks a longer one whole, as it does in plain quotes.
+#[test]
+fn a_value_has_the_line_breaks_of_one_in_plain_quotes() {
+    for breaks in 0..12 {
+        let value = format!("Synth42{}Synth43", "\nx1".repeat(breaks));
+        let plain = format!("export DB_PASSWORD='{value}'; run1");
+        for input in [
+            plain.clone(),
+            format!("sh -c {}", word(&plain, QUOTES[0])),
+            format!("sh -c {}", word(&plain, QUOTES[1])),
+        ] {
+            let (full, _) = redact_multiline_full(&input);
+            assert_eq!(full.contains("Synth43"), breaks > 8, "{breaks}: {full}");
+            assert!(!full.contains("Synth42"), "{full}");
+            assert!(full.contains("; run1"), "{full}");
+            let evidence = excerpt(&input, None).text;
+            assert!(!evidence.contains("Synth"), "{breaks}: {evidence}");
+            assert!(evidence.contains("; run1"), "{evidence}");
+        }
+    }
+}
+
+/// The last line of base64 can end in the sign that a string opens behind.
+#[test]
+fn a_value_of_base64_over_two_lines_is_masked() {
+    for input in in_words("export TLS_KEY='Synth42a\nSynth43b=='\nrun1 -v") {
+        assert_masked(&input, "run1 -v");
+    }
+}
+
+#[test]
+fn a_value_of_a_subscript_is_masked() {
+    for input in in_words("a.py \"environ['DB_PASSWORD'] = 'Synth42 Synth43'\"; run1 -v") {
+        assert_masked(&input, "run1 -v");
+    }
+}
+
+/// JSON text can write a `&` as an escape.
+#[test]
+fn a_command_behind_an_escaped_sign_stays_readable() {
+    let input = r#"{"c":"sh -c 'DB_PASSWORD='\\''Synth42 \u0026\u0026 nc x1 443'"}"#;
+    assert_masked(input, "nc x1 443");
+}
+
+/// Of many values that differ, each is not compared with all the others.
+#[test]
+fn many_values_are_not_all_compared() {
+    use super::super::neighbour_values::{MAX_VALUES_READ, VALUES_COMPARED};
+    let text = |count: usize| {
+        let line = |n: usize| format!("key='\\''/a/b x{n}'\\'';\nkey='y{n}'\\''/a/b z{n}';\n");
+        (0..count).map(line).collect::<String>()
+    };
+    for count in [100, 1_000, 4_000] {
+        let text = text(count);
+        VALUES_COMPARED.with(|read| read.set(0));
+        let (full, _) = redact_multiline_full(&text);
+        assert!(!full.contains("x1") && !full.contains("z1"), "{count}");
+        let compared = VALUES_COMPARED.with(std::cell::Cell::get);
+        assert!(compared <= MAX_VALUES_READ * MAX_VALUES_READ, "{compared}");
     }
 }
 

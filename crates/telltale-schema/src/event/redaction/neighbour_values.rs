@@ -60,7 +60,7 @@ const MAX_NAME_DISTANCE_BYTES: usize = 128 * 1024;
 /// The most read of a string that no quote closes.
 const MAX_OPEN_BYTES: usize = 4096;
 /// The most values that one with markers in it is compared with.
-const MAX_VALUES_READ: usize = 4096;
+pub(super) const MAX_VALUES_READ: usize = 4096;
 /// The readings of a text before it is left as the other steps made it.
 const MAX_ROUNDS: usize = 4;
 /// The marker of a value where [`REDACTED_SECRET`] has no room.
@@ -176,6 +176,17 @@ impl Told {
         })
     }
 
+    /// [`Self::has_all_of`] for one of many values. So many are not compared, and each
+    /// is taken for one of them.
+    pub(super) fn has_all_of_or_many(&self, value: &str) -> bool {
+        if self.values.len() > MAX_VALUES_READ {
+            return true;
+        }
+        #[cfg(test)]
+        VALUES_COMPARED.with(|read| read.set(read.get() + self.values.len()));
+        self.has_all_of(value)
+    }
+
     /// Whether `value`, in which the passes can have put markers, is one of them.
     fn holds(&self, value: &str) -> bool {
         let value = blanks(value);
@@ -204,6 +215,12 @@ impl Told {
             .range::<str, _>((Bound::Included(start), Bound::Unbounded))
             .take_while(move |told| told.starts_with(start))
     }
+}
+
+// The values that `Told::has_all_of_or_many` compared on this thread, for tests.
+#[cfg(test)]
+thread_local! {
+    pub(super) static VALUES_COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The markers in `text`, in one pass.
