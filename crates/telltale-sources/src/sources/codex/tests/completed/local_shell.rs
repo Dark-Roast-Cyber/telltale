@@ -569,18 +569,30 @@ fn an_argv_in_json_text_is_a_command_beside_the_text() {
     };
     each(|source| {
         // A word with a quote is in double quotes, so that sanitizing sees where a
-        // secret in it ends.
-        for (script, quoted) in [
-            ("printf %s a", "bash -lc 'printf %s a'"),
-            ("a='b \"$c\"' `d`", r#"bash -lc "a='b \"\$c\"' \`d\`""#),
+        // secret in it ends. A script given to a shell is a command by itself.
+        let lines = "true\n".repeat(20);
+        for (argv, command) in [
+            (json!(["bash", "-lc", "a='b' c"]), "a='b' c"),
+            (json!(["/bin/sh", "-c", lines]), lines.as_str()),
+            (json!(["printf", "%s", "a b"]), "printf %s 'a b'"),
+            (
+                json!(["sudo", "sh", "-c", "a='b \"$c\"' `d`"]),
+                r#"sudo sh -c "a='b \"\$c\"' \`d\`""#,
+            ),
         ] {
-            let command = read(source, json!({"command": ["bash", "-lc", script]}));
-            let quoted = JsonValue::string(quoted);
-            assert_eq!(command, (Some(quoted), Some(FactProvenance::Derived)));
+            let read = read(source, json!({"command": argv}));
+            let command = JsonValue::string(command);
+            assert_eq!(read, (Some(command), Some(FactProvenance::Derived)));
         }
         // Without room for both, rules read the text, and nothing counts as left out.
         let long = "true; ".repeat(8_000);
-        for argv in [json!(["bash", "-lc", long]), json!([1, "ls"]), json!([])] {
+        for argv in [
+            json!(["bash", "-lc", long]),
+            json!([1, "ls"]),
+            json!([]),
+            // Nor where sanitizing could lose the end of a value.
+            json!(["sudo", "sh", "-c", lines]),
+        ] {
             assert_eq!(read(source, json!({"command": argv})), (None, None));
         }
     });

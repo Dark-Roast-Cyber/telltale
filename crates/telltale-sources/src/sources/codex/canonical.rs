@@ -976,11 +976,7 @@ fn tool_observation(
         && let Some(words) = words.iter().map(Value::as_str).collect::<Option<Vec<_>>>()
         && !words.is_empty()
     {
-        let words = words
-            .into_iter()
-            .map(shell_word)
-            .collect::<Option<Vec<_>>>();
-        quoted = words.map(|words| words.join(" "));
+        quoted = argv_command(&words);
     }
     let body = match quoted.take_if(|_| view == CommandView::Omitted) {
         Some(command) => {
@@ -1382,6 +1378,30 @@ fn parsed_argument_view(value: &Value) -> Option<Value> {
         _ => None,
     }
 }
+
+/// The command that these words of an argv are: the script alone where a shell is
+/// given just that, as later versions record it. `None` where sanitizing would not find
+/// the end of a secret in a word of many lines, because the word stands in quotes here.
+fn argv_command(words: &[&str]) -> Option<String> {
+    if let [shell, option, script] = words
+        && matches!(
+            shell.rsplit('/').next(),
+            Some("bash" | "sh" | "zsh" | "dash" | "ksh")
+        )
+        && matches!(*option, "-c" | "-lc")
+    {
+        return Some((*script).to_owned());
+    }
+    let breaks = |word: &&str| word.matches(['\n', '\r']).count();
+    if words.iter().map(breaks).max() > Some(MAX_WORD_BREAKS) {
+        return None;
+    }
+    let words = words.iter().map(|word| shell_word(word));
+    Some(words.collect::<Option<Vec<_>>>()?.join(" "))
+}
+
+/// Line breaks a quoted value may hold for sanitizing to find its end.
+const MAX_WORD_BREAKS: usize = 8;
 
 /// A word as a shell reads it. One with a single quote is in double quotes: in single
 /// ones, sanitizing would not find where a secret that it quotes ends.
