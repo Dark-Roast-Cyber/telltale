@@ -1116,7 +1116,7 @@ fn bundled_rules_for_source(
 
 /// Sources store a shell call differently: Claude keeps only the decoded
 /// command, Codex rollouts and Copilot also keep the raw JSON as `arguments`,
-/// and a Codex argv call has only that raw JSON. None may change the verdict.
+/// and a Codex argv call has a list of words in it. None may change the verdict.
 #[test]
 fn imds_token_verdict_is_the_same_on_every_source_shape() {
     use telltale_schema::clients::{ClientId, SourceKind};
@@ -1205,13 +1205,6 @@ fn imds_token_verdict_is_the_same_on_every_source_shape() {
                 false,
             ),
         ] {
-            // An argv call has only the raw JSON, which `network.download` reads
-            // as one segment, so the upload text there still excludes the lookup.
-            let (download, score) = if label == "codex shell argv" && download {
-                (false, 15)
-            } else {
-                (download, score)
-            };
             let (rules, got_score, native) =
                 bundled_rules_for_source(file, client, source_id, kind, &content);
             let has = |list: &[String], rule: &str| list.iter().any(|id| id == rule);
