@@ -41,9 +41,10 @@
   their actions when other calls had used that work up. Mostly the newest calls were
   missing, and more often so with rules added to the bundled ones. Each call now has
   work of its own for that and for its record, so it is read whatever the others cost.
-  Context is given up first, then excerpts. A call
-  that costs more than its own work is still counted in
-  `omissions().unread_observations`. Such a source can take up to about three times as
+  In a file over 128 MiB, following chains has a bound that the calls of a session share;
+  calls past it have no record. Context is given up first, then excerpts, in such a file
+  both at once. A call that costs more than its own work, or is past that bound, is
+  counted in `omissions().unread_observations`. Such a source can take up to about three times as
   long as its allowance, not two and a half, and longer with many added rules. See
   [busy sources](docs/embedding.md#busy-sources), also for files over 128 MiB.
   A source with so many actions that their records passed what it may hold showed
