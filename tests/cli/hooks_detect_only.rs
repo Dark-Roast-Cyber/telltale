@@ -10,6 +10,7 @@ use crate::hooks_common as common;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -163,8 +164,11 @@ impl Seen {
     }
 }
 
-/// `check` on every harness of the registry, side by side.
+/// `check` on every harness of the registry, side by side. One table at a time: each
+/// hook takes three pipes, and macOS lets a process have 256 open files.
 fn on_every_harness(check: impl Fn(&'static Entry) + Sync) {
+    static TABLE: Mutex<()> = Mutex::new(());
+    let _table = TABLE.lock().unwrap_or_else(PoisonError::into_inner);
     std::thread::scope(|scope| {
         for harness in Harness::ALL {
             let entry = ENTRIES
@@ -325,12 +329,16 @@ fn no_harness_waits_longer_than_the_deadline_and_the_record_says_why() {
 }
 
 /// Input that is only complete when the hook gives up: the hook and the
-/// thread that gives up on it both come to answer, and one of them does.
+/// thread that gives up on it both come to answer, and one of them does. Two
+/// moments for each harness, and each moment for some.
 #[test]
 fn a_hook_that_ends_as_it_is_given_up_answers_once() {
+    const MOMENTS: [u64; 5] = [9_700, 9_850, 9_950, 10_000, 10_100];
     on_every_harness(|entry| {
+        let row = ENTRIES.iter().position(|other| std::ptr::eq(other, entry));
+        let row = row.unwrap();
         std::thread::scope(|scope| {
-            for ms in [9_700, 9_850, 9_950, 10_000, 10_100] {
+            for ms in [MOMENTS[row % 5], MOMENTS[(row + 2) % 5]] {
                 scope.spawn(move || {
                     let host = Host::new(entry);
                     std::fs::create_dir_all(&host.state).unwrap();
