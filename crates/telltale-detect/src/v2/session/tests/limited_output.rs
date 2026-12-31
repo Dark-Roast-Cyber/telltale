@@ -571,25 +571,25 @@ fn action_records_past_their_limits_are_shortened_then_omitted() {
     assert_eq!(kept, (0..25).chain(575..600).collect::<Vec<_>>());
 
     // A source that holds much has all its records as long as there is room for them.
-    // Without it some are left out, with room for what follows, and it is not lost.
+    // Without it some are left out, and it is not lost.
     let holding = |left: usize| {
         let mut budget = RetentionBudget::new().limiting(true);
         budget.bounds.projection_items = 100;
         let actions = evaluator.evaluate(&sessions, &mut budget, None).unwrap();
-        let before = budget.retained();
         let most = budget.bounds.compatibility_bytes + MAX_RETAINED_PAST_BOUND_BYTES;
         (budget.items, budget.bytes) = (0, most - left);
         let retained = evaluator.finish(vec![(sessions.as_slice(), actions)], &mut budget);
-        let used = budget.retained();
-        assert!(budget.consume(0, left / 4).is_ok(), "{left}");
-        (retained.unwrap(), before, used)
+        // A refusal is forgotten: an error that has nothing to do with room stays one.
+        let other = budget.with_room(|_| Err::<(), _>(ProcessingError::Bounds));
+        assert!(other.is_err(), "{left}");
+        retained.unwrap()
     };
     for left in [MAX_RETAINED_PAST_BOUND_BYTES / 2, 4 << 20] {
-        let (all, ..) = holding(left);
+        let all = holding(left);
         assert_eq!((all.omitted, all.shortened), (0, 0), "{left}");
         assert_eq!(all.sessions[0], whole.sessions[0]);
     }
-    let (full, ..) = holding(256 << 10);
+    let full = holding(256 << 10);
     let kept = full.sessions[0].len();
     assert_eq!(full.omitted + kept, 600);
     assert!(0 < kept && kept < 600, "{kept}");

@@ -847,12 +847,12 @@ bound of its own: past it, scores and chains can lack observations, as told belo
   is read, nor whether a chain of actions finds its steps. Records first give up their
   context, then their excerpts, which share a quarter of the allowance that is kept
   for reporting; `omissions().shortened_action_records` counts those that lost
-  something by it. An observation that costs more than its own work is not read, or
-  only without the chains it completes. Measured were nested, quoted and commented
-  commands and scripts of many, with the bundled rules, with 100 rules on commands and
-  with a single one: none needed much more than half of it.
-  `omissions().unread_observations` counts every observation that was not read in
-  full, matched or not, and makes `coverage()` `Partial`: an action that no session
+  something by it. An observation that costs more than its own work is not read.
+  Measured were nested, quoted and commented commands and scripts of many, with the
+  bundled rules, with 100 rules on commands and with a single one: none needed more
+  than about two thirds of it.
+  `omissions().unread_observations` counts every observation that was not read,
+  matched or not, and makes `coverage()` `Partial`: an action that no session
   rule matches, or a chain of actions through it, can be missing without another count.
   No finding keeps a replay identity then, because a call that was not read could
   repeat it.
@@ -894,11 +894,14 @@ bound of its own: past it, scores and chains can lack observations, as told belo
   show everything. Only the smallest one is limited this way.
 
 What a source that runs out can cost is bounded: twice its allowance for scoring, a
-quarter for reporting, and for each byte it holds a fixed amount per rule pattern,
-more for one on commands and for one with an exclusion. What session rules read of a
-command beside its text is not charged, and grows with its length alone. Files made to
-be costly came to about three times the allowance with the bundled rules, and to four
-times with 50 rules more. Telltale Hooks does not use the second allowance, and takes no
+quarter for reporting, and the work that observations have of their own. That grows
+with the bytes they hold, counting 64 more for each observation, and with the number of
+rule patterns, where one on commands counts three times and one with an exclusion twice
+as much. With the bundled rules it is about 2.5 times the allowance of as many bytes
+read. The densest file measured may so use about 7.6 times its allowance in all. Files
+made to be costly used about three times, and four times with 50 rules more. What session
+rules read of a command beside its text is not charged, and grows with its length alone.
+Telltale Hooks does not use the second allowance, and takes no
 verdict from a window that leaves out process chains or action records: such a
 call is retried with less history and then in pieces, as before.
 

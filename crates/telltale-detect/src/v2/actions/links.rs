@@ -83,7 +83,6 @@ pub(super) enum Execution {
 }
 
 /// The chains one observation completes.
-#[derive(Default)]
 pub(super) struct Linked<'a> {
     pub(super) completed: Vec<Completed<'a>>,
     pub(super) execution: Option<(&'a RuleV1CompatibilityModifier, Execution)>,
@@ -510,3 +509,6 @@ fn remainder<'a>(
             .collect(),
     }
 }
+
+#[cfg(test)]
+mod tests;

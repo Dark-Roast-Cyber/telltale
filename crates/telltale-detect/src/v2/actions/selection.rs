@@ -22,7 +22,7 @@ fn rank<'a, A: Action<'a>>(candidates: &[A]) -> Ranked {
     }
     mark_best(rules.values_mut());
     let mut places = BTreeMap::<&str, usize>::new();
-    let levels = candidates
+    let mut levels = candidates
         .iter()
         .map(|candidate| {
             weights(candidate, candidates)
@@ -36,6 +36,15 @@ fn rank<'a, A: Action<'a>>(candidates: &[A]) -> Ranked {
                 .unwrap_or(Level::LOWEST)
         })
         .collect::<Vec<_>>();
+    // An action is kept with every one that supports it, which is never a later one.
+    for at in (0..candidates.len()).rev() {
+        let completed = candidates[at].completed().iter();
+        for index in completed.flat_map(|done| done.support.iter().copied()) {
+            if let Ok(support) = candidates.binary_search_by_key(&index, A::index) {
+                levels[support] = levels[support].min(levels[at]);
+            }
+        }
+    }
     Ranked {
         levels,
         groups: rules.into_values().collect(),
@@ -48,8 +57,8 @@ fn top(sessions: &[Ranked]) -> Level {
 }
 
 /// The level each session's candidates are first kept at, by any of their
-/// rules, and which of them are kept: all, or the highest level that fits
-/// `limit`. A kept action keeps the records of the actions that support it.
+/// rules or of an action they support, and which of them are kept: all, or the
+/// highest level that fits `limit`.
 pub(super) fn select<'a, A: Action<'a>>(
     sessions: &[&[A]],
     limit: usize,
@@ -58,24 +67,19 @@ pub(super) fn select<'a, A: Action<'a>>(
         .iter()
         .map(|session| rank(session))
         .collect::<Vec<_>>();
-    let keep = |level| {
-        sessions
-            .iter()
-            .zip(&ranked)
-            .map(|(candidates, ranked)| kept(candidates, &ranked.levels, level))
-            .collect::<Vec<_>>()
+    let kept = |level| {
+        let levels = ranked.iter().flat_map(|session| &session.levels);
+        levels.filter(|at| **at <= level).count()
     };
     let level = if sessions.iter().map(|session| session.len()).sum::<usize>() <= limit {
         top(&ranked)
     } else {
-        highest(top(&ranked), |level| {
-            keep(level).iter().flatten().filter(|kept| **kept).count() <= limit
-        })
+        highest(top(&ranked), |level| kept(level) <= limit)
     };
-    ranked
-        .iter()
-        .zip(keep(level))
-        .map(|(ranked, kept)| ranked.levels.iter().copied().zip(kept).collect())
+    let chosen = |at: &Level| (*at, *at <= level);
+    let sessions = ranked.iter().map(|session| &session.levels);
+    sessions
+        .map(|levels| levels.iter().map(chosen).collect())
         .collect()
 }
 
@@ -93,29 +97,10 @@ pub(super) fn may_keep<'a, A: Action<'a>>(sessions: &[&[A]], limit: usize) -> Ve
         let most = |session: &Ranked| session.groups.iter().map(|group| group.kept(level)).max();
         ranked.iter().filter_map(most).sum::<usize>() <= limit
     });
+    let sessions = ranked.iter().map(|session| &session.levels);
     sessions
-        .iter()
-        .zip(&ranked)
-        .map(|(candidates, ranked)| kept(candidates, &ranked.levels, level))
+        .map(|levels| levels.iter().map(|at| *at <= level).collect())
         .collect()
-}
-
-/// The candidates kept at `level`, with every one that supports another kept.
-fn kept<'a, A: Action<'a>>(candidates: &[A], levels: &[Level], level: Level) -> Vec<bool> {
-    let mut kept = levels.iter().map(|at| *at <= level).collect::<Vec<_>>();
-    // Support is never later than what it supports.
-    for at in (0..candidates.len()).rev() {
-        if !kept[at] {
-            continue;
-        }
-        let completed = candidates[at].completed().iter();
-        for index in completed.flat_map(|done| done.support.iter().copied()) {
-            if let Ok(support) = candidates.binary_search_by_key(&index, A::index) {
-                kept[support] = true;
-            }
-        }
-    }
-    kept
 }
 
 #[cfg(test)]

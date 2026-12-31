@@ -59,6 +59,7 @@ fn evaluate_target(
 
 /// Actions that were not read make the coverage partial, though every rule of the
 /// session read its text.
+#[cfg(debug_assertions)]
 #[test]
 fn a_source_whose_actions_were_not_all_read_is_covered_in_part() {
     for (read, coverage) in [

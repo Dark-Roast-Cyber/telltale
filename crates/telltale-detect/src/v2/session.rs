@@ -199,7 +199,9 @@ impl EvaluationWorkBudget {
     }
 
     /// Leave a source that ran out of work none for reading its actions, for a test of
-    /// what a host is then told. No known call costs more than it is given.
+    /// what a host is then told. No known call costs more than it is given. A release
+    /// build does not have it.
+    #[cfg(debug_assertions)]
     #[doc(hidden)]
     pub fn without_action_work(mut self) -> Self {
         self.no_action_work = true;
@@ -499,17 +501,20 @@ impl RetentionBudget {
         self.bounds.compatibility_bytes.saturating_add(past)
     }
 
-    /// Whether a source that limits its output was refused room, which is no failure of
-    /// one that can give up what it built.
-    pub(crate) fn is_full(&self) -> bool {
-        self.full && self.limiting
-    }
-
-    /// Whether of the room there was at `start` more than half is used.
-    pub(crate) fn passed_half_of(&self, start: Retained) -> bool {
-        let start = Self::weight(start.items, start.bytes);
-        let half = self.most_retained().saturating_sub(start) / 2;
-        Self::weight(self.items, self.bytes) > start.saturating_add(half)
+    /// Runs `work`, or gives `None` where a source that limits its output has no room
+    /// for what it retains, and counts none of it.
+    pub(crate) fn with_room<T>(
+        &mut self,
+        work: impl FnOnce(&mut Self) -> Result<T, ProcessingError>,
+    ) -> Result<Option<T>, ProcessingError> {
+        let before = self.retained();
+        self.full = false;
+        let result = work(self);
+        if result.is_err() && self.full && self.limiting {
+            self.recount(before);
+            return Ok(None);
+        }
+        result.map(Some)
     }
 
     /// Runs `work` that retains process chains, whole as long as together they
@@ -755,19 +760,16 @@ impl RetentionBudget {
     }
 
     /// What an observation may cost to read for its actions and to build its record, once
-    /// the source ran out of work. Its size does not count its IDs, which have no bound of
-    /// their own and are read twice at most.
+    /// the source ran out of work. Its size does not count its call ID, which has no bound
+    /// of its own and is read twice at most.
     pub(crate) fn own_share(&self, observation: &CanonicalObservationV2) -> usize {
         let per_byte = self.bounds.own_work + self.bounds.own_pattern_work * self.action_patterns;
         let bytes = observation.retained_byte_len();
-        let ids = [
-            observation.correlation().call_id(),
-            observation.session_id(),
-        ];
-        let ids = ids.iter().flatten().map(|id| id.value().len());
+        let id = observation.correlation().call_id();
+        let id = id.map_or(0, |id| id.value().len());
         per_byte
             .saturating_mul(bytes.saturating_add(self.bounds.own_floor))
-            .saturating_add(ids.sum::<usize>().saturating_mul(2))
+            .saturating_add(id.saturating_mul(2))
     }
 
     /// Works on one observation within what is left of its `share`, which no other
@@ -1873,9 +1875,8 @@ pub(super) fn processing_error(error: DetectionError) -> ProcessingError {
     }
 }
 
-/// How many of the observations that were not read for actions a rule matched, without
-/// an action of their own, and how many were not read, or `None` for a source whose
-/// actions were all read.
+/// How many of the observations that were not read for actions a rule matched, and how
+/// many were not read, or `None` for a source whose actions were all read.
 fn count_unread(
     sessions: &[CanonicalSessionEvaluation],
     evaluated: &[(
@@ -1887,8 +1888,7 @@ fn count_unread(
     for (session, (_, actions)) in sessions.iter().zip(evaluated) {
         if !actions.unread.is_empty() {
             let occurrences = session.rules.occurrences(None);
-            let missing = occurrences.intersection(&actions.unread);
-            matched += missing.filter(|at| !actions.has(**at)).count();
+            matched += occurrences.intersection(&actions.unread).count();
             unread += actions.unread.len();
         }
     }

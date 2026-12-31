@@ -3588,19 +3588,10 @@ pub(crate) struct SessionActions<'a> {
     findings: Vec<ActionFinding>,
     candidates: Vec<Candidate<'a>>,
     pub(crate) replay_counts: BTreeMap<String, usize>,
-    /// The observations that cost more to read than their share. One may have an action,
-    /// without the chains it completes.
+    /// The observations that cost more to read than their share.
     pub(crate) unread: BTreeSet<usize>,
     /// What each observation has left of its share, for its record.
     shares: Vec<usize>,
-}
-impl SessionActions<'_> {
-    /// Whether this observation is an action.
-    pub(crate) fn has(&self, observation: usize) -> bool {
-        let actions = &self.candidates;
-        let found = actions.binary_search_by_key(&observation, |action| action.index);
-        found.is_ok()
-    }
 }
 
 /// A source's action records, by session.
@@ -3622,11 +3613,6 @@ pub(crate) struct Calls {
 /// Whether a record has calls around it to show.
 fn has_context(options: &ContextOptions, index: usize, observations: usize) -> bool {
     options.before.min(index) + options.after.min(observations - 1 - index) > 0
-}
-
-/// Whether a record has excerpts to show: of its rules, or of the run of a download.
-fn has_excerpts<'a>(action: &impl Action<'a>) -> bool {
-    action.rules().next().is_some() || action.executes_download()
 }
 
 /// What a record shows beside what it says. Each gives way to the next.
@@ -3728,7 +3714,8 @@ impl<'a> ActionEvaluator<'a> {
                     }
                 }
                 let bare = budget.own(share, |budget| record(RecordDetail::Bare, budget))?;
-                Ok(bare.map(|record| (record, !context && !has_excerpts(candidate))))
+                // Each action has an excerpt, of a rule or of the run of a download.
+                Ok(bare.map(|record| (record, false)))
             },
         )
     }
@@ -3771,34 +3758,20 @@ impl<'a> ActionEvaluator<'a> {
         // The records that would be the last to go are the first with excerpts.
         unbuilt.sort_unstable();
         let mut built = BTreeMap::new();
-        let mut order = Vec::new();
         let left = unbuilt.len();
-        let start = budget.retained();
         for (done, (_, session, at)) in unbuilt.into_iter().enumerate() {
-            let before = budget.retained();
-            match record(session, &sessions[session][at], left - done, budget) {
-                Ok(Some((record, whole))) => {
+            let action = &sessions[session][at];
+            match budget.with_room(|budget| record(session, action, left - done, budget))? {
+                Some(Some((record, whole))) => {
                     retained.shortened += usize::from(!whole);
                     built.insert((session, at), record);
-                    order.push(((session, at), before, whole));
                 }
-                Ok(None) => retained.omitted += 1,
-                // The source holds too much for all of them. It gives up the last ones
-                // until half of the room is left for what follows, and is not lost.
-                Err(_) if budget.is_full() => {
+                Some(None) => retained.omitted += 1,
+                // The source holds too much for all of them, and shows those built so far.
+                None => {
                     retained.omitted += left - done;
-                    budget.recount(before);
-                    while budget.passed_half_of(start)
-                        && let Some((place, before, whole)) = order.pop()
-                    {
-                        built.remove(&place);
-                        budget.recount(before);
-                        retained.omitted += 1;
-                        retained.shortened -= usize::from(!whole);
-                    }
                     break;
                 }
-                Err(error) => return Err(error),
             }
         }
         for (session, (findings, selected)) in findings.into_iter().zip(selected).enumerate() {
@@ -3927,16 +3900,16 @@ impl<'a> ActionEvaluator<'a> {
                     budget,
                 )
             })?;
-            // Without its chains it is still the action its rules found.
+            let Some(linked) = linked else {
+                actions.unread.insert(index);
+                continue;
+            };
             let Linked {
                 completed,
                 execution,
                 repeated,
                 remainder,
-            } = linked.unwrap_or_else(|| {
-                actions.unread.insert(index);
-                Linked::default()
-            });
+            } = linked;
             let hits = matched.hits;
             let link = execution.map(|(modifier, execution)| {
                 let span = match execution {
