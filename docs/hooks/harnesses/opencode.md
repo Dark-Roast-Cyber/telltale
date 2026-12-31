@@ -158,7 +158,7 @@ policies in enforce mode, run in detect-only. A callback that finds every slot b
 its turn, oldest first, and is forwarded when a slot frees. A callback that
 finds the queue full, or whose deadline passes while it waits, takes the
 failure policy and is never forwarded. In `detect_only` a callback waits for a
-slot only while 11 s of its `timeoutMs` are left (4 s by default), since a child
+slot only while 12 s of its `timeoutMs` are left (3 s by default), since a child
 started later could be killed before it records. Such a call runs, and Telltale
 has **no record** of it: only the diagnostic line says so. Raise `maxConcurrent`
 if that line shows up. The diagnostic line names the failure
