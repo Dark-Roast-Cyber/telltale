@@ -12,6 +12,8 @@
 //! normalized fields as in-memory values, which keeps the engine reusable for
 //! batch session scanning and future inline inference-proxy evaluation alike.
 
+#![forbid(unsafe_code)]
+
 // Shared with the detection views, not a supported embedding API.
 #[doc(hidden)]
 pub mod command_effect;

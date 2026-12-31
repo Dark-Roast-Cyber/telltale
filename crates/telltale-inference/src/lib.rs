@@ -1,5 +1,7 @@
 //! Pure, local-only acquisition. See the frozen profile in the crate README.
 //! Never log nested schema bodies, local values, or their accessor results.
+
+#![forbid(unsafe_code)]
 mod anthropic;
 mod facts;
 mod framing;

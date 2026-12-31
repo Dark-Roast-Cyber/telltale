@@ -7,6 +7,8 @@
 //! Process-chain evaluation consumes canonical Tool evidence through `v2`;
 //! `process_chain` exposes its configuration, not a direct-record detector.
 
+#![forbid(unsafe_code)]
+
 pub mod allowlist;
 pub mod baseline;
 pub mod correlation;
