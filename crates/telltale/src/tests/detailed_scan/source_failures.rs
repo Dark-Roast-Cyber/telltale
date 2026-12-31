@@ -127,10 +127,14 @@ fn a_locked_store_is_told_and_does_not_outlast_the_deadline() {
         };
         // The wait itself is tested where it is calculated. Here it is only to be told
         // from the whole time that is left. Past the deadline there would be no failure.
+        // The wait is five seconds here. SQLite counts its sleeps and not the clock, and
+        // a busy machine oversleeps, so the deadline is far behind it.
+        const DEADLINE: Duration = Duration::from_secs(30);
         let started = Instant::now();
-        let control = ScanControl::new().with_deadline(started + Duration::from_secs(4));
+        let control = ScanControl::new().with_deadline(started + DEADLINE);
         let failed = failure_with(&pipeline, &source, &control);
-        assert!(started.elapsed() < Duration::from_secs(4), "{source_id}");
+        let took = started.elapsed();
+        assert!(took < DEADLINE, "{source_id}: {took:?}");
         assert_eq!(failed.unreadable(), Some(UnreadableSource::Locked));
         assert_eq!(failed.retry(), SourceRetry::Soon);
         assert_eq!(
