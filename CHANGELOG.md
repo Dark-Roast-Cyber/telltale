@@ -6,15 +6,20 @@
 
 ## 0.9.0-rc.2 — prepared source (not tagged or published)
 
-Second candidate for 0.9.0: corrections since 0.9.0-rc.1. Read the
+Second candidate for 0.9.0: corrections and experimental clients since 0.9.0-rc.1. Read the
 [0.9.0 migration guide](docs/migrations/0.9.0.md) first. What most users notice:
 
 - **Update from 0.9.0-rc.1 and earlier: these versions could write secrets to events,
   action records and hook records.** An update does not clean what is stored already.
   Local logs, the hooks `telemetry.jsonl` and the stores that events were sent to can
   still hold such values: check them before you share them, and replace what is exposed.
-- Attacks in long tool results, and chains in an OpenCode backlog, are found that were
-  missed before.
+- **If you run `hooks.mode: enforce`**, changes to a harness's own files are now recorded
+  and no longer stopped, unless you set `hooks.harness_protection`. See the first entry
+  below.
+- Attacks in long tool results, chains in an OpenCode backlog, and calls in very busy
+  sessions are found that were missed before.
+- New and experimental: Google Antigravity, Cursor and Claude Cowork sessions, read only
+  on opt-in, and hooks for Antigravity and Cursor.
 - A repeated `telltale scan` skips sessions that have not changed. The first scan after
   the update reads everything once, and can report some findings again.
 - Durable delivery to Splunk HEC and Elasticsearch no longer stops or leaves out events
