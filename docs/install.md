@@ -1012,6 +1012,7 @@ hooks:                               # telltale hooks; see docs/hooks/README.md
     max_size_bytes: 104857600        # 0 disables
     keep: 5                          # archives kept; 0 keeps only the active file
   self_protection_rules: true
+  # harness_protection: monitor      # with mode: enforce, which findings about a harness's own files, directory and launch are returned: monitor (none), standard (those that deny), strict (all); default monitor, or strict under tamper_prevention, where a lower level is invalid
   tamper_prevention:
     enabled: false                   # true locks the self-protection rules against overrides and policies
   test_signatures:

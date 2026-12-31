@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use common::{Harness, verdict};
 use serde_json::json;
-use telltale_core::hooks::config::{Config, RuleContent};
+use telltale_core::hooks::config::{Config, HarnessProtection, RuleContent};
 use telltale_core::hooks::engine::Engine;
 
 /// Rule content under tamper prevention.
@@ -26,9 +26,13 @@ fn content(edit: impl FnOnce(&mut RuleContent)) -> RuleContent {
     content
 }
 
-/// Rule content as it is by default: no tamper prevention.
+/// Rule content without tamper prevention. `HOST_RULE` is about a harness, so its deny
+/// is returned only at a level that asks for it.
 fn tunable(edit: impl FnOnce(&mut RuleContent)) -> RuleContent {
-    let mut content = RuleContent::default();
+    let mut content = RuleContent {
+        harness_protection: Some(HarnessProtection::Strict),
+        ..RuleContent::default()
+    };
     edit(&mut content);
     content
 }

@@ -66,6 +66,7 @@ fn candidate<'a>(
             .collect(),
         link: None,
         repeated: 0,
+        remainder: None,
     }
 }
 

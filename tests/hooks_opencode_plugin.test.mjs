@@ -83,7 +83,7 @@ test("a timed-out child is killed and the capacity slot is reusable", async t =>
   t.after(() => fs.rmSync(pidfile, { force: true }))
   const before = await callback({ executable: executable(t,
     `require('fs').writeFileSync(${JSON.stringify(pidfile)},String(process.pid));setInterval(()=>{},1000)`),
-    mode: "enforce", timeoutMs: 500, maxConcurrent: 1 })
+    mode: "enforce", timeoutMs: 2000, maxConcurrent: 1 })
   await assert.rejects(before(event), /hook unavailable/)
   const pid = Number(fs.readFileSync(pidfile))
   await waitFor(() => assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }))
@@ -228,11 +228,95 @@ test("a queue size outside its bounds is refused when the plugin is created", ()
     maxQueued: 257 }), /invalid operator plugin configuration/)
 })
 
-test("detect-only never throws on missing executable or malformed reply", async t => {
-  const missing = await callback({ executable: "/nonexistent/telltale-pilot" })
-  assert.equal(await missing(event), undefined)
-  const invalid = await callback({ executable: executable(t, "console.log('invalid');process.stdin.resume()") })
-  assert.equal(await invalid(event), undefined)
+test("Telltale is told to deny on a broken configuration only where a failure denies", async t => {
+  const file = executable(t, "")
+  fs.writeFileSync(file, `#!${process.execPath}
+    require('fs').writeFileSync(${JSON.stringify(file + ".args")},JSON.stringify(process.argv.slice(2)));${noop}`)
+  for (const [mode, onError, flags] of [
+    ["enforce", "deny", ["--expect-enforce"]],
+    ["enforce", "noop", []],
+    ["detect_only", "deny", ["--detect-only"]],
+    ["detect_only", "noop", ["--detect-only"]],
+  ]) {
+    const before = await callback({ executable: file, mode, onError })
+    assert.equal(await before(event), undefined)
+    assert.deepEqual(JSON.parse(fs.readFileSync(file + ".args", "utf8")),
+      ["hooks", "opencode", "hook", "--json-reply", ...flags, "--config-dir", "/synthetic/config"])
+  }
+})
+
+test("a call of several megabytes reaches Telltale whole in both modes", async t => {
+  const file = executable(t, "")
+  fs.writeFileSync(file, `#!${process.execPath}
+    let size=0;process.stdin.on('data',c=>size+=c.length);process.stdin.on('end',()=>{
+      require('fs').writeFileSync(${JSON.stringify(file + ".size")},String(size));
+      console.log(JSON.stringify({protocol:'telltale.hook-reply.v1',mode:'enforce',output:null}))})`)
+  const command = "x".repeat(3 << 20)
+  for (const mode of ["enforce", "detect_only"]) {
+    fs.rmSync(file + ".size", { force: true })
+    const before = await callback({ executable: file, mode })
+    assert.equal(await before({ ...event, input: { command } }), undefined)
+    assert.ok(Number(fs.readFileSync(file + ".size", "utf8")) > command.length, mode)
+  }
+})
+
+test("the default deadline outlasts Telltale's own: 25 s enforcing, 10 s detect-only", async t => {
+  const delays = [], real = globalThis.setTimeout
+  t.mock.method(globalThis, "setTimeout", (fn, ms, ...rest) => { delays.push(ms); return real(fn, ms, ...rest) })
+  const longest = async options => {
+    delays.length = 0
+    await (await callback({ executable: executable(t, noop), ...options }))(event)
+    return Math.max(...delays)
+  }
+  assert.ok(await longest({ mode: "enforce" }) > 50000)
+  const detect = await longest({ mode: "detect_only" })
+  assert.ok(detect > 12000 && detect <= 15000, `${detect}`)
+  // A limit chosen for enforcing does not hold up a call that is only watched.
+  assert.ok(await longest({ mode: "detect_only", timeoutMs: 60000 }) <= 30000)
+})
+
+test("detect-only starts no child that has no time to finish", async t => {
+  const file = executable(t, "")
+  fs.writeFileSync(file, `#!${process.execPath}
+    require('fs').appendFileSync(${JSON.stringify(file + ".log")},'x');setInterval(()=>{},1000)`)
+  // 11 s are a child's own; what is left of the limit is for the queue.
+  const before = await callback({ executable: file, timeoutMs: 11300, maxConcurrent: 1 })
+  const start = performance.now()
+  const first = before(event)
+  assert.equal(await before(event), undefined)
+  assert.ok(performance.now() - start < 5000, "the second call waited out the first")
+  assert.equal(await first, undefined)
+  assert.ok(performance.now() - start >= 11000, "the first call lost its time to the queue")
+  assert.equal(fs.readFileSync(file + ".log", "utf8"), "x")
+})
+
+test("detect-only runs the call whatever fails", async t => {
+  const big = { ...event, input: { command: "x".repeat(3 << 20) } }
+  const cases = {
+    "missing executable": "/nonexistent/telltale",
+    "not executable": path.dirname(executable(t, "")),
+    "exit 1": executable(t, "process.exit(1)"),
+    "exit 2, stdin unread": executable(t, "require('fs').closeSync(0);process.exit(2)"),
+    crash: executable(t, "process.kill(process.pid,'SIGKILL')"),
+    "empty reply": executable(t, "process.stdin.resume()"),
+    "malformed reply": executable(t, "console.log('invalid');process.stdin.resume()"),
+    "oversized reply": executable(t, "console.log('x'.repeat(100000));process.stdin.resume()"),
+    "a deny that should not come": executable(t, `process.stdin.resume();console.log(JSON.stringify({
+      protocol:'telltale.hook-reply.v1',mode:'enforce',output:{decision:'deny',reason:'no'}}))`),
+    "no answer": executable(t, "setInterval(()=>{},1000)"),
+  }
+  for (const [name, file] of Object.entries(cases)) {
+    // onError is for enforcing: its strict value changes nothing here.
+    const before = await callback({ executable: file, onError: "deny",
+      timeoutMs: name === "no answer" ? 300 : 15000 })
+    assert.equal(await before(event), undefined, name)
+    assert.equal(await before(big), undefined, `${name}, large call`)
+  }
+  const circular = { ...event, input: {} }
+  circular.input.self = circular
+  const before = await callback({ executable: cases["no answer"], timeoutMs: 300, maxConcurrent: 1, maxQueued: 0 })
+  assert.equal(await before(circular), undefined, "a call that is not JSON")
+  assert.deepEqual(await Promise.all([before(event), before(event)]), [undefined, undefined], "queue full")
 })
 
 test("identical nested inputs get independent occurrence IDs", async t => {

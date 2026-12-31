@@ -201,7 +201,7 @@ def scenario(
     run.start_mock({"conversations": convs})
 
     socket_dir = None
-    hooks_settings = f"  mode: enforce\n{tth_settings}"
+    hooks_settings = f"  mode: enforce\n  harness_protection: strict\n{tth_settings}"
     if evaluator:  # the default deployment: autostarted evaluator, short socket path, quick idle exit
         socket_dir = tempfile.mkdtemp(prefix="tthe2e-")
         hooks_settings += f'  evaluator:\n    socket: "{socket_dir}/e.sock"\n    idle_timeout_secs: 5\n'

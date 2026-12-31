@@ -79,6 +79,14 @@ fn schema_vocabularies_match_the_rust_types() {
             json!(HooksGrantScope::ALL),
         ),
         (
+            "/properties/decision/properties/harness_protection/properties/level/enum",
+            json!(HooksHarnessProtectionLevel::ALL),
+        ),
+        (
+            "/properties/decision/properties/harness_protection/properties/verdict/enum",
+            json!(HooksVerdict::ALL),
+        ),
+        (
             "/properties/outcome/properties/result/enum",
             json!(HooksOutcomeResult::ALL),
         ),

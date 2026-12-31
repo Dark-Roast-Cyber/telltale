@@ -6,6 +6,51 @@
 
 ## Unreleased (since 0.9.0-rc.1)
 
+- **Changed, hooks: an enforcing hook no longer stops changes to a harness's own files by
+  default.** The new setting `hooks.harness_protection` decides about findings on a
+  harness's settings, hook files, directory and launch: `monitor` (default) records them,
+  `standard` returns those that deny and records those that only ask, `strict` returns all.
+  **If you run `hooks.mode: enforce`**, such calls were asked about or denied until now and
+  are allowed and recorded after the upgrade. This line under `hooks:` restores it:
+  `harness_protection: strict`. `hooks.tamper_prevention.enabled: true` means `strict`, and
+  a lower level is then invalid configuration. Telltale's own binary, state and
+  configuration stay protected at every level. A hook that only observes returns nothing,
+  as before, but its records can name other rules and, in a session with harness findings,
+  another verdict. A finding that is only recorded adds nothing to a score, a chain or a
+  count of denials that is acted on; `decision.harness_protection` in the record names it. Consumers
+  that validate hooks records strictly need the updated schema. Seven rules that covered both
+  Telltale and a harness were split, and an override or policy that names one of them now
+  applies to its harness half only. **If a policy lists rules in `enabled_rules`, add the
+  seven new names before you upgrade**: `tth.tamper.own_files_write`,
+  `tth.tamper.own_files_redirect`, `tth.tamper.own_files_git_write`,
+  `tth.tamper.own_files_split`, `tth.tamper.own_files_split_reverse`,
+  `tth.tamper.own_files_reference` and `tth.tamper.hook_uninstall_failsafe`. Without them
+  the policy leaves these rules out, and with `hooks.tamper_prevention.enabled: true` the
+  configuration is invalid and an enforcing hook denies every call. See the
+  [migration guide](docs/migrations/0.9.0.md#hooks-changes-to-a-harnesss-own-files-are-recorded-not-stopped).
+- Added, embedding: `DetailedEvaluationOptions::set_apart` names rules a host records and
+  does not act on, and `ActionFinding::remainder` says what an action comes to without
+  them. A chain that such a rule completed is reported again for a later action that
+  completes it without the rule. An empty set, the default, changes nothing.
+- Changed, hooks: a detect-only hook that is kept waiting gives up after 10 s, not 20 s,
+  so it holds up a tool call for less time. The call runs, and a `hook_deadline` error
+  record now says that it was not evaluated; before there was no record. It waits 6 s at
+  most for the evaluator, so one that does not answer leaves 3 s to evaluate the call in
+  the hook itself; `hooks.evaluator.request_timeout_ms` can only make that shorter.
+- Fixed, hooks: a hook whose stderr the harness had closed could crash on its own
+  diagnostics, which Copilot CLI answers by blocking the call. A detect-only hook also
+  gives up on a harness that does not read its output.
+- Fixed, hooks, OpenCode and Pi plugins: with `mode: "enforce"`, a config root that is gone
+  or does not load now denies the call, where the call ran; with `onError: "noop"` it still
+  runs. The plugin waits 60 s for
+  Telltale when it enforces (`timeoutMs`, up to 120000), as it gave up before Telltale did.
+  A call over 1 MiB is now evaluated and recorded; it was not, and ran in `detect_only`.
+  In `detect_only` a call no longer waits for a free slot when no time to evaluate it
+  would be left: it runs, without a record.
+  Copy the new plugin file over the old one together with the binary.
+- Docs, hooks: what each harness does when the `telltale` binary is removed or moved while
+  its hook files still name it, and the order for upgrading and removing. Copilot CLI
+  blocks every tool call then, in detect-only mode too.
 - Docs, sources and hooks: how to scan the sessions of agents that run
   [inside OpenShell](docs/session-sources.md#agents-inside-openshell-experimental) from a
   downloaded copy, and what their hooks need there. Experimental: read from OpenShell

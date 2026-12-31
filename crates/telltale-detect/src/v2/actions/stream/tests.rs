@@ -527,6 +527,18 @@ fn a_streamed_source_repeats_the_same_chains() {
     compare(&setup, 5, rounds(12));
 }
 
+/// Also what an action comes to without some rules.
+#[test]
+fn a_streamed_source_leaves_the_same_without_rules_set_apart() {
+    let mut setup = Setup::new(true);
+    let options = setup.detailed.as_mut().unwrap();
+    options.chains_need_results = true;
+    options.set_apart = ["network.download", "credential.file_access"]
+        .map(str::to_owned)
+        .into();
+    compare(&setup, 9, rounds(12));
+}
+
 /// The score is that of the strongest group of related matches, which leaves some
 /// of them out.
 #[test]

@@ -172,6 +172,23 @@ pub struct DecisionInfo {
     /// and the session's score was left as it was.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grant: Option<GrantInfo>,
+    /// Present only under enforcement, when `hooks.harness_protection` kept a matched
+    /// rule out of the verdict.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub harness_protection: Option<HarnessProtectionInfo>,
+}
+
+/// Findings that were recorded and not acted on (`decision.harness_protection`).
+#[derive(Debug, Clone, Serialize)]
+pub struct HarnessProtectionInfo {
+    /// `monitor` or `standard`.
+    pub level: &'static str,
+    /// What the call's score alone reaches with every rule counted.
+    pub verdict: &'static str,
+    /// The call's score without `rule_ids`, which its verdict is reached on.
+    pub counted_score: u64,
+    /// The rules, and the chains that need one of them, that did not count.
+    pub rule_ids: Vec<String>,
 }
 
 /// The grant that covered a call (`decision.grant`).

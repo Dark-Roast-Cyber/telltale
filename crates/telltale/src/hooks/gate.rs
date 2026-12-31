@@ -18,6 +18,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::hooks::config::{Config, Mode};
+use crate::hooks::engine::{HOOK_DEADLINE, Limits, PIECE_SCAN_LIMIT};
 
 /// What a hook would give the harness: stdout JSON and an exit status.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,12 +61,29 @@ pub enum Gate {
     Enforce,
 }
 
-/// How long a detect-only hook may run before it gives up and exits 0, so
-/// that a stalled hook is never a block where the harness is set to block on
-/// a hook that times out. Below the 30 s the generated settings give a
-/// pre-execution hook; an operator who sets a shorter timeout together with a
-/// block-on-failure option has asked for blocking by other means.
-pub const DETECT_ONLY_DEADLINE: Duration = Duration::from_secs(20);
+/// How long a detect-only hook may run before it gives up and exits 0. The
+/// harness holds the call until then, for an answer that never comes, so this
+/// is as short as ordinary calls allow: only waiting (a lock another process
+/// holds, an evaluator that does not answer, input that never ends) was
+/// measured to take longer. It is also below the 30 s the generated settings
+/// give a pre-execution hook, so a stalled hook is never a block where the
+/// harness is set to block on a hook that times out; an operator who sets a
+/// shorter timeout together with a block-on-failure option has asked for
+/// blocking by other means.
+pub const DETECT_ONLY_DEADLINE: Duration = Duration::from_secs(10);
+
+/// What a detect-only hook keeps of [`DETECT_ONLY_DEADLINE`] for the scan that
+/// follows its last wait, and for the record of a call it does not evaluate.
+const DETECT_ONLY_SCAN_TIME: Duration = Duration::from_secs(1);
+
+/// The longest a detect-only hook waits for the evaluator. It leaves 3 s to
+/// build the pipeline here when no answer came. How the evaluator divides the
+/// wait is beside its own margin (`evaluator::protocol`).
+pub const DETECT_ONLY_EVALUATOR_WAIT: Duration = Duration::from_secs(6);
+const _: () = assert!(
+    DETECT_ONLY_EVALUATOR_WAIT.as_secs() + 3 + DETECT_ONLY_SCAN_TIME.as_secs()
+        <= DETECT_ONLY_DEADLINE.as_secs()
+);
 
 impl Gate {
     /// The gate for a configuration as the host loaded it. `declares_enforce`
@@ -86,6 +104,24 @@ impl Gate {
         match mode {
             Mode::Enforce => Self::Enforce,
             Mode::Observe => Self::DetectOnly,
+        }
+    }
+
+    /// The time limits of a hook behind this gate.
+    pub fn limits(self) -> Limits {
+        let limits = Limits::default();
+        match self {
+            Self::DetectOnly => limits.within(DETECT_ONLY_DEADLINE - DETECT_ONLY_SCAN_TIME),
+            Self::Enforce => limits,
+        }
+    }
+
+    /// The longest a hook behind this gate waits for the evaluator, from the
+    /// hook's start. What is left is for evaluating in-process.
+    pub fn evaluator_wait(self) -> Duration {
+        match self {
+            Self::DetectOnly => DETECT_ONLY_EVALUATOR_WAIT,
+            Self::Enforce => HOOK_DEADLINE - PIECE_SCAN_LIMIT,
         }
     }
 

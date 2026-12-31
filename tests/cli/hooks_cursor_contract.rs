@@ -7,7 +7,8 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-const ENFORCE: &str = "hooks:\n  mode: enforce\n  evaluator:\n    enabled: false\n";
+const ENFORCE: &str =
+    "hooks:\n  mode: enforce\n  harness_protection: strict\n  evaluator:\n    enabled: false\n";
 const OBSERVE: &str = "hooks:\n  evaluator:\n    enabled: false\n";
 const EMAIL: &str = "person@example.invalid";
 

@@ -103,6 +103,7 @@ pub static KNOWN: &[Known] = &[
     common("hooks.ask", "Ask through", "Who asks you about a call").choices(&[("human", "The agent's prompt"), ("model", "The model")]),
     common("hooks.grants.enabled", "Grants", "You can allow a stopped call from the agent"),
     common("hooks.self_protection_rules", "Self protection", "Notice changes to hooks and to Telltale's own files"),
+    common("hooks.harness_protection", "Agent protection", "While enforcing, also stop calls that change an agent's own files or how it is started").choices(&[("monitor", "Only record"), ("standard", "Deny"), ("strict", "Ask and deny")]),
     advanced("hooks.tamper_prevention.enabled", "Tamper prevention", "Policies and overrides cannot weaken self protection"),
     advanced("hooks.grants.covers", "Calls you can allow", "").choices(&[("ask_and_deny", "Asked and denied"), ("ask", "Asked only")]),
     advanced("hooks.on_error", "Hook fails", "When Telltale itself has an error").choices(FAILURE),

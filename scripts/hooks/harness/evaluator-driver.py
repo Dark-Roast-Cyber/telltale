@@ -70,7 +70,7 @@ class Install:
         evaluator_extra = "".join(f"    {item.strip()}\n" for item in
                                   os.environ.get("EVALUATOR_EXTRA", "").split(";") if item.strip())
         with open(os.path.join(settings, "hooks.yaml"), "w") as f:
-            f.write(f"version: 1\nhooks:\n  mode: enforce\n  state_dir: {json.dumps(self.state)}\n{extra}"
+            f.write(f"version: 1\nhooks:\n  mode: enforce\n  harness_protection: strict\n  state_dir: {json.dumps(self.state)}\n{extra}"
                     f"  evaluator:\n    enabled: {enabled}\n    idle_timeout_secs: 120\n    autostart: false\n"
                     f"{evaluator_extra}")
         self.vars = {"PATH": os.environ["PATH"], "XDG_CONFIG_HOME": xdg,

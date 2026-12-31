@@ -132,6 +132,8 @@ The config root uses normal `settings.d` and `rules.d`. To enforce, set
 `hooks.mode: enforce` there **and** `mode: "enforce"` in the wrapper.
 The plugin's default is detect-only: it supplies the CLI's restrictive
 `--detect-only` flag, so even an enforcing config records `returned: false`.
+In `enforce` it supplies `--expect-enforce`: a config root that is gone or does
+not load denies the call (`config_invalid`).
 `telltale hooks opencode settings` refuses command-hook installation; it
 cannot honestly produce a shell-hook fragment or promise fail-closed startup.
 
@@ -149,15 +151,23 @@ fails when the plugin is created.
 
 | Option | Default | Bounds | Meaning |
 | --- | --- | --- | --- |
-| `timeoutMs` | 15000 | 1 to 30000 | Deadline for one callback: waiting for a slot plus the child |
+| `timeoutMs` | 60000 in `enforce`, 15000 in `detect_only` | 1 to 120000; `detect_only` uses at most 30000 | Deadline for one callback: waiting for a slot plus the child |
 | `maxConcurrent` | 4 | 1 to 16 | Children running at once |
 | `maxQueued` | 32 | 0 to 256 | Callbacks that may wait for a slot; `0` disables waiting |
 | `maxReplyBytes` | 65536 | 1 to 1048576 | Largest reply accepted |
 
-A request is limited to 1 MiB. A callback that finds every slot busy waits
+Leave `timeoutMs` above Telltale's own limit (25 s and a scan in flight when it
+enforces, 10 s when it only records): a child that the plugin kills leaves no
+record. The plugin does not limit the size of a request. Telltale reads 32 MiB,
+and records a larger call as `payload_oversized`: denied under the default
+policies in enforce mode, run in detect-only. A callback that finds every slot busy waits
 its turn, oldest first, and is forwarded when a slot frees. A callback that
 finds the queue full, or whose deadline passes while it waits, takes the
-failure policy and is never forwarded. The diagnostic line names the failure
+failure policy and is never forwarded. In `detect_only` a callback waits for a
+slot only while 11 s of its `timeoutMs` are left (4 s by default), since a child
+started later could be killed before it records. Such a call runs, and Telltale
+has **no record** of it: only the diagnostic line says so. Raise `maxConcurrent`
+if that line shows up. The diagnostic line names the failure
 class (`capacity`, `timeout` and so on) and nothing else. Caller deadline and
 child reaping are separate: a timeout closes the plugin's streams and returns
 the failure policy without waiting for inherited pipe handles to close.
@@ -168,8 +178,23 @@ the direct child is not known to have exited; it never signals an old group ID
 after observing exit. It cannot kill detached descendants after their parent
 exits. Windows subtree cleanup is not qualified.
 Infrastructure failures default to deny **only in enforce mode**;
-`onError: "noop"` explicitly selects failure no-op. Detect-only never throws,
+`onError: "noop"` explicitly selects failure no-op. The plugin then does not pass
+`--expect-enforce` either, so a config root that is gone or does not load runs
+the call, detect-only. Telltale itself still denies it when a settings file it
+can read says `hooks.mode: enforce`, or when settings cannot be read and the last
+that loaded enforced. Detect-only never throws,
 including on transport failure. Diagnostics contain no raw arguments/replies.
+
+### What Telltale cannot control
+
+| State | OpenCode |
+| --- | --- |
+| `executable` is missing (Telltale removed or moved) | `detect_only`: every call runs, unrecorded. `enforce`: every call is denied, unless `onError: "noop"` |
+| The plugin does not load: `opencode-v2.mjs` is gone, a syntax error, an option outside its bounds | OpenCode skips it silently and every call runs, in `enforce` too |
+
+Remove `telltale.js` before the binary or `opencode-v2.mjs`. To upgrade,
+replace both files from one release, then start a new session
+([order](../README.md#upgrade-or-move-the-binary)).
 
 **Remaining gates and limits:**
 

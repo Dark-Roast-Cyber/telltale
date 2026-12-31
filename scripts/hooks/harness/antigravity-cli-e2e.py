@@ -147,7 +147,7 @@ def scenario(name, steps, *, stub=None, timeout=30, flags=(), allow=ALLOW, expec
     if stub:
         hooks = stub_hooks(stub, timeout)
     else:
-        write_telltale_config(run.home, "  mode: enforce\n", rules=[MARKERS])
+        write_telltale_config(run.home, "  mode: enforce\n  harness_protection: strict\n", rules=[MARKERS])
         command = (
             f"{shlex.quote(sys.executable)} -I {shlex.quote(os.path.join(HERE, 'copilot-cli-e2e.py'))} "
             f"tee {shlex.quote(io_path)} {TTH} hooks antigravity hook"

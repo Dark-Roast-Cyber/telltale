@@ -130,6 +130,18 @@
             "granted_by": { "type": "string" }
           },
           "description": "Present only when a grant the user gave in the session covered the call: nothing was returned (`returned` is false), `verdict`, `basis` and the scores are the policy's, and the session's score and attempts were left as they were (`session_score_after` equals `session_score_before`). `scope` is the grant's: `once` and `session` grants are given in the session, `project` and `user` grants are files in `grants.d` of the user's configuration root. `granted_by` is the record ID of the `grant` lifecycle record that made a `once` or `session` grant, and the grant ID of a `project` or `user` grant. Added 2026-11."
+        },
+        "harness_protection": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["level", "verdict", "counted_score", "rule_ids"],
+          "properties": {
+            "level": { "enum": ["monitor", "standard"] },
+            "verdict": { "enum": ["allow", "ask", "deny"] },
+            "counted_score": { "type": "integer", "minimum": 0 },
+            "rule_ids": { "type": "array", "minItems": 1, "maxItems": 1024, "items": { "type": "string" } }
+          },
+          "description": "Present only under enforcement, when `hooks.harness_protection` (`level`) kept matched rules about the harness's own files, directory or launch out of the decision. `rule_ids` are those rules and the chains that need one of them, a subset of the decision's `rule_ids`. The decision's `verdict` was reached on `counted_score`, the call's score without them; `verdict` here is the one the call's score alone reaches with them. `action_score` and the session scores include them. Added 2026-12 (ADR 0011)."
         }
       }
     },
