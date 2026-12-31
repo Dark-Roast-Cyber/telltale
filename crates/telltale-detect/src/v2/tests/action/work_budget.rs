@@ -376,3 +376,74 @@ fn assert_large_shell_credit_batch(client: ClientId, source_id: &str, name: &str
         ["execution.shell", "persistence.shell_profile"]
     );
 }
+
+/// A match in a late command of a call costs what its text is long, and not the
+/// commands before it once more for each.
+#[test]
+fn a_match_after_many_commands_costs_no_more_than_the_text() {
+    const RULE: &str = "title: synthetic
+id: 3f36ebc7-8364-403d-8e23-78e6761a7e59
+name: synthetic.teardown
+taxonomy: telltale
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection:
+        tool.command|contains: 'destroy all'
+    condition: selection
+level: low
+telltale:
+    category: synthetic
+    score: 1
+    explanation: 'synthetic'
+";
+    let mut commands: Vec<String> = (0..1100).map(|at| format!("ls {at}")).collect();
+    commands.push(format!("echo {} destroy all", "x".repeat(32 * 1024)));
+    let length: usize = commands.iter().map(String::len).sum();
+    let operation = ToolOperation::new(ToolKind::Other).with_replaces_command();
+    let call = ToolObservation::new()
+        .with_name("exec")
+        .unwrap()
+        .with_arguments(JsonValue::string("x".repeat(length)))
+        .with_argument_text(ArgumentText::new().with_whole())
+        .with_operation(commands.iter().fold(operation, ToolOperation::with_command));
+    let call = body(
+        "call",
+        ObservationBody::Tool(call),
+        ObservationStage::ToolRequested,
+    );
+    let instance = CorrelationId::source_reported("synthetic-source").unwrap();
+    let work = |rules: usize| {
+        let documents = (0..rules).map(|at| {
+            RULE.replace("synthetic.teardown", &format!("synthetic.teardown{at}"))
+                .replace("3f36ebc7", &format!("3f36ebc{at}"))
+        });
+        let documents = documents.collect::<Vec<_>>();
+        let documents = documents.iter().map(String::as_str).collect::<Vec<_>>();
+        let rule_set = telltale_rules::load_rule_set_from_documents(&documents, None).unwrap();
+        let plan = compile_rule_v1(&rule_set.compatibility_export()).unwrap();
+        let budget = EvaluationWorkBudget::default();
+        let input = CanonicalSourceInput {
+            client: ClientId::Claude,
+            source_id: "claude.projects",
+            source_instance: Some(&instance),
+            observations: std::slice::from_ref(&call),
+        };
+        let evaluation =
+            super::super::super::session::evaluate_source_with_options_and_work_budget(
+                input,
+                &plan,
+                None,
+                &DetailedEvaluationOptions::default(),
+                &budget,
+            )
+            .unwrap();
+        let action = &evaluation.sessions()[0].action_findings()[0];
+        assert_eq!(action.rule_ids().len(), rules);
+        budget.used_bytes()
+    };
+    let (one, eight) = (work(1), work(8));
+    let each = (eight - one) / 7;
+    assert!(each < 16 * length, "{length} {one} {eight} {each}");
+}

@@ -3987,34 +3987,21 @@ impl<'a> ActionEvaluator<'a> {
             let mut candidate = None;
             // One field after the other: only the first that counts is used, and a
             // command can give one from each of its stages to its end.
-            for (field, (name, _, offset, _)) in mapped.chunks(1).zip(&fields) {
-                let part = view.part_at(*offset).filter(|_| *name == "command");
+            for (read, (field, text, offset, counted)) in mapped.chunks(1).zip(&fields) {
+                let (field, text, offset) = (*field, *text, *offset);
+                let part = view.part_at(offset).filter(|_| field == "command");
                 let readings = part.and_then(|part| readings.get(part));
                 let readings = readings.map_or(&[][..], Vec::as_slice);
-                let matched =
-                    matcher.try_matching_spans_reading(field, readings, &mut |bytes| {
-                        budget.charge(bytes)
-                    })?;
-                let Some((name, value, hit)) = matched.into_iter().next() else {
+                let matched = matcher.try_matching_spans_reading(read, readings, &mut |bytes| {
+                    budget.charge(bytes)
+                })?;
+                let Some((name, _, hit)) = matched.into_iter().next() else {
                     continue;
                 };
-                let mut found = None;
-                for (field, text, offset, counted) in &fields {
-                    budget.charge(field.len() + name.len())?;
-                    if *field == name
-                        || (name == "tool_result"
-                            && matches!(*field, "authored_content" | "user_context"))
-                    {
-                        budget.charge(text.len() + value.len())?;
-                        if *text == value {
-                            found = Some((*field, *text, *offset, counted.clone()));
-                            break;
-                        }
-                    }
-                }
-                let Some((field, text, offset, counted)) = found else {
-                    continue;
-                };
+                // Once for a match, whatever stands before it: what a source at its
+                // allowance still reports goes by this.
+                budget.charge(field.len() + name.len())?;
+                budget.charge(2 * text.len())?;
                 let counted = if compiled.native && rule.id == "credential.api_key.pattern" {
                     let typed = tokens.is_some_and(|tokens| tokens.api_key_counted(observation));
                     let Some(token) = credential_token(
@@ -4028,7 +4015,7 @@ impl<'a> ActionEvaluator<'a> {
                     };
                     Some(token)
                 } else {
-                    counted
+                    counted.clone()
                 };
                 // The hit is the matcher's first match in the occurrence a
                 // native predicate counted, never one the predicate rejected.
