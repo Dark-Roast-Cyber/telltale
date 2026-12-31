@@ -727,8 +727,8 @@ What differs from a smaller file:
   [charges](#busy-sources) per MiB read, so that its last records are evaluated
   like its first. The other bounds stay at those of 64 MiB. Actions take from this
   work while the file is read, so if it runs out, the rules read fewer calls than in
-  a smaller file with the same records. The calls not read are
-  reported.
+  a smaller file with the same records. The calls not read are reported, and are
+  still [read for their actions](#busy-sources).
 - What was read is evaluated also when the rest of the file was not. `quarantined()`
   then ends with `source_ceiling_exceeded` (everything from this position on was not
   read) or `source_read_interrupted` (reading failed at this position). That entry is
@@ -840,9 +840,8 @@ bound of its own: past it, scores and chains can lack observations, as told belo
   read, further calls are reported as not evaluated.
 - Evaluation work: every step of an evaluation is charged for the text it reads,
   and a source has an allowance of 256 MiB of such charges per MiB read. Past it,
-  scoring goes on with as much again. In a source that is held whole, and in an
-  OpenCode window, reading an observation for its actions and building its record
-  then has work of its own, by its size and by how many patterns the rules have and
+  scoring goes on with as much again. Reading an observation for its actions and
+  building its record then has work of its own, by its size and by how many patterns the rules have and
   what those can read of it. So what other calls cost does not decide whether a call
   is read, nor whether a chain of actions finds its steps. Records first give up their
   context, then their excerpts, which share a quarter of the allowance that is kept
@@ -856,11 +855,11 @@ bound of its own: past it, scores and chains can lack observations, as told belo
   rule matches, or a chain of actions through it, can be missing without another count.
   No finding keeps a replay identity then, because a call that was not read could
   repeat it.
-- Files over 128 MiB: an action has no work of its own there. Once such a file has
-  used up its work, actions are read only for the calls chosen as above, the ones
-  that contribute most first, and the others are counted in the same way. A call
-  whose rules were not read for want of work, listed in `quarantined()`, can then be
-  missing from the actions too.
+- Files over 128 MiB: each call has work of its own for its actions there too, and
+  what [is held of such a file](#source-size) bounds its records as before. The session
+  rules have half the allowance per byte, so of dense content they read fewer calls
+  than in a smaller file. The calls not read are listed in `quarantined()`, and their
+  actions are found all the same.
 - Observations not evaluated: when scoring needs still more, the source is
   partial instead of lost. What was scored is reported, a score can then be lower
   than the whole session would give, and linked chains may be missing. Each
@@ -898,7 +897,8 @@ quarter for reporting, and the work that observations have of their own. That gr
 with the bytes they hold, counting 64 more for each observation, and with the number of
 rule patterns, where one on commands counts three times and one with an exclusion twice
 as much. With the bundled rules it is about 2.5 times the allowance of as many bytes
-read. The densest file measured may so use about 7.6 times its allowance in all. Files
+read, and about 5 times that of a file over 128 MiB, whose allowance is half as large.
+The densest file measured may so use about 7.6 times its allowance in all. Files
 made to be costly used about three times, and four times with 50 rules more. What session
 rules read of a command beside its text is not charged, and grows with its length alone.
 Telltale Hooks does not use the second allowance, and takes no

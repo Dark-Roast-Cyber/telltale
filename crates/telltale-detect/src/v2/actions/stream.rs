@@ -155,6 +155,7 @@ impl<'a> SourceStream<'a> {
         let export = rules.action_export();
         let mut budget = work.retention(tokenization.is_some(), source_id, Some(instance))?;
         budget.control(Some(&work));
+        budget.action_patterns = crate::v2::session::pattern_weights(export);
         let shell = export
             .rules()
             .iter()
@@ -445,7 +446,6 @@ impl<'a> SourceStream<'a> {
             o,
             at,
             fact,
-            matched: rules_matched,
             read: whole,
             kept,
             ..
@@ -472,16 +472,9 @@ impl<'a> SourceStream<'a> {
             let matched = evaluator.matched(o, &view, budget, tokens)?;
             Ok((view, identity, matched))
         };
-        let mut action = self
-            .budget
-            .on(Account::Detail, |budget| budget.within(usize::MAX, read))?;
-        if action.is_none() {
+        let mut share = self.budget.own_share(o);
+        let Some((view, identity, matched)) = self.budget.own(&mut share, read)? else {
             self.budget.limit_output();
-            if !rules_matched.is_empty() {
-                action = self.budget.reporting(1, self.limits.actions, read)?;
-            }
-        }
-        let Some((view, identity, matched)) = action else {
             fact.set(Fact::UNREAD);
             // The rules of the session link them all the same.
             *whole &= read_files(&mut self.store, fact, &mut free)?;
@@ -725,11 +718,11 @@ impl<'a> SourceStream<'a> {
         let mut followed = view.ordered.len();
         if let Some(evaluator) = &self.evaluator {
             let mut reached = 0;
-            let all = budget.on(Account::Detail, |budget| {
-                budget.within(usize::MAX, |budget| {
-                    let shapes = &input.shapes;
-                    self.follow(evaluator, view, shapes, &mut reached, &mut acts, budget)
-                })
+            // Their text was paid for. The steps from call to call are the session's cost.
+            let mut share = budget.least_share().saturating_mul(view.ordered.len());
+            let all = budget.own(&mut share, |budget| {
+                let shapes = &input.shapes;
+                self.follow(evaluator, view, shapes, &mut reached, &mut acts, budget)
             })?;
             if all.is_none() {
                 followed = reached;
@@ -1025,11 +1018,19 @@ impl<'a> SourceStream<'a> {
                     let identity = view.replay_identity(act.index()).filter(|_| !unproven);
                     let mut view = view;
                     let whole = budget.keeps_detail();
-                    let record = budget.reporting(1, left, |budget| {
-                        let detail = RecordDetail::Whole;
+                    let mut record = |detail, budget: &mut RetentionBudget| {
+                        let identity = identity.clone();
                         evaluator.record(act, &mut view, &mut text, identity, detail, budget)
-                    })?;
-                    Ok(record.map(|record| (record, whole)))
+                    };
+                    let shown =
+                        budget.reporting(1, left, |budget| record(RecordDetail::Whole, budget))?;
+                    if let Some(shown) = shown {
+                        return Ok(Some((shown, whole)));
+                    }
+                    let mut share = budget.least_share();
+                    let bare =
+                        budget.own(&mut share, |budget| record(RecordDetail::Bare, budget))?;
+                    Ok(bare.map(|record| (record, false)))
                 },
             )?;
             retained.omitted += unread_records + unread_chains;

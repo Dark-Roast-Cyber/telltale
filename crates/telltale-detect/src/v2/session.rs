@@ -763,13 +763,21 @@ impl RetentionBudget {
     /// the source ran out of work. Its size does not count its call ID, which has no bound
     /// of its own and is read twice at most.
     pub(crate) fn own_share(&self, observation: &CanonicalObservationV2) -> usize {
-        let per_byte = self.bounds.own_work + self.bounds.own_pattern_work * self.action_patterns;
-        let bytes = observation.retained_byte_len();
         let id = observation.correlation().call_id();
         let id = id.map_or(0, |id| id.value().len());
-        per_byte
-            .saturating_mul(bytes.saturating_add(self.bounds.own_floor))
+        self.per_byte()
+            .saturating_mul(observation.retained_byte_len())
+            .saturating_add(self.least_share())
             .saturating_add(id.saturating_mul(2))
+    }
+
+    /// [`Self::own_share`] of an observation that holds nothing.
+    pub(crate) fn least_share(&self) -> usize {
+        self.per_byte().saturating_mul(self.bounds.own_floor)
+    }
+
+    fn per_byte(&self) -> usize {
+        self.bounds.own_work + self.bounds.own_pattern_work * self.action_patterns
     }
 
     /// Works on one observation within what is left of its `share`, which no other
