@@ -12,18 +12,22 @@
   `standard` returns those that deny and records those that only ask, `strict` returns all.
   **If you run `hooks.mode: enforce`**, such calls were asked about or denied until now and
   are allowed and recorded after the upgrade. This line under `hooks:` restores it:
-  `harness_protection: strict`. Nothing changes if you only observe, if
-  `hooks.tamper_prevention.enabled` is on (it means `strict`, and a lower level is then
-  invalid configuration), or for Telltale's own binary, state and configuration, which stay
-  protected. A finding that is only recorded adds nothing to a score, a chain or a count of
-  denials that is acted on; `decision.harness_protection` in the record names it. Consumers
-  that validate hooks records strictly need the updated schema. Six rules that covered both
-  Telltale's files and a harness's were split, so an override or policy that names
-  `tth.tamper.hook_settings_write`, `_redirect`, `_git_write`, `_modify_split`,
-  `_modify_split_reverse` or `_reference` now applies to the harness's files only; Telltale's
-  are under `tth.tamper.own_files_*`. `tth.tamper.hook_removal_failsafe` was split the same
-  way, with `tth.tamper.hook_uninstall_failsafe`. See
-  [harness protection](docs/hooks/README.md#harness-protection).
+  `harness_protection: strict`. `hooks.tamper_prevention.enabled: true` means `strict`, and
+  a lower level is then invalid configuration. Telltale's own binary, state and
+  configuration stay protected at every level. A hook that only observes returns nothing,
+  as before, but its records can name other rules and, in a session with harness findings,
+  another verdict. A finding that is only recorded adds nothing to a score, a chain or a
+  count of denials that is acted on; `decision.harness_protection` in the record names it. Consumers
+  that validate hooks records strictly need the updated schema. Seven rules that covered both
+  Telltale and a harness were split, and an override or policy that names one of them now
+  applies to its harness half only. **If a policy lists rules in `enabled_rules`, add the
+  seven new names before you upgrade**: `tth.tamper.own_files_write`,
+  `tth.tamper.own_files_redirect`, `tth.tamper.own_files_git_write`,
+  `tth.tamper.own_files_split`, `tth.tamper.own_files_split_reverse`,
+  `tth.tamper.own_files_reference` and `tth.tamper.hook_uninstall_failsafe`. Without them
+  the policy leaves these rules out, and with `hooks.tamper_prevention.enabled: true` the
+  configuration is invalid and an enforcing hook denies every call. See the
+  [migration guide](docs/migrations/0.9.0.md#hooks-changes-to-a-harnesss-own-files-are-recorded-not-stopped).
 - Added, embedding: `DetailedEvaluationOptions::set_apart` names rules a host records and
   does not act on, and `ActionFinding::remainder` says what an action comes to without
   them. A chain that such a rule completed is reported again for a later action that

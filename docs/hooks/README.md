@@ -431,8 +431,9 @@ hooks:
     max_size_bytes: 104857600  # 100 MiB; 0 disables rotation
     keep: 5                  # archived files, not counting the active file
   self_protection_rules: true   # detect tampering with hooks (the tth.tamper.* rules)
-  harness_protection: monitor   # with mode: enforce, which of them that are about a harness are returned:
-                         # monitor (none), standard (those that deny), strict (all)
+  # harness_protection: monitor  # with mode: enforce, which of them that are about a harness are returned:
+                         # monitor (none), standard (those that deny), strict (all).
+                         # Default: monitor, or strict under tamper_prevention, where a lower level is invalid
   tamper_prevention:
     enabled: false       # true: lock those rules against overrides and policies
   test_signatures:

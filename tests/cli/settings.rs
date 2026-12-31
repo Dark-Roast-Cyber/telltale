@@ -197,6 +197,12 @@ fn documented_settings_file_sets_every_key_to_its_default() {
             );
             continue;
         }
+        // Its default follows `tamper_prevention`, with which the one shown is invalid.
+        if key == "hooks.harness_protection" {
+            assert!(block.contains("# harness_protection: monitor "));
+            assert_eq!(entry["origin"], "default", "{key}");
+            continue;
+        }
         assert_eq!(entry["origin"], "settings_file", "{key} is undocumented");
         assert_eq!(entry["value"], entry["default"], "{key}");
     }

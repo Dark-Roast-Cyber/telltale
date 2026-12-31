@@ -12,8 +12,10 @@ directories and how they are launched. `hooks.mode: enforce` returned the verdic
 of both.
 
 People who work with coding agents change the second kind all day: skills, agent
-definitions, settings, backups, `.gitignore`, a nested run. Measured with 234
-synthetic calls of that kind, 194 of which cannot turn a hook off, and 44 that tamper:
+definitions, settings, backups, `.gitignore`, a nested run. Measured with
+the synthetic calls of a [test table](../../../crates/telltale/tests/hooks/harness-protection.tsv): 194 harmless
+ones, which cannot turn a hook off, and 44 that tamper. (40 more touch what turns a hook
+on and are not counted here.)
 
 | Returned | Harmless calls stopped, of 194 | Tampering calls let through, of 44 |
 | --- | --- | --- |
@@ -41,13 +43,14 @@ and on a harness that cannot ask, every ask is a deny.
    A recorded finding adds nothing to a session score, a rolling window, the count of
    denials or a chain, in that call or a later one. It is left out of the reason and
    of what a grant covers.
-3. **The record says so.** It lists every rule and the full score as before, and
+3. **The record says so.** It lists every rule and the full score, and
    `decision.harness_protection` names the rules that did not count and the verdict
    the call would have had.
 4. **A rule says in its document which group it is in**, with the tag
-   `harness-protection`. Rules that covered both were split; the names of the harness
-   halves are unchanged. The group goes by the rule's name, so a rule that replaces a
-   bundled one stays in its group, and the tag does nothing on an operator's own rule.
+   `harness-protection`. Seven rules that covered both were split; the names of the
+   harness halves are unchanged, and a policy that lists rules by name needs the
+   new ones. The group goes by the rule's name, so a rule that replaces a bundled one
+   stays in its group, and the tag does nothing on an operator's own rule.
 5. **The lock keeps its meaning.** Under `hooks.tamper_prevention.enabled: true` an
    unset level is `strict`, and an explicit lower one is invalid configuration.
 
