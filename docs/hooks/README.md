@@ -189,7 +189,8 @@ refuses). All of this was verified on Linux with a scripted model only.
 Codex can also refuse plain relaunches of itself without hooks through native
 exec-policy rules. They act without the hook, in detect-only mode too, so
 they are [tamper prevention](#tamper-prevention) and not part of a default
-install (an enforcing hook denies removing them, for as long as it runs):
+install (an enforcing hook denies removing them, for as long as it runs, from
+[harness protection](#harness-protection) `standard` up):
 
 ```bash
 mkdir -p "${CODEX_HOME:-$HOME/.codex}/rules"
@@ -905,7 +906,8 @@ hooks:
 Of 194 synthetic harmless calls on such files, `strict` stopped 59, `standard` 16 and `monitor` 3
 ([test table](../../crates/telltale/tests/hooks/harness-protection.tsv)).
 
-- The setting does nothing while the hook only observes, and the scanner ignores it.
+- The setting does nothing while the hook only observes or `hooks.self_protection_rules` is
+  `false`, and the scanner ignores it.
 - Rules about Telltale's own binary, state and configuration, about uninstalling the hook
   and about [grants](#allowing-a-stopped-call) are returned at every level.
 - A finding that is only recorded adds nothing to a score that is returned: not to the
@@ -916,7 +918,8 @@ Of 194 synthetic harmless calls on such files, `strict` stopped 59, `standard` 1
   `tth.tamper.` rule in `rule_ids` and an `action_score` at or above
   `hooks.thresholds.action_ask`. Its `basis` is `below_threshold`, which is about the
   score that counted. The level in effect is in `telltale hooks check` and
-  `telltale hooks status`, not in the record.
+  `telltale hooks status`, not in the record. Where a chain of your own needs a rule about
+  a harness that an earlier call matched, `rule_ids` has the chain and no `tth.tamper.` rule.
 - A [grant for every session](#allowing-a-stopped-call) leaves the recorded rules
   out. A chain that needed one stays in, as the record does not tell, and is shown before
   you confirm.

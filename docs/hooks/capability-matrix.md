@@ -50,7 +50,8 @@ enforcement, the desktop app, macOS and Windows are **not qualified**.
 silently ignored a hook's `deny` on some tools. **E2E** at CLI 1.5.30, Linux,
 print mode, scripted model: permitted control and denied twin joined to one call,
 deny in a subagent and under `--dangerously-skip-permissions`, ask returned as
-deny, and a refused write to the hook file. A returned `ask` does **not** stop a
+deny, and a refused write to the hook file (now only from [harness
+protection](README.md#harness-protection) `standard` up). A returned `ask` does **not** stop a
 call that an allow rule or that flag covers, and every hook failure lets the call
 run, with no fail-closed option (E2E at 1.5.26 and 1.5.30). At 1.5.26 a stub deny
 blocked all 18 offered tools; the changelog's case was not reproduced. **Not

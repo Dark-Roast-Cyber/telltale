@@ -141,7 +141,8 @@ Docs, checked 2026-12-15; none of this has been run with Telltale:
   subagents; `ask` in headless `-p` is declined.
 - A crashing hook fails open by default.
 - `--bare` / `CLAUDE_CODE_SIMPLE` disables settings, flag, policy and plugin
-  hooks (binary strings); the hooks deny such launches by rule.
+  hooks (binary strings); from [harness protection](../README.md#harness-protection)
+  `standard` up, enforcing hooks deny such launches by rule.
 - MCP tools fire `PreToolUse`/`PostToolUse` as `mcp__<server>__<tool>` with
   an `mcp_server` object; a deny on an MCP call is honored. The model loads
   deferred tools through `ToolSearch` first, which has its own hook events

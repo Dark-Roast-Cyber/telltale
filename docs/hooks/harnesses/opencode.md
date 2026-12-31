@@ -157,7 +157,7 @@ fails when the plugin is created.
 | `maxReplyBytes` | 65536 | 1 to 1048576 | Largest reply accepted |
 
 Leave `timeoutMs` above Telltale's own limit (25 s and a scan in flight when it
-enforces, 10 s when it only records): a child that the plugin kills leaves no
+enforces, 12 s when it only records): a child that the plugin kills leaves no
 record. The plugin does not limit the size of a request. Telltale reads 32 MiB,
 and records a larger call as `payload_oversized`: denied under the default
 policies in enforce mode, run in detect-only. A callback that finds every slot busy waits

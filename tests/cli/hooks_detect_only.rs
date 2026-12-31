@@ -101,8 +101,13 @@ impl Host {
             self.entry.silence(),
             "{context}: {stderr}"
         );
-        let records = std::fs::read_to_string(self.state.join("telemetry.jsonl"))
-            .unwrap_or_default()
+        let written = match std::fs::read_to_string(self.state.join("telemetry.jsonl")) {
+            Err(error) if self.state.is_dir() && error.kind() != std::io::ErrorKind::NotFound => {
+                panic!("{context}: the records cannot be read: {error}")
+            }
+            written => written.unwrap_or_default(),
+        };
+        let records = written
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
