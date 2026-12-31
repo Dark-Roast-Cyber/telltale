@@ -534,9 +534,7 @@ fn action_records_past_their_limits_are_shortened_then_omitted() {
         budget.bounds.projection_items = items;
         budget.bounds.kept_actions = kept;
         budget.bounds.action_detail = detail;
-        let actions = evaluator
-            .evaluate(&sessions, None, &mut budget, None)
-            .unwrap();
+        let actions = evaluator.evaluate(&sessions, &mut budget, None).unwrap();
         evaluator
             .finish(vec![(sessions.as_slice(), actions)], &mut budget)
             .unwrap()
@@ -571,6 +569,16 @@ fn action_records_past_their_limits_are_shortened_then_omitted() {
         .map(|action| action.timeline_index())
         .collect::<Vec<_>>();
     assert_eq!(kept, (0..25).chain(575..600).collect::<Vec<_>>());
+
+    // A source that holds too much for more records leaves them out, and is not lost.
+    let mut budget = RetentionBudget::new().limiting(true);
+    budget.bounds.projection_items = 100;
+    let actions = evaluator.evaluate(&sessions, &mut budget, None).unwrap();
+    budget.bytes = budget.bounds.compatibility_bytes + MAX_RETAINED_PAST_BOUND_BYTES / 2;
+    let full = evaluator.finish(vec![(sessions.as_slice(), actions)], &mut budget);
+    let full = full.unwrap();
+    assert_eq!(full.omitted + full.sessions[0].len(), 600);
+    assert!(full.omitted > 0);
 }
 
 /// A limited event uses its room and never passes the limit, which the durable

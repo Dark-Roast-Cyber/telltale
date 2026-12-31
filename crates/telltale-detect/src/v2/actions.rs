@@ -169,7 +169,8 @@ fn once(
         budget.charge(text.len() + sanitized.len())?;
         return Ok(sanitized.clone());
     }
-    let sanitized = sanitize(text, budget)?;
+    // The rule's text is no cost of the call that is first to show it.
+    let sanitized = budget.on(Account::Own, |budget| sanitize(text, budget))?;
     known
         .borrow_mut()
         .insert(text.to_owned(), sanitized.clone());
@@ -3293,7 +3294,6 @@ pub(crate) fn evaluate(
 ) -> Result<(Vec<ActionFinding>, BTreeMap<String, usize>), ProcessingError> {
     let mut evaluated = ActionEvaluator::new(export, compiled, options, None)?.evaluate(
         observations,
-        None,
         budget,
         None,
     )?;
@@ -3582,29 +3582,10 @@ pub(crate) struct SessionActions<'a> {
     findings: Vec<ActionFinding>,
     candidates: Vec<Candidate<'a>>,
     pub(crate) replay_counts: BTreeMap<String, usize>,
-    /// How many observations were read before the source ran out of work.
-    pub(crate) read: usize,
-}
-impl SessionActions<'_> {
-    /// Adds the actions among the observations read after this one's.
-    pub(crate) fn extend(&mut self, later: Self) {
-        let read = self.read;
-        self.candidates
-            .extend(later.candidates.into_iter().filter(|c| c.index >= read));
-        self.read = later.read;
-    }
-
-    /// How many of these observations are actions.
-    pub(crate) fn count_in(&self, observations: &BTreeSet<usize>) -> usize {
-        observations
-            .iter()
-            .filter(|at| {
-                self.candidates
-                    .binary_search_by_key(*at, |candidate| candidate.index)
-                    .is_ok()
-            })
-            .count()
-    }
+    /// The observations that cost more to read than their share.
+    pub(crate) unread: BTreeSet<usize>,
+    /// What each observation has left of its share, for its record.
+    shares: Vec<usize>,
 }
 
 /// A source's action records, by session.
@@ -3623,10 +3604,13 @@ pub(crate) struct Calls {
     finished: Option<Vec<Option<usize>>>,
 }
 
-/// The observations of a session to read again, and what is known of every one
-/// ([`ActionEvaluator::calls`]), which none of them pays for.
-#[derive(Clone, Copy)]
-pub(crate) struct Selected<'s>(pub(crate) &'s BTreeSet<usize>, pub(crate) &'s Calls);
+/// What a record shows beside what it says. Each gives way to the next.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum RecordDetail {
+    Whole,
+    WithoutContext,
+    Bare,
+}
 
 /// Evaluates the actions of one source's sessions.
 pub(crate) struct ActionEvaluator<'a> {
@@ -3673,34 +3657,59 @@ impl<'a> ActionEvaluator<'a> {
             });
         }
         let (observations, actions): (Vec<_>, Vec<_>) = sessions.into_iter().unzip();
-        let (findings, candidates): (Vec<_>, Vec<_>) = actions
-            .into_iter()
-            .map(|actions: SessionActions<'a>| (actions.findings, actions.candidates))
-            .unzip();
+        let (mut findings, mut candidates, mut shares) = (Vec::new(), Vec::new(), Vec::new());
+        for actions in actions {
+            findings.push(actions.findings);
+            candidates.push(actions.candidates);
+            shares.push(actions.shares);
+        }
         let mut texts = NeighborTexts::default();
         self.retain(
             &candidates,
             findings,
             budget,
-            |session, candidate, budget| {
+            |session, candidate, _, budget| {
                 let observations: &[&CanonicalObservationV2] = observations[session];
                 let observation = observations[candidate.index];
-                let view = view(observation, budget)?;
-                let identity = replay(observation, &view, budget)?;
+                let share = &mut shares[session][candidate.index];
+                let read = budget.own(share, |budget| {
+                    let view = view(observation, budget)?;
+                    let identity = replay(observation, &view, budget)?;
+                    Ok((view, identity))
+                })?;
+                let Some((view, identity)) = read else {
+                    return Ok(None);
+                };
                 let mut session = HeldSession {
                     observations,
                     texts: &mut texts,
                 };
                 let mut text = self.viewed(candidate, &view);
-                self.record(candidate, &mut session, &mut text, identity, budget)
-                    .map(Some)
+                let mut record = |detail, budget: &mut RetentionBudget| {
+                    let identity = identity.clone();
+                    self.record(candidate, &mut session, &mut text, identity, detail, budget)
+                };
+                // One record takes at most an eighth of what is left for these.
+                for detail in [RecordDetail::Whole, RecordDetail::WithoutContext] {
+                    let whole = detail == RecordDetail::Whole;
+                    if budget.keeps_detail()
+                        && (!whole || budget.keeps_context())
+                        && let Some(record) =
+                            budget.reporting(1, 8, |budget| record(detail, budget))?
+                    {
+                        return Ok(Some((record, whole)));
+                    }
+                }
+                let bare = budget.own(share, |budget| record(RecordDetail::Bare, budget))?;
+                Ok(bare.map(|record| (record, false)))
             },
         )
     }
 
     /// The records of the actions chosen among all of a source's. `findings`
     /// holds those already built, of the first actions of each session; `record`
-    /// builds the others, or gives none for an action it cannot show.
+    /// builds the others, of which so many are left, and says whether it has all its
+    /// excerpts and context, or gives none for an action it cannot show.
     fn retain<A: Action<'a>>(
         &self,
         sessions: &[Vec<A>],
@@ -3709,8 +3718,9 @@ impl<'a> ActionEvaluator<'a> {
         mut record: impl FnMut(
             usize,
             &A,
+            usize,
             &mut RetentionBudget,
-        ) -> Result<Option<ActionFinding>, ProcessingError>,
+        ) -> Result<Option<(ActionFinding, bool)>, ProcessingError>,
     ) -> Result<RetainedActions, ProcessingError> {
         let mut retained = RetainedActions {
             sessions: Vec::with_capacity(sessions.len()),
@@ -3736,13 +3746,13 @@ impl<'a> ActionEvaluator<'a> {
         let mut built = BTreeMap::new();
         let left = unbuilt.len();
         for (done, (_, session, at)) in unbuilt.into_iter().enumerate() {
-            let detailed = budget.keeps_detail();
-            let record = budget.reporting(1, left - done, |budget| {
-                record(session, &sessions[session][at], budget)
-            })?;
-            match record.flatten() {
-                Some(record) => {
-                    retained.shortened += usize::from(!detailed);
+            let record = match budget.has_room() {
+                true => record(session, &sessions[session][at], left - done, budget)?,
+                false => None,
+            };
+            match record {
+                Some((record, whole)) => {
+                    retained.shortened += usize::from(!whole);
                     built.insert((session, at), record);
                 }
                 None => retained.omitted += 1,
@@ -3777,46 +3787,35 @@ impl<'a> ActionEvaluator<'a> {
         })
     }
 
-    /// The actions of a session, or of those `selected` of its observations. A
-    /// source that runs out of work keeps the actions found until then.
+    /// The actions of a session. In a source that ran out of work each observation
+    /// is read within its own share.
     pub(crate) fn evaluate(
         &self,
         observations: &[&CanonicalObservationV2],
-        selected: Option<Selected<'_>>,
         budget: &mut RetentionBudget,
         tokens: Option<&super::tokenization::SourceTokens<'_>>,
     ) -> Result<SessionActions<'a>, ProcessingError> {
         let mut actions = SessionActions::default();
-        let whole = budget.within(usize::MAX, |budget| {
-            self.read(observations, selected, budget, tokens, &mut actions)
-        })?;
-        if whole.is_none() {
-            budget.limit_output();
-        }
-        Ok(actions)
-    }
-
-    fn read(
-        &self,
-        observations: &[&CanonicalObservationV2],
-        selected: Option<Selected<'_>>,
-        budget: &mut RetentionBudget,
-        tokens: Option<&super::tokenization::SourceTokens<'_>>,
-        actions: &mut SessionActions<'a>,
-    ) -> Result<(), ProcessingError> {
         // Calls past the bound on held views are read again when needed.
         let mut views = Vec::with_capacity(observations.len());
         let mut texts = NeighborTexts::default();
         let mut identities = Vec::with_capacity(observations.len());
         let mut work_bytes = 0usize;
-        let skips = |index: &usize| selected.is_some_and(|selected| !selected.0.contains(index));
+        actions.shares.reserve(observations.len());
         for (index, observation) in observations.iter().enumerate() {
-            if skips(&index) {
+            let mut share = budget.own_share(observation.retained_byte_len());
+            let read = budget.own(&mut share, |budget| {
+                let extracted = view(observation, budget)?;
+                let identity = replay(observation, &extracted, budget)?;
+                Ok((extracted, identity))
+            })?;
+            actions.shares.push(share);
+            let Some((extracted, identity)) = read else {
+                actions.unread.insert(index);
                 identities.push(None);
                 views.push(None);
                 continue;
-            }
-            let extracted = view(observation, budget)?;
+            };
             // The bound counts the call as it reads without its declaration.
             let counted = extracted
                 .replay_basis
@@ -3829,7 +3828,6 @@ impl<'a> ActionEvaluator<'a> {
             if !held && !budget.limits_output() {
                 return Err(ProcessingError::Bounds);
             }
-            let identity = replay(observation, &extracted, budget)?;
             if let Some(identity) = &identity {
                 *actions
                     .replay_counts
@@ -3840,37 +3838,34 @@ impl<'a> ActionEvaluator<'a> {
             views.push(held.then_some(extracted));
         }
         let mut links = SessionLinks::new(self.export, &self.rules.bundled, self.options);
-        let counted;
-        let calls = match selected {
-            Some(Selected(_, calls)) => calls,
-            None => {
-                counted = match links.reads_calls() || self.options.chains_need_results {
-                    true => self.calls(observations, budget)?,
-                    false => Calls::default(),
-                };
-                &counted
-            }
+        // Their IDs are a small part of what the calls hold, and no one call's cost.
+        let calls = match links.reads_calls() || self.options.chains_need_results {
+            true => budget.on(Account::Own, |budget| self.calls(observations, budget))?,
+            false => Calls::default(),
         };
         for (index, observation) in observations.iter().enumerate() {
-            if skips(&index) {
+            if actions.unread.contains(&index) {
                 continue;
             }
-            actions.read = index;
-            let read;
-            let view = match &views[index] {
-                Some(view) => view,
-                None => {
-                    read = view(observation, budget)?;
-                    &read
+            let read = budget.own(&mut actions.shares[index], |budget| {
+                let view = match views[index].take() {
+                    Some(view) => view,
+                    None => view(observation, budget)?,
+                };
+                let matched = self.matched(observation, &view, budget, tokens)?;
+                if let Some(time) = observation.occurred_at() {
+                    budget.charge(time.as_str().len())?;
                 }
+                Ok((view, matched))
+            })?;
+            let Some((view, matched)) = read else {
+                actions.unread.insert(index);
+                continue;
             };
-            let matched = self.matched(observation, view, budget, tokens)?;
+            let view = &view;
             // From where on a chain this call completes has used its first step up.
             let finished = calls.finished.as_ref();
             let used_from = finished.map_or(Some(index), |calls| calls[index]);
-            if let Some(time) = observation.occurred_at() {
-                budget.charge(time.as_str().len())?;
-            }
             let place = Place {
                 index,
                 call: calls.positions.get(index).copied().unwrap_or_default(),
@@ -3880,18 +3875,25 @@ impl<'a> ActionEvaluator<'a> {
                 scoped: observation.session_id().is_some(),
                 used_from,
             };
-            let Linked {
+            let linked = budget.own(&mut actions.shares[index], |budget| {
+                links.follow(
+                    place,
+                    (&matched.ids, &matched.categories),
+                    matched.hits.iter().map(|hit| hit.rule),
+                    view,
+                    budget,
+                )
+            })?;
+            let Some(Linked {
                 completed,
                 execution,
                 repeated,
                 remainder,
-            } = links.follow(
-                place,
-                (&matched.ids, &matched.categories),
-                matched.hits.iter().map(|hit| hit.rule),
-                view,
-                budget,
-            )?;
+            }) = linked
+            else {
+                actions.unread.insert(index);
+                continue;
+            };
             let hits = matched.hits;
             let link = execution.map(|(modifier, execution)| {
                 let span = match execution {
@@ -3912,8 +3914,6 @@ impl<'a> ActionEvaluator<'a> {
                 remainder,
             };
             actions.candidates.push(candidate);
-            // Its record may still run out of work; the call is read by then.
-            actions.read = index + 1;
             // Past a bound the source builds only the records selected once every
             // session is evaluated.
             if !budget.is_limited()
@@ -3925,12 +3925,21 @@ impl<'a> ActionEvaluator<'a> {
                     texts: &mut texts,
                 };
                 let mut text = self.viewed(candidate, view);
-                let record = self.record(candidate, &mut session, &mut text, identity, budget)?;
-                actions.findings.push(record);
+                let record = budget.within(usize::MAX, |budget| {
+                    let detail = RecordDetail::Whole;
+                    self.record(candidate, &mut session, &mut text, identity, detail, budget)
+                })?;
+                match record {
+                    Some(record) => actions.findings.push(record),
+                    // It is built at the end, after those that contribute more.
+                    None => budget.limit_output(),
+                }
             }
         }
-        actions.read = observations.len();
-        Ok(())
+        if !actions.unread.is_empty() {
+            budget.limit_output();
+        }
+        Ok(actions)
     }
 
     fn viewed<'s>(
@@ -4137,11 +4146,12 @@ impl<'a> ActionEvaluator<'a> {
         session: &mut impl ReportedSession,
         text: &mut impl ActionText,
         identity: Option<String>,
+        detail: RecordDetail,
         budget: &mut RetentionBudget,
     ) -> Result<ActionFinding, ProcessingError> {
         let export = self.export;
         let index = action.index();
-        let detailed = budget.keeps_detail();
+        let detailed = detail != RecordDetail::Bare && budget.keeps_detail();
         let mut ids = BTreeSet::new();
         let mut categories = BTreeSet::new();
         let mut contributions = Vec::new();
@@ -4178,7 +4188,7 @@ impl<'a> ActionEvaluator<'a> {
         if action.executes_download() {
             categories.insert("execution".to_owned());
         }
-        let context = if detailed {
+        let context = if detailed && detail == RecordDetail::Whole {
             session.context(index, &self.options.context, budget)?
         } else {
             Vec::new()

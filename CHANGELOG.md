@@ -35,6 +35,17 @@
   that need the command, such as those for wipes and uploads, missed such calls or found
   them at a much higher cost. Action records and their delivery keys do not change; a
   session event can name more rules and is then reported again.
+- Fixed, detection: in a source that ran out of evaluation work, calls were not read for
+  their actions when other calls had used that work up. Mostly the newest calls were
+  missing, and more often so with rules added to the bundled ones. In a source of up to 128 MiB, and
+  in an OpenCode window, each call now has work of its own for that and for its record, so
+  it is read whatever the others cost. Context is given up first, then excerpts. A call
+  that costs more than its own work is still counted in
+  `omissions().unread_observations`. Such a source can take up to about three times as
+  long as its allowance, not two and a half, and longer with many added rules. See
+  [busy sources](docs/embedding.md#busy-sources), also for what still holds for larger
+  files. A source with so many actions that their records passed what it may hold showed
+  none of them; it now shows those that fit and counts the rest.
 - Added, embedding: `DetailedEvaluationOptions::set_apart` names rules a host records and
   does not act on, and `ActionFinding::remainder` says what an action comes to without
   them. A chain that such a rule completed is reported again for a later action that

@@ -798,7 +798,8 @@ What differs from a smaller file:
 A source can match more often than its retained items and compatibility text
 hold, such as a session of a few hundred downloads. Passing those bounds limits
 only what it shows: rules, scores, chains and which actions matched still come
-from every observation. A source within them is unchanged.
+from every observation. A source within them is unchanged. Evaluation work is a
+bound of its own: past it, scores and chains can lack observations, as told below.
 
 - Evidence: 1,024 matched fields per MiB read (at most 65,536) keep their
   evidence and timeline anchor. A match counts every field it matched in, two
@@ -815,7 +816,8 @@ from every observation. A source within them is unchanged.
   `evidence_omitted`, which counts evidence items;
   `omissions().evidence_matches` counts matches. `completion` stays `Complete`.
 - Actions: up to 65,536 keep their record, chosen the same way, and a kept
-  action keeps the records of the actions that support it.
+  action keeps the records of the actions that support it. Fewer are kept where
+  the records and what the source holds take too much memory together.
   `omissions().action_records` counts the others, and
   `VisibilityLimit::ActionRecordsOmitted` (`action_records_omitted`) marks the
   scan. Once excerpts and context reach 64 MiB, or 4 MiB per MiB read if that is
@@ -837,15 +839,25 @@ from every observation. A source within them is unchanged.
   read, further calls are reported as not evaluated.
 - Evaluation work: every step of an evaluation is charged for the text it reads,
   and a source has an allowance of 256 MiB of such charges per MiB read. Past it,
-  scoring goes on with as much again. Excerpts, context and actions are given up
-  first: actions are then read only for the calls chosen as above, the ones that
-  contribute most first, on a quarter of the allowance that is kept for
-  reporting. The others that a rule matched are counted as omitted records.
-  `omissions().unread_observations` counts every observation whose actions were
-  not read, matched or not, and makes `coverage()` `Partial`: an action that no
-  session rule matches, or a chain of actions through them, can be missing
-  without another count. No finding keeps a replay identity, because a call that
-  was not read could repeat it.
+  scoring goes on with as much again. In a source that is held whole, and in an
+  OpenCode window, reading an observation for its actions and building its record
+  then has work of its own, by its size and the number of patterns in the rules. So
+  what other calls cost does not decide whether a call is read, nor whether a chain
+  of actions finds its steps. Records first give up their context, then their
+  excerpts, which share a quarter of the allowance that is kept for reporting;
+  `omissions().shortened_action_records` counts them. An observation that costs
+  more than its own work is not read. No call measured, even of those made to be
+  costly, came to half of it. `omissions().unread_observations` counts every
+  observation that was not read, matched or not, and makes `coverage()` `Partial`: an
+  action that no session rule matches, or a chain of actions through it, can be
+  missing without another count.
+  No finding keeps a replay identity then, because a call that was not read could
+  repeat it.
+- Files over 128 MiB: an action has no work of its own there. Once such a file has
+  used up its work, actions are read only for the calls chosen as above, the ones
+  that contribute most first, and the others are counted in the same way. A call
+  whose rules were not read for want of work, listed in `quarantined()`, can then be
+  missing from the actions too.
 - Observations not evaluated: when scoring needs still more, the source is
   partial instead of lost. What was scored is reported, a score can then be lower
   than the whole session would give, and linked chains may be missing. Each
@@ -878,8 +890,10 @@ from every observation. A source within them is unchanged.
 - An OpenCode window that is too dense is first read in smaller windows, which
   show everything. Only the smallest one is limited this way.
 
-A source that runs out can take up to about two and a half times the processor
-time of its allowance. Telltale Hooks does not use the second allowance, and takes no
+What a source that runs out can cost is bounded: twice its allowance for scoring, a
+quarter for reporting, and for each byte it holds a fixed amount per rule pattern.
+Files made to be costly came to about three times the allowance with the bundled
+rules, and to four times with 50 rules more. Telltale Hooks does not use the second allowance, and takes no
 verdict from a window that leaves out process chains or action records: such a
 call is retried with less history and then in pieces, as before.
 

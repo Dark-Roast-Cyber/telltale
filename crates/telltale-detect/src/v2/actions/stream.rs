@@ -1017,16 +1017,19 @@ impl<'a> SourceStream<'a> {
                 &actions,
                 nothing_built,
                 &mut budget,
-                |session, act: &Act<'a>, budget| {
+                |session, act: &Act<'a>, left, budget| {
                     let view = &views[session];
                     let Some(mut text) = view.action_text(act) else {
                         return Ok(None);
                     };
                     let identity = view.replay_identity(act.index()).filter(|_| !unproven);
                     let mut view = view;
-                    evaluator
-                        .record(act, &mut view, &mut text, identity, budget)
-                        .map(Some)
+                    let whole = budget.keeps_detail();
+                    let record = budget.reporting(1, left, |budget| {
+                        let detail = RecordDetail::Whole;
+                        evaluator.record(act, &mut view, &mut text, identity, detail, budget)
+                    })?;
+                    Ok(record.map(|record| (record, whole)))
                 },
             )?;
             retained.omitted += unread_records + unread_chains;

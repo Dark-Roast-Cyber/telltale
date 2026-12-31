@@ -48,11 +48,22 @@ pub(crate) enum Account {
     Scoring,
     /// What a match shows beside its score: nothing more.
     Detail,
+    /// Reading one observation for its actions and building its bare record: as much as
+    /// its own size allows ([`RetentionBudget::own_share`]), whatever others cost.
+    Own,
     /// Everything else, which builds the output from what is known. What the
     /// source may retain bounds it. The parts that read source text again share
     /// a quarter; see [`RetentionBudget::reporting`].
     Report,
 }
+
+/// What an observation may cost on its own account, for each of its bytes and
+/// [`OWN_FLOOR_BYTES`] more: this much, and so much for each pattern of the rules. The
+/// costliest calls known need less than half of it. The rules are the operator's, so no
+/// session can raise it, and all shares together are linear in the source.
+const OWN_WORK: usize = 32;
+const OWN_PATTERN_WORK: usize = 3;
+const OWN_FLOOR_BYTES: usize = 64;
 
 /// One source's bounds: each per-source floor scaled by `SourceScale`.
 /// `MAX_COMPATIBILITY_STRING_BYTES` bounds one value and does not scale.
@@ -63,6 +74,10 @@ pub(crate) struct SourceBounds {
     /// The costliest text an observation holds needs about this much, whatever
     /// the source's size.
     pub(crate) observation_work: usize,
+    /// See [`OWN_WORK`].
+    pub(crate) own_work: usize,
+    pub(crate) own_pattern_work: usize,
+    pub(crate) own_floor: usize,
     pub(crate) observations: usize,
     pub(crate) canonical_retained: usize,
     pub(crate) projection_items: usize,
@@ -84,6 +99,9 @@ impl SourceBounds {
         Self {
             work: scale.apply_to_work(MAX_EVALUATION_BYTE_VISITS),
             observation_work: MAX_EVALUATION_BYTE_VISITS / 32,
+            own_work: OWN_WORK,
+            own_pattern_work: OWN_PATTERN_WORK,
+            own_floor: OWN_FLOOR_BYTES,
             observations: scale.apply(MAX_SOURCE_OBSERVATIONS),
             canonical_retained: scale.apply(MAX_CANONICAL_RETAINED_BYTES),
             projection_items: scale.apply(MAX_PROJECTION_ITEMS),
@@ -343,6 +361,8 @@ pub(crate) struct RetentionBudget {
     costly: usize,
     /// Whether a charge was refused for want of work.
     ran_out: bool,
+    /// How many patterns the rules have that read actions.
+    pub(crate) action_patterns: usize,
 }
 
 /// Items and bytes a budget counted at one point.
@@ -388,6 +408,7 @@ impl RetentionBudget {
             share: usize::MAX,
             costly: 0,
             ran_out: false,
+            action_patterns: 0,
         }
     }
 
@@ -439,6 +460,14 @@ impl RetentionBudget {
             .compatibility_bytes
             .saturating_add(super::retention::MAX_RETAINED_PAST_BOUND_BYTES);
         (!past || self.limiting && weight <= most).then_some(past)
+    }
+
+    /// Whether there is room for another record. Without it the rest are left out: one
+    /// that found none would fail the source. Half of the room is for what follows.
+    pub(crate) fn has_room(&self) -> bool {
+        let held = self.items.saturating_mul(super::retention::ITEM_BYTES);
+        let most = super::retention::MAX_RETAINED_PAST_BOUND_BYTES / 2;
+        held.saturating_add(self.bytes) <= self.bounds.compatibility_bytes.saturating_add(most)
     }
 
     /// Runs `work` that retains process chains, whole as long as together they
@@ -545,6 +574,7 @@ impl RetentionBudget {
             share: usize::MAX,
             costly: 0,
             ran_out: false,
+            action_patterns: 0,
         }
     }
 
@@ -585,7 +615,7 @@ impl RetentionBudget {
                                 && self.costly.saturating_add(costly) > self.bounds.work / 2
                     }
                     Account::Detail => true,
-                    Account::Report => bytes > self.share,
+                    Account::Own | Account::Report => bytes > self.share,
                 };
             if refused {
                 self.ran_out = true;
@@ -593,6 +623,7 @@ impl RetentionBudget {
             }
             match self.account {
                 Account::Scoring => self.scoring = scoring,
+                Account::Own => {}
                 _ => self.report = self.report.saturating_add(bytes),
             }
         }
@@ -678,6 +709,37 @@ impl RetentionBudget {
         let shared = self.work_bytes.load(Ordering::Relaxed);
         let share = share.saturating_add(self.bounds.work.saturating_sub(shared));
         self.on(Account::Report, |budget| budget.within(share, work))
+    }
+
+    /// What an observation of `bytes` may cost to read for its actions and to build its
+    /// record, once the source ran out of work.
+    pub(crate) fn own_share(&self, bytes: usize) -> usize {
+        let per_byte = self.bounds.own_work + self.bounds.own_pattern_work * self.action_patterns;
+        per_byte.saturating_mul(bytes.saturating_add(self.bounds.own_floor))
+    }
+
+    /// Works on one observation within what is left of its `share`, which no other
+    /// can use up, or gives `None` where that does not suffice.
+    pub(crate) fn own<T>(
+        &mut self,
+        share: &mut usize,
+        work: impl FnOnce(&mut Self) -> Result<T, ProcessingError>,
+    ) -> Result<Option<T>, ProcessingError> {
+        // What the source has left of its allowance is for all, as before.
+        let shared = self.work_bytes.load(Ordering::Relaxed);
+        let shared = self.bounds.work.saturating_sub(shared);
+        self.on(Account::Own, |budget| {
+            let result = budget.within(share.saturating_add(shared), work);
+            let used = usize::MAX - budget.share;
+            *share = share.saturating_sub(used.saturating_sub(shared));
+            result
+        })
+    }
+
+    /// Whether another record gets its context. In a source that ran out of work it
+    /// takes half of what is kept for reporting, and the rest is for excerpts.
+    pub(crate) fn keeps_context(&self) -> bool {
+        !self.is_exhausted() || self.report < self.bounds.work / 8
     }
 
     /// Matches that keep their evidence once the source shows less. One that ran
@@ -1310,6 +1372,8 @@ fn evaluate_source_inner<'a>(
         .map(|tokens| super::tokenization::SourceTokens::new(tokens, input.observations))
         .transpose()?;
     let mut budget = work.retention(tokens.is_some(), input.source_id, input.source_instance)?;
+    let action_rules = rules.action_export().rules().iter();
+    budget.action_patterns = action_rules.map(|rule| rule.matchers.len()).sum();
     let actions = detailed
         .map(|options| {
             super::actions::ActionEvaluator::new(
@@ -1332,7 +1396,7 @@ fn evaluate_source_inner<'a>(
             .as_ref()
             .map(|actions| {
                 budget.on(Account::Detail, |budget| {
-                    actions.evaluate(observations, None, budget, tokens.as_ref())
+                    actions.evaluate(observations, budget, tokens.as_ref())
                 })
             })
             .transpose()?;
@@ -1445,13 +1509,7 @@ fn evaluate_source_inner<'a>(
         outcome.find_links(rules, &views, &mut budget)?;
     }
     let unread = match &actions {
-        Some(evaluator) => read_rest(
-            evaluator,
-            &outcome.sessions,
-            &mut evaluated_actions,
-            &mut budget,
-            tokens.as_ref(),
-        )?,
+        Some(_) => count_unread(&outcome.sessions, &evaluated_actions),
         None => None,
     };
     let mut unread_chains = 0;
@@ -1747,83 +1805,24 @@ pub(super) fn processing_error(error: DetectionError) -> ProcessingError {
     }
 }
 
-/// Reads the actions a source ran out of work for, of the calls whose matches
-/// come first when it shows less. Returns how many of the calls left out a rule
-/// matched and how many observations were not read in all, or `None` for a
-/// source whose actions were all read.
-fn read_rest<'a>(
-    evaluator: &super::actions::ActionEvaluator<'a>,
+/// How many of the observations that were not read for actions a rule matched, and
+/// how many there are, or `None` for a source whose actions were all read.
+fn count_unread(
     sessions: &[CanonicalSessionEvaluation],
-    evaluated: &mut [(
+    evaluated: &[(
         &[&CanonicalObservationV2],
-        super::actions::SessionActions<'a>,
+        super::actions::SessionActions<'_>,
     )],
-    budget: &mut RetentionBudget,
-    tokens: Option<&super::tokenization::SourceTokens<'_>>,
-) -> Result<Option<(usize, usize)>, ProcessingError> {
-    let mut rest = sessions
-        .iter()
-        .zip(evaluated)
-        .filter(|(_, (observations, actions))| actions.read < observations.len())
-        .collect::<Vec<_>>();
-    if rest.is_empty() {
-        return Ok(None);
-    }
-    let groups = rest
-        .iter()
-        .flat_map(|(session, _)| session.rules.groups())
-        .collect::<Vec<_>>();
-    let level = super::retention::fit(&groups, budget.kept_matches());
-    let selected = rest
-        .iter()
-        .map(|(session, _)| session.rules.occurrences(Some(level)))
-        .collect::<Vec<_>>();
-    // As much again is kept to build their records.
-    let mut left = 2 * selected.iter().map(BTreeSet::len).sum::<usize>();
-    let (mut unread, mut not_read) = (0, 0);
-    // The IDs of all calls are read first, beside the shares of the selected ones:
-    // a small part of the work per byte that is kept for reporting.
-    let calls = rest
-        .iter()
-        .map(|(_, (observations, _))| {
-            budget.reporting(1, 1, |budget| evaluator.calls(observations, budget))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let rest = rest.iter_mut().zip(calls);
-    for (((session, (observations, actions)), calls), selected) in rest.zip(&selected) {
-        let missed = session.rules.occurrences(None).split_off(&actions.read);
-        not_read += observations.len() - actions.read;
-        // What contributes most comes first, as the work may not reach it in the
-        // order of the session.
-        let best = session
-            .rules
-            .occurrences(Some(super::retention::Level::LOWEST));
-        let ahead = best.last().is_some_and(|last| *last >= actions.read) && best != *selected;
-        let parts = selected.len();
-        let mut read = Vec::new();
-        for (part, wanted) in [(ahead, &best), (true, selected)] {
-            if let (true, Some(calls)) = (part, &calls) {
-                let found =
-                    budget.reporting(parts, left + usize::from(ahead) * parts, |budget| {
-                        let wanted = super::actions::Selected(wanted, calls);
-                        evaluator.evaluate(observations, Some(wanted), budget, tokens)
-                    })?;
-                read.extend(found.map(|found| (wanted, found)));
-            }
+) -> Option<(usize, usize)> {
+    let (mut matched, mut unread) = (0, 0);
+    for (session, (_, actions)) in sessions.iter().zip(evaluated) {
+        if !actions.unread.is_empty() {
+            let occurrences = session.rules.occurrences(None);
+            matched += occurrences.intersection(&actions.unread).count();
+            unread += actions.unread.len();
         }
-        left -= parts;
-        // Each starts over, as chains need the earlier calls, so the longer one
-        // comes first and the other adds what it did not reach.
-        for (wanted, found) in read.into_iter().rev() {
-            let from = actions.read;
-            if found.read > from {
-                not_read -= wanted.range(from..found.read).count();
-                actions.extend(found);
-            }
-        }
-        unread += missed.len() - actions.count_in(&missed);
     }
-    Ok(Some((unread, not_read)))
+    (unread > 0).then_some((matched, unread))
 }
 
 /// The chain links an evaluation of `observations` found whose first step is one of
