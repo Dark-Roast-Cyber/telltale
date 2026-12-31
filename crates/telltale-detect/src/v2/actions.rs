@@ -1242,6 +1242,9 @@ struct ActionView {
     /// In a shell call, how much of `file_path` is the parameters of its stages.
     /// What follows was read further into them and is no part of a replay identity.
     recorded_paths: Option<usize>,
+    /// Where a call holds several commands, what of `file_path` those that read the
+    /// files they name have named. Another only names a file, and reads none.
+    read_paths: Vec<Range<usize>>,
     /// Where in `file_path` the files input redirections open are. These are read
     /// whatever else the call does, and say nothing of its other words.
     opened_paths: Range<usize>,
@@ -1303,6 +1306,11 @@ impl ActionView {
                 })
                 .or_insert(text);
         }
+    }
+    /// Where the next path put into `file_path` starts.
+    fn next_path(&self) -> usize {
+        let len = self.text("file_path").len();
+        len + usize::from(len > 0)
     }
     fn text(&self, field: &str) -> &str {
         if field == "tool_kind" {
@@ -1385,6 +1393,17 @@ impl ActionView {
             }
         }
         fields
+    }
+    /// Where in `file_path` the paths are that a rule for files read takes.
+    fn searched_paths(&self) -> Vec<Range<usize>> {
+        let opened = std::iter::once(self.opened_paths.clone());
+        if self.parts.len() > 1 {
+            self.read_paths.iter().cloned().chain(opened).collect()
+        } else if self.reads_paths {
+            std::iter::once(0..self.text("file_path").len()).collect()
+        } else {
+            opened.collect()
+        }
     }
     /// The number of the part that holds the byte `at` of the `command` field.
     fn part_at(&self, at: usize) -> Option<usize> {
@@ -1719,11 +1738,21 @@ fn read_view(
                 .collect::<BTreeSet<_>>();
             out.pipes = [shell.pipes, plain];
             out.unrun = shell.unrun;
-            let last_pipe = out.pipes.iter().flatten().max().copied();
             let every_span = spans.union(&inner).copied().collect::<Vec<_>>();
-            let last_start = every_span.last().map(|span| span.0);
-            let mut operands = BTreeSet::new();
-            let mut opened = BTreeSet::new();
+            // What follows a stage, and which files it names to be read, is a matter of
+            // the command it stands in.
+            let part_of = |at: usize| parts.partition_point(|part| part.start <= at) - 1;
+            let mut last_pipes = vec![None; parts.len()];
+            for pipe in out.pipes.iter().flatten() {
+                let last = &mut last_pipes[part_of(*pipe)];
+                *last = (*last).max(Some(*pipe));
+            }
+            let mut last_starts = vec![None; parts.len()];
+            for (start, _) in &every_span {
+                last_starts[part_of(*start)] = Some(*start);
+            }
+            let mut operands = vec![BTreeSet::new(); parts.len()];
+            let mut opened = BTreeMap::<String, BTreeSet<usize>>::new();
             // A call's identity holds the plain split of what it recorded, as written.
             // The reader's own stages and a word's other reading only find more in it.
             let split = statements
@@ -1739,6 +1768,8 @@ fn read_view(
                 let stage = &command[start..end];
                 budget.charge(stage.len())?;
                 let from = out.commands.len();
+                let part = part_of(start);
+                let (last_pipe, last_start) = (last_pipes[part], last_starts[part]);
                 let mut launched = Vec::new();
                 // A word means what is left once a shell takes its escapes, and
                 // a Windows path keeps them, so both readings count.
@@ -1751,7 +1782,7 @@ fn read_view(
                     if reading.len() == stage.len() || out.commands.last() != Some(&tokens) {
                         let kept = without_written(reading);
                         let words = tokenize(&kept);
-                        operands.extend(read_operands(
+                        operands[part].extend(read_operands(
                             (&kept, &words),
                             kept.len() != reading.len(),
                             last_pipe.is_some_and(|pipe| pipe >= end),
@@ -1761,7 +1792,9 @@ fn read_view(
                             budget.charge(kept.len())?;
                             out.open(&file_reads::words(&kept));
                         }
-                        opened.extend(input_files(reading, &tokens));
+                        for file in input_files(reading, &tokens) {
+                            opened.entry(file).or_default().insert(part);
+                        }
                         let script = joined_script(&tokens).map(<[String]>::to_vec);
                         launched.extend(launched_stages(&tokens, budget)?);
                         if index == 0 && split.contains(&(start, end)) {
@@ -1784,7 +1817,9 @@ fn read_view(
                     if let Some(tokens) = words
                         && !out.commands.ends_with(std::slice::from_ref(&tokens))
                     {
-                        opened.extend(input_files(stage, &tokens));
+                        for file in input_files(stage, &tokens) {
+                            opened.entry(file).or_default().insert(part);
+                        }
                         let script = joined_script(&tokens).map(<[String]>::to_vec);
                         launched.extend(launched_stages(&tokens, budget)?);
                         out.stage_spans.push(start..end);
@@ -1817,10 +1852,21 @@ fn read_view(
                 }
             }
             charge_commands(&out.commands, budget)?;
+            let mut reads = vec![out.reads_paths; parts.len()];
+            for (tokens, span) in out.commands.iter().zip(&out.stage_spans) {
+                let reads = &mut reads[part_of(span.start)];
+                *reads = *reads || reads_named_paths(tokens);
+            }
             // A tool that reads by name reads every path it is given, and so
             // does a call that names a path outside its command.
             if !out.reads_paths {
-                operands.extend(out.text("file_path").split_whitespace().map(str::to_owned));
+                let holds_one = parts.len() < 2;
+                let reading = operands.into_iter().zip(&reads);
+                let reading = reading.filter(|(_, reads)| holds_one || **reads);
+                let mut operands: BTreeSet<_> = reading.flat_map(|(names, _)| names).collect();
+                if holds_one {
+                    operands.extend(out.text("file_path").split_whitespace().map(str::to_owned));
+                }
                 out.read_operands = Some(operands);
             }
             for path in tool_arguments::tool_read_paths(tool, declared) {
@@ -1828,16 +1874,16 @@ fn read_view(
                 out.opened.names.extend(names);
             }
             if out.credentials {
-                out.opened.names.extend(opened.iter().cloned());
+                out.opened.names.extend(opened.keys().cloned());
             }
-            out.reads_paths |= out.commands.iter().any(|tokens| reads_named_paths(tokens));
+            out.reads_paths |= reads.contains(&true);
             out.put("command", command.clone());
             if shell.code != command {
                 budget.charge(shell.code.len())?;
                 out.uncommented_command.clone_from(&shell.code);
             }
             out.inner_commands = inner.iter().copied().collect();
-            for range in parts.into_iter().filter(|part| !part.is_empty()) {
+            for range in parts.iter().filter(|part| !part.is_empty()).cloned() {
                 let code = &shell.code[range.clone()];
                 let mut unquoted = super::shell_text::unquoted(code);
                 for (start, end) in spans_in(&out.inner_commands, &range) {
@@ -1854,24 +1900,45 @@ fn read_view(
             // Command parameters, never interpreter code or quoted prose, are paths.
             let commands = std::mem::take(&mut out.commands);
             out.given_paths = out.text("file_path").len();
+            // Of a call that holds several, the commands whose part reads what it names.
+            let several = parts.len() > 1;
+            let in_reader = out.stage_spans.iter();
+            let in_reader = in_reader.map(|span| several && reads[part_of(span.start)]);
+            let in_reader = in_reader.collect::<Vec<_>>();
             for index in &recorded {
+                let from = out.next_path();
                 for token in paths(&commands[*index]) {
                     out.put("file_path", token.to_owned());
+                }
+                let to = out.text("file_path").len();
+                if in_reader[*index] && from < to {
+                    out.read_paths.push(from..to);
                 }
             }
             out.recorded_paths = Some(out.text("file_path").len());
             let from = out.text("file_path").len();
-            for file in opened {
+            for (file, by) in opened {
+                let start = out.next_path();
+                let end = start + file.len();
                 out.put("file_path", file);
+                if several && by.iter().any(|part| reads[*part]) {
+                    out.read_paths.push(start..end);
+                }
             }
             out.opened_paths = from..out.text("file_path").len();
             // Nested commands repeat each other's words, which name a path once.
-            let mut seen = BTreeSet::new();
+            let mut seen = BTreeMap::new();
             for (index, tokens) in commands.iter().enumerate() {
                 if recorded.binary_search(&index).is_err() {
                     for token in paths(tokens) {
-                        if seen.insert(token) {
+                        let (place, read) = seen.entry(token).or_insert_with(|| {
+                            let start = out.next_path();
                             out.put("file_path", token.to_owned());
+                            (start..start + token.len(), false)
+                        });
+                        if in_reader[index] && !*read {
+                            *read = true;
+                            out.read_paths.push(place.clone());
                         }
                     }
                 }
@@ -2882,14 +2949,16 @@ fn native_fields<'a>(
                         || regex(&native.key_file, value, budget)?)
                 };
                 if field == "file_path" {
-                    let searched = if view.reads_paths {
-                        0..text.len()
-                    } else {
-                        view.opened_paths.clone()
-                    };
-                    let within = text.get(searched.clone()).unwrap_or_default();
-                    match find(&native.key_file, within, budget)? {
-                        Some(hit) => Some(searched.start + hit.start..searched.start + hit.end),
+                    let mut hit = None;
+                    for searched in view.searched_paths() {
+                        let within = text.get(searched.clone()).unwrap_or_default();
+                        if let Some(found) = find(&native.key_file, within, budget)? {
+                            hit = Some(searched.start + found.start..searched.start + found.end);
+                            break;
+                        }
+                    }
+                    match hit {
+                        Some(hit) => Some(hit),
                         None => match named_token(text, Some(&view.opened.names), budget, key)? {
                             None => named_token(text, Some(&view.copied.names), budget, key)?,
                             opened => opened,
@@ -2919,6 +2988,11 @@ fn native_fields<'a>(
             ),
             "approval.bypass.context" => whole(regex(&native.approval_bypass, text, budget)?),
             "tool.injection.shape" => whole(regex(&native.tool_injection, text, budget)?),
+            "credential.cloud_harvest" if field == "file_path" && view.parts.len() > 1 => {
+                let read = view.read_paths.iter();
+                selected.extend(read.map(|at| (field, &text[at.clone()], at.start, None)));
+                None
+            }
             // Shell parameters are path tokens too. A credential path handed to
             // a CLI that authenticates with it is not a read of the file.
             "credential.cloud_harvest" => whole(

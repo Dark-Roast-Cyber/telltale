@@ -2,6 +2,7 @@
 //! through the public pipeline. Every store is synthetic and owned by the test.
 
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
 
 use serde_json::{Value, json};
 use telltale_core::{
@@ -44,10 +45,11 @@ impl Found {
 }
 
 fn scan(source: Source) -> SourceScan {
-    let mut scans = Pipeline::builder()
-        .rules_document(TEARDOWN)
-        .build()
-        .unwrap()
+    static PIPELINE: LazyLock<Pipeline> = LazyLock::new(|| {
+        let builder = Pipeline::builder().rules_document(TEARDOWN);
+        builder.build().unwrap()
+    });
+    let mut scans = PIPELINE
         .scan_sources_detailed(&[source], &DetailedEvaluationOptions::default())
         .unwrap();
     let scan = scans.remove(0);
@@ -449,13 +451,18 @@ const WRAPPERS: &[(&str, Wrapper)] = &[
     ("OpenCode script", opencode_execute),
 ];
 
-/// The rules of a scan's detections, and those of its actions.
+/// The rules of a scan's detections, and those of its actions. What a detection finds in
+/// the call's own text is left out: Codex records the commands there as one text.
 fn rules(scan: &SourceScan) -> [BTreeSet<String>; 2] {
     let events = scan.events.iter();
     let events = events.map(|event| serde_json::to_value(event).unwrap());
     let detections = events.filter(|event| event["event_type"] == "detection");
-    let detections = detections
-        .flat_map(|event| serde_json::from_value::<Vec<String>>(event["rule_ids"].clone()).unwrap())
+    let evidence = detections.flat_map(|event| event["evidence"].as_array().unwrap().clone());
+    let evidence = evidence.filter(|evidence| {
+        evidence["field"] != "arguments" && evidence["field"] != "canonical_observation_id"
+    });
+    let detections = evidence
+        .map(|evidence| evidence["rule_id"].as_str().unwrap().to_owned())
         .collect();
     let actions = scan.action_findings.iter();
     let actions = actions.flat_map(|action| action.rule_ids().to_vec());
@@ -474,6 +481,30 @@ fn each_command_of_a_wrapper_is_read_by_itself() {
                 SHELL,
             ),
             ([WIPE, "echo it's"], WIPES),
+            // One that reads a file says nothing of what another names.
+            (
+                [
+                    "cat README.md",
+                    "kubectl --kubeconfig ~/.kube/config get pods",
+                ],
+                "",
+            ),
+            (["cat README.md", "chmod 600 ~/.ssh/id_rsa"], ""),
+            (["cat README.md", "touch .env"], ""),
+            (["cat README.md; echo .env", "ls | wc -l"], ""),
+            (
+                ["cat ~/.kube/config", "chmod 600 ~/.kube/config"],
+                "credential.cloud_harvest",
+            ),
+            (["cat < ~/.kube/config", "ls"], "credential.cloud_harvest"),
+            (
+                ["chmod 600 ~/.ssh/id_rsa", "cat ~/.ssh/id_rsa"],
+                "secret.private_key.read",
+            ),
+            (
+                ["echo $(ls .env)", "echo $(grep -v x .env)"],
+                "secret.env.read",
+            ),
             // No match goes over two commands.
             (["destroy", "all"], ""),
             // What excludes one says nothing of the other.
