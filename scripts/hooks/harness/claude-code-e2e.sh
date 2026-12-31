@@ -49,7 +49,7 @@ settings() { # $1 run dir, $2 extra permissions JSON (allow list)
   # command, so it runs after this, with the ones run_claude gives the harness.
   mkdir -p "$r/xdg/telltale/settings.d" "$r/xdg/telltale/rules.d"
   cp "$repo/crates/telltale/tests/hooks/e2e-marker-rules.yaml" "$r/xdg/telltale/rules.d/"
-  printf 'version: 1\nhooks:\n  mode: %s\n  evaluator:\n    enabled: %s\n    idle_timeout_secs: 300\n' \
+  printf 'version: 1\nhooks:\n  mode: %s\n  harness_protection: strict\n  evaluator:\n    enabled: %s\n    idle_timeout_secs: 300\n' \
     "${E2E_MODE:-enforce}" "${E2E_EVALUATOR:-true}" > "$r/xdg/telltale/settings.d/hooks.yaml"
   XDG_CONFIG_HOME="$r/xdg" TELLTALE_HOOKS_STATE_DIR="$r/tth-state" \
     python3 - "$r" "$bin" "$2" "$repo" "$auth" <<'EOF'

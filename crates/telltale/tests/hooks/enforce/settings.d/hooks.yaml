@@ -1,5 +1,7 @@
 # Test configuration root: detect-only is the default, so suites that test
-# what a hook returns to the harness run with enforcement switched on.
+# what a hook returns to the harness run with enforcement switched on, and most
+# use a harness rule as the rule that denies.
 version: 1
 hooks:
   mode: enforce
+  harness_protection: strict

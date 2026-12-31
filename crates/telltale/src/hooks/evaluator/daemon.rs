@@ -105,13 +105,7 @@ pub(super) fn prepare(config: Config) -> Result<Prepared, ServeError> {
     // If a rule file changes during the build, build again.
     for _ in 0..3 {
         let before = config.fingerprint();
-        let engine = Engine::new(
-            &config.rules,
-            &config.grants,
-            &config.protected_paths(),
-            &config.environment,
-        )
-        .map_err(ServeError::Engine)?;
+        let engine = Engine::for_config(&config).map_err(ServeError::Engine)?;
         if config.fingerprint() == before {
             return Ok(Prepared {
                 config,

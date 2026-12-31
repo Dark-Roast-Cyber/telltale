@@ -197,6 +197,12 @@ fn documented_settings_file_sets_every_key_to_its_default() {
             );
             continue;
         }
+        // Its default follows `tamper_prevention`, with which the one shown is invalid.
+        if key == "hooks.harness_protection" {
+            assert!(block.contains("# harness_protection: monitor "));
+            assert_eq!(entry["origin"], "default", "{key}");
+            continue;
+        }
         assert_eq!(entry["origin"], "settings_file", "{key} is undocumented");
         assert_eq!(entry["value"], entry["default"], "{key}");
     }
@@ -282,6 +288,39 @@ fn an_unknown_key_under_tamper_prevention_is_invalid() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("unknown field `enable`"), "{stderr}");
+}
+
+/// `hooks.harness_protection` is shown as the level in effect: unset, it follows tamper
+/// prevention. A value a file sets is shown as set.
+#[cfg(feature = "hooks")]
+#[test]
+fn harness_protection_is_shown_as_the_level_in_effect() {
+    for (hooks, value, origin) in [
+        ("{mode: enforce}", "monitor", "default"),
+        ("{tamper_prevention: {enabled: true}}", "strict", "default"),
+        (
+            "{harness_protection: standard}",
+            "standard",
+            "settings_file",
+        ),
+    ] {
+        let temp = tempdir().expect("tempdir");
+        let config_root = temp.path().join("config");
+        settings_file(
+            &config_root,
+            "hooks.yaml",
+            &format!("version: 1\nhooks: {hooks}\n"),
+        );
+        let output = telltale(temp.path())
+            .args(["config", "show", "--config-dir"])
+            .arg(&config_root)
+            .output()
+            .expect("run telltale config show");
+        let shown: Value = serde_json::from_slice(&output.stdout).expect("config show json");
+        let setting = &shown["settings"]["hooks.harness_protection"];
+        assert_eq!(setting["value"], value, "{hooks}");
+        assert_eq!(setting["origin"], origin, "{hooks}");
+    }
 }
 
 /// `hooks.ask` takes `human` or `model`, defaults to `human`, and is shown

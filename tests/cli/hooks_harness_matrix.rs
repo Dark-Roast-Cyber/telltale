@@ -634,7 +634,7 @@ fn root(parent: &Path, mode: &str, signatures: bool, more: &str) -> std::path::P
     };
     common::config_root(
         parent,
-        &format!("hooks:\n  mode: {mode}\n{signatures}{more}"),
+        &format!("hooks:\n  mode: {mode}\n  harness_protection: strict\n{signatures}{more}"),
     )
 }
 

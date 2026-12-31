@@ -221,4 +221,5 @@ for a granted call too, whose `session_score_after` stays at
 `session_score_before`. The writer caps a window's score at that bound, so
 a record stays readable even after the ledger was edited by hand, the only
 way a window can exceed it. A strict reader built before this field rejects
-such a record as an unknown field.
+such a record as an unknown field. [ADR 0011](0011-harness-protection-is-opt-in.md#consequences)
+names the calls of which a window holds less than the whole score.

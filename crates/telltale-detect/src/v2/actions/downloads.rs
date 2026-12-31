@@ -70,6 +70,7 @@ impl CallFiles<String> {
 }
 
 /// The downloads of one session, added and looked up in session order.
+#[derive(Clone)]
 pub(super) struct Downloads<F> {
     saved: Vec<Download<F>>,
     /// The last one with a plain name, unless a save to no file came after it.
@@ -100,6 +101,7 @@ impl<F> Default for Downloads<F> {
     }
 }
 
+#[derive(Clone)]
 struct Download<F> {
     plain: Option<F>,
     keys: Vec<F>,
@@ -109,6 +111,7 @@ struct Download<F> {
 }
 
 /// A download whose file a later command stage runs.
+#[derive(Clone)]
 pub(super) struct ExecutedDownload {
     place: usize,
     /// By its plain name, which uses the download up.

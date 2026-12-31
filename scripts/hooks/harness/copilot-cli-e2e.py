@@ -135,7 +135,7 @@ def prepare(run, fmt, command, timeout, claude_settings, config, top_config=""):
     sock = os.path.join(SOCKETS, f"tth-e2e-{os.getpid()}-{run.name}.sock")
     write_telltale_config(
         run.home,
-        f"  mode: enforce\n{top_config}  evaluator:\n    enabled: {EVALUATOR}\n"
+        f"  mode: enforce\n  harness_protection: strict\n{top_config}  evaluator:\n    enabled: {EVALUATOR}\n"
         f'    idle_timeout_secs: 120\n    socket: "{sock}"\n',
         rules=[MARKERS],
         text=config,

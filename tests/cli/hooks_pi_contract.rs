@@ -25,7 +25,7 @@ fn bash(command: &str) -> Value {
 fn run(root: &std::path::Path, payload: &[u8], detect: bool) -> (Value, Option<i32>) {
     let config = common::config_root(
         root,
-        "hooks:\n  mode: enforce\n  evaluator:\n    enabled: false\n",
+        "hooks:\n  mode: enforce\n  harness_protection: strict\n  evaluator:\n    enabled: false\n",
     );
     std::fs::create_dir_all(config.join("rules.d")).unwrap();
     std::fs::copy(common::marker_rules(), config.join("rules.d/markers.yaml")).unwrap();

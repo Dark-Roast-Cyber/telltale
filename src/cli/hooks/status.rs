@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use telltale_core::EffectiveConfigurationV1;
-use telltale_core::hooks::config::{AskRoute, Config, Mode, OnError, ReasonDetail};
+use telltale_core::hooks::config::{
+    AskRoute, Config, HarnessProtection, Mode, OnError, ReasonDetail,
+};
 use telltale_core::hooks::engine::{Engine, EngineError};
 use telltale_core::hooks::{evaluator, identity};
 
@@ -66,6 +68,7 @@ struct Configuration {
     telemetry_rotation: Option<Rotation>,
     tamper_prevention: Option<bool>,
     self_protection_rules: Option<bool>,
+    harness_protection: Option<HarnessProtection>,
 }
 
 #[derive(Serialize)]
@@ -85,13 +88,7 @@ pub(super) fn checked(
     observe: impl FnMut(&Path, &[u8]),
 ) -> Result<(Config, Result<CheckedEngine, EngineError>), String> {
     let config = super::load_config_observing_files(config_dirs, observe)?;
-    let engine = Engine::new(
-        &config.rules,
-        &config.grants,
-        &config.protected_paths(),
-        &config.environment,
-    )
-    .map(|engine| {
+    let engine = Engine::for_config(&config).map(|engine| {
         let effective = engine.effective_configuration();
         CheckedEngine { engine, effective }
     });
@@ -146,6 +143,7 @@ fn configuration(config_dirs: &[PathBuf]) -> (Configuration, Option<Config>) {
     });
     view.tamper_prevention = Some(config.rules.tamper_prevention);
     view.self_protection_rules = Some(config.rules.self_protection);
+    view.harness_protection = Some(config.rules.harness_protection());
     let checked = match checked {
         Ok(checked) => checked,
         Err(error) => {
