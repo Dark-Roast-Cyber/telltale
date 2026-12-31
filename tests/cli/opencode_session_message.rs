@@ -831,6 +831,7 @@ fn a_command_in_an_execute_script_is_found_however_the_tool_is_named() {
 fn an_execute_script_that_cannot_be_read_is_command_text() {
     for code in [
         format!("if (ok) /\"/.test(s);\nawait tools.shell({{ command: \"{RUN}\" }})"),
+        format!("if (ok) /\"/.test(s);\nawait tools /* a */ .shell({{ command: \"{RUN}\" }})"),
         format!("await tools.shell({{ command: \"{RUN}\" }}"),
     ] {
         let found = execute_rules(&code);

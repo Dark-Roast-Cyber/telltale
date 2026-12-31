@@ -58,10 +58,11 @@ pub(crate) fn names_a_tool(script: &str) -> bool {
     named || script.contains("tools") && calls_past_a_comment(script)
 }
 
-/// Whether `script` calls a tool of which a comment parts the name from `tools`.
+/// Whether `script` calls a tool of which a comment parts the name from `tools`. One
+/// that cannot be read may do so.
 fn calls_past_a_comment(script: &str) -> bool {
     Lexer::read(script, &mut Work::for_script(script))
-        .is_some_and(|tokens| (0..tokens.len()).any(|at| called_tool(&tokens, at).is_some()))
+        .is_none_or(|tokens| (0..tokens.len()).any(|at| called_tool(&tokens, at).is_some()))
 }
 
 /// Whether `after`, what follows an object, calls a member of it.
