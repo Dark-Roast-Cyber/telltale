@@ -2059,7 +2059,7 @@ fn paths(tokens: &[String]) -> impl Iterator<Item = &str> {
         .iter()
         .skip(1)
         .map(String::as_str)
-        .filter(|token| !token.contains(char::is_whitespace))
+        .filter(|token| !token.is_empty() && !token.contains(char::is_whitespace))
 }
 
 /// The words of a script that stands unquoted after a shell's `-c` or `eval`, as an

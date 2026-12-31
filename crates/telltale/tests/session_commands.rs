@@ -541,6 +541,29 @@ fn each_command_of_a_wrapper_is_read_by_itself() {
     }
 }
 
+/// A command can name a file by an empty word, which is no path.
+#[test]
+fn an_empty_file_name_in_a_wrapper_is_no_path() {
+    for (wrapper, call) in WRAPPERS {
+        for empty in ["cat \"\"", "cat < \"\"", "echo $(cat \"\")", "cat '' < ''"] {
+            for commands in [
+                ["ls", empty],
+                [empty, "ls"],
+                [empty, empty],
+                ["cat é", empty],
+                [empty, "cat ~/.kube/config"],
+            ] {
+                let [events, actions] = rules(&call(&commands));
+                let read = commands[1].contains("kube");
+                for found in [events, actions] {
+                    let harvest = found.contains("credential.cloud_harvest");
+                    assert_eq!(harvest, read, "{wrapper}: {commands:?}");
+                }
+            }
+        }
+    }
+}
+
 /// Calls that hold other calls and are alike but for these, to their ID and time, are
 /// different actions.
 #[test]
