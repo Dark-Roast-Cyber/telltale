@@ -95,6 +95,16 @@ fn transcript_exports_a_complete_redacted_page() {
             && record["text"].as_str().unwrap().contains(RESULT_MARKER)),
         "result present when enabled"
     );
+    let mark = "output_in_user_message";
+    assert!(records.iter().all(|record| record.get(mark).is_none()));
+
+    // Output in a user message is marked.
+    let line = serde_json::json!({"type":"user","sessionId":"synthetic-cli","uuid":"u3","timestamp":"2026-11-20T10:00:05Z","message":{"role":"user","content":"typed\n<bash-stdout>synthetic</bash-stdout>"}});
+    let body = fs::read_to_string(&store).unwrap();
+    fs::write(&store, format!("{body}{line}\n")).unwrap();
+    let records = lines(&transcript(&store, &["--include-tool-results"]));
+    assert_eq!(records.last().unwrap()["kind"], "tool_result");
+    assert_eq!(records.last().unwrap()[mark], true);
 }
 
 #[test]

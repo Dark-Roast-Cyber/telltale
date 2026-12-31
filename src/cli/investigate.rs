@@ -122,6 +122,9 @@ struct RecordRow<'a> {
     /// Present only on a user message the harness wrote.
     #[serde(skip_serializing_if = "Option::is_none")]
     injected: Option<&'static str>,
+    /// Present, and true, only on a tool result that is a user message.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    output_in_user_message: bool,
     record_key: &'a str,
 }
 
@@ -229,6 +232,7 @@ fn record_row(record: &telltale_core::SessionRecord) -> RecordRow<'_> {
         truncated: record.truncated(),
         imported: record.imported(),
         injected: record.injected().map(|injected| injected.as_str()),
+        output_in_user_message: record.output_in_user_message(),
         record_key: record.record_key(),
     }
 }

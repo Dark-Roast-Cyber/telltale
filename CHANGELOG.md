@@ -132,6 +132,12 @@
 - Docs, embedding: [a host's loop](docs/embedding.md#a-hosts-loop) gives the whole order
   of a cycle, with an example host that a test kills at each step, and says what that host
   leaves out.
+- Added, embedding: `SessionRecord::output_in_user_message()` tells which tool results
+  are user messages in which Claude Code or Codex stored command output. Words the user
+  typed in such a message are in the record too and are not told apart, so a host that
+  must not send prompts holds back the whole record. `telltale investigate transcript`
+  shows it as `output_in_user_message`. Kinds, text and record keys are unchanged. See
+  [session records](docs/embedding.md#session-records).
 - Added, embedding: `SourceScan::resume_token_to_store(now)` gives the resume token to
   store. A scan from it reads again what is dated up to ten minutes before `now`. A token
   of an unfinished backlog goes on without that overlap, so where it was near the clock or

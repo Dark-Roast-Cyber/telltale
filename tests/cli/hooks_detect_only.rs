@@ -293,6 +293,7 @@ fn no_harness_waits_longer_than_the_deadline_and_the_record_says_why() {
                 assert!(seen.took < BOUND, "{harness}: {:?}", seen.took);
             });
             scope.spawn(|| {
+                #[cfg_attr(not(unix), allow(unused_mut))]
                 let mut host = Host::new(entry);
                 let call = host.call(DENIED);
                 let _held = hold_session(&host, &call);

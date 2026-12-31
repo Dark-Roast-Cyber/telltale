@@ -308,7 +308,8 @@ reach later records. Records imported from another session are included in
 order with `"imported": true`. A user message the harness wrote itself has
 `"injected": "marked"`, or `"text_form"` when only its text looks like it (see
 [text the harness wrote](embedding.md#session-records)). Tool results are left out unless
-`--include-tool-results` is given. Tool calls include the call's arguments,
+`--include-tool-results` is given. One that is a user message with command output in it
+has `"output_in_user_message": true`, and words the user typed can be in its text. Tool calls include the call's arguments,
 which for a write or patch tool hold the file body or patch text. A JSONL or
 log source is read whole for every page, so memory follows the source's size
 (at most `--max-source-bytes`, 128 MiB by default). A failed read exits 1 with its closed code,
