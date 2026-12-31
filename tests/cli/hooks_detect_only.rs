@@ -335,7 +335,13 @@ fn a_hook_that_ends_as_it_is_given_up_answers_once() {
                     lock.lock().unwrap();
                     let seen =
                         host.silent_after("late", Duration::from_millis(ms), Some(b"not json"));
-                    assert!(!seen.records.is_empty(), "{}, {ms}", entry.harness);
+                    assert!(
+                        !seen.records.is_empty(),
+                        "{}, {ms}: {:?}, {}",
+                        entry.harness,
+                        seen.took,
+                        seen.stderr
+                    );
                 });
             }
         });

@@ -1406,8 +1406,11 @@ fn hook(
 }
 
 /// How long a hook that gives up may still take to answer and record it: what
-/// held the hook up may be the disk or the pipe these go to.
-const LAST_WAIT: Duration = Duration::from_millis(500);
+/// held the hook up may be the disk or the pipe these go to. It has to hold
+/// [`OWN_RECORD_WAIT`] and the wait for the record file's lock with room for a busy
+/// host, and the plugins' `DETECT_ONLY_CHILD_MS` has to hold it. A hook that is done
+/// earlier ends then.
+const LAST_WAIT: Duration = Duration::from_millis(1500);
 
 /// The part of [`LAST_WAIT`] left to a call that is being recorded just then.
 const OWN_RECORD_WAIT: Duration = Duration::from_millis(250);

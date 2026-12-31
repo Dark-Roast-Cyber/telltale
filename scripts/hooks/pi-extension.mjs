@@ -18,7 +18,7 @@ const failureClass = error =>
 const DEFAULT_TIMEOUT_MS = { enforce: 60000, detect_only: 15000 }
 const MAX_TIMEOUT_MS = { enforce: 120000, detect_only: 30000 }
 // What a detect-only child needs to finish or give up by itself.
-const DETECT_ONLY_CHILD_MS = 11000
+const DETECT_ONLY_CHILD_MS = 12000
 
 export function createExtension({
   executable,
