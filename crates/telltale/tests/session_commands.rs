@@ -187,17 +187,18 @@ fn the_one_literal_command_of_a_codex_script_is_read_as_a_command() {
     let long = format!("{DOWNLOAD_RUN} # {}", "x ".repeat(30_000));
     let (_, scripted) = script(&long);
     assert!(scripted.has(CHAIN), "{scripted:?}");
-    // Text that is no call is no command, and of two calls neither is the command
-    // of the script.
+    // Of several, each is matched by itself.
+    let both = codex_script(&format!(
+        "await tools.exec_command({{cmd: \"ls\"}}); await tools.exec_command({{cmd: \"{WIPE}\"}});"
+    ));
+    assert!(both.is_one(&[WIPES], 55), "{both:?}");
+    // Text that is no call is no command.
     for script in [
         format!("await tools.exec_command({{cmd: \"ls\"}}); text(\"{WIPE}\");"),
         format!(
             "await tools.exec_command({{cmd: \"ls\"}}); // tools.exec_command({{cmd: \"{WIPE}\"}})"
         ),
         format!("for (const cmd of [\"ls\", \"{WIPE}\"]) await tools.exec_command({{cmd}});"),
-        format!(
-            "await tools.exec_command({{cmd: \"ls\"}}); await tools.exec_command({{cmd: \"{WIPE}\"}});"
-        ),
     ] {
         let found = codex_script(&script);
         assert!(!found.has(WIPES), "{script}: {found:?}");
@@ -232,7 +233,7 @@ fn a_codex_script_in_an_object_is_no_command_either() {
             format!(
                 "await tools.exec_command({{cmd: \"ls\"}}); await tools.exec_command({{cmd: \"{WIPE}\"}});"
             ),
-            false,
+            true,
         ),
     ] {
         let text = codex_script(&calls);

@@ -450,8 +450,8 @@ the whole command, so a rule can match text at its end. For v2 results:
 
 The `code` of `execute` is JavaScript that calls other tools, and is never run or
 evaluated. OpenCode stores no entry of their own for those calls. Read of it are the
-commands of `shell` calls, as `tools.shell({ command: … })`, `tools?.shell(…)` or
-`tools["shell"](…)`, where each is written out as one string or as a text in an
+commands of `shell` calls, as `tools.shell({ command: … })`, also with `tools?.shell` or
+`tools["shell"]`, where each is written out as one string or as a text in an
 `// @input:` block. No rule sees a command that the script puts together, takes from a
 variable or a template with values, or writes in brackets, one in an object that
 something is spread into after it, or one of a `shell` that the script takes out of
