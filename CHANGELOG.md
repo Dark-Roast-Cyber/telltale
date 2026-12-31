@@ -17,9 +17,11 @@
   configuration stay protected at every level. A hook that only observes returns nothing,
   as before, but its records can name other rules and, in a session with harness findings,
   another verdict. A finding that is only recorded adds nothing to a score, a chain or a
-  count of denials that is acted on; `decision.harness_protection` in the record names it. Consumers
-  that validate hooks records strictly need the updated schema. Seven rules that covered both
-  Telltale and a harness were split, and an override or policy that names one of them now
+  count of denials that is acted on. Its record has the `tth.tamper.` rule and the whole
+  `action_score` beside `verdict: allow`. The schema of the records is the same; a strict
+  reader of an earlier release rejects two rare ones, [named in the
+  ADR](docs/hooks/adr/0011-harness-protection-is-opt-in.md#consequences). Seven rules that
+  covered both Telltale and a harness were split, and an override or policy that names one of them now
   applies to its harness half only. **If a policy lists rules in `enabled_rules`, add the
   seven new names before you upgrade**: `tth.tamper.own_files_write`,
   `tth.tamper.own_files_redirect`, `tth.tamper.own_files_git_write`,

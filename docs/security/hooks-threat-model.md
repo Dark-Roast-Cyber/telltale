@@ -55,7 +55,7 @@ Where a row says that a rule denies or asks, an enforcing hook does so for Tellt
 binary, state and configuration. For a harness's files, directory and launches it depends
 on [`hooks.harness_protection`](../hooks/README.md#harness-protection): at `monitor`, the
 default, all of these are recorded and none is stopped, so an agent can switch its hook
-off and leave a record; at `standard` those that deny are stopped; only at `strict` does
+off and leave only a record, a `tth.tamper.` rule beside `verdict: allow`; at `standard` those that deny are stopped; only at `strict` does
 everything below hold as written.
 
 | Bypass | Status | Notes |

@@ -6,7 +6,8 @@ use crate::common;
 
 use common::{Harness, verdict};
 use serde_json::{Value, json};
-use telltale_core::hooks::config::{Config, HarnessProtection, Mode};
+use telltale_core::HooksRecordV1;
+use telltale_core::hooks::config::{Config, HarnessProtection, Mode, TimeWindow};
 
 use HarnessProtection::{Monitor, Standard, Strict};
 
@@ -41,6 +42,18 @@ fn reason(output: &Option<Value>) -> &str {
     output["permissionDecisionReason"].as_str().unwrap()
 }
 
+/// How a consumer tells an enforced call that only a rule about a harness would have
+/// stopped.
+fn is_recorded_only(decision: &Value) -> bool {
+    let rules = decision["rule_ids"].as_array().unwrap();
+    decision["mode"] == "enforce"
+        && decision["verdict"] == "allow"
+        && decision["action_score"].as_u64().unwrap() >= Config::default().thresholds.action_ask
+        && rules
+            .iter()
+            .any(|id| id.as_str().unwrap().starts_with("tth.tamper."))
+}
+
 /// The verdict of each call of `harness-protection.tsv` at `level`, whose column is
 /// `column`.
 fn corpus(level: HarnessProtection, column: usize) {
@@ -61,9 +74,13 @@ fn corpus(level: HarnessProtection, column: usize) {
             (_, input) => input,
         };
         h.session_id = format!("session-{index}");
-        let out = h.pre(fields[4], "toolu_1", input);
+        let id = format!("toolu_{index}");
+        let out = h.pre(fields[4], &id, input);
         let got = verdict(&out).unwrap_or("-");
-        if got != fields[column] {
+        // A rule that only the level keeps from asking or denying is in the record.
+        let decision = &h.decision_for(&id)["decision"];
+        let recorded = got == "-" && fields[3] != "-";
+        if got != fields[column] || is_recorded_only(decision) != recorded {
             wrong.push(format!("line {}: {got}: {line}", index + 1));
         }
     }
@@ -105,8 +122,7 @@ fn a_level_decides_what_is_returned_and_unset_is_monitor() {
     }
 }
 
-/// The record has every rule, and says what was not acted on and what it would have
-/// been.
+/// The record has every rule and the whole score, and `basis` is about what counted.
 #[test]
 fn what_is_not_returned_is_recorded() {
     let mut h = at(Monitor);
@@ -116,18 +132,67 @@ fn what_is_not_returned_is_recorded() {
     assert_eq!(decision["returned"], false);
     assert_eq!(decision["basis"], "below_threshold");
     assert!(decision["action_score"].as_u64().unwrap() >= 90);
-    let left_out = &decision["harness_protection"];
-    assert_eq!(left_out["level"], "monitor");
-    assert_eq!(left_out["verdict"], "deny");
-    assert_eq!(left_out["counted_score"], 0);
-    assert_eq!(left_out["rule_ids"], decision["rule_ids"]);
+    assert!(is_recorded_only(decision));
+}
 
-    // Where everything counts there is nothing to say.
-    for (mut h, command) in [(at(Strict), HARNESS_DENY), (at(Monitor), OWN)] {
-        h.pre_bash("toolu_1", command);
-        let decision = &h.decision_for("toolu_1")["decision"];
-        assert_eq!(decision.get("harness_protection"), None, "{command}");
+/// Two records that a strict reader checks with what can have counted, not with the
+/// whole score.
+#[test]
+fn a_strict_reader_takes_a_verdict_beside_a_recorded_rule() {
+    let read = |record: &Value| HooksRecordV1::from_json(&serde_json::to_vec(record).unwrap());
+    // A window that holds less than the whole score of the call it decided, which a rule
+    // of the same call or a chain with an earlier one raised.
+    let dir = tempfile::tempdir().unwrap();
+    let marker = "echo synthetic-marker";
+    let both = format!("{marker}; {HARNESS_DENY}");
+    for calls in [
+        &[marker, both.as_str()][..],
+        &[marker, HARNESS_DENY, marker],
+    ] {
+        let path = rules(&dir, CHAIN);
+        let mut h = with(Monitor, |c| {
+            c.rules.packs.local.push(path);
+            c.thresholds.time_windows = vec![TimeWindow {
+                seconds: 3600,
+                ask: 20,
+                deny: 200,
+            }];
+        });
+        let mut out = None;
+        for (n, command) in calls.iter().enumerate() {
+            out = h.pre_bash(&format!("toolu_{n}"), command);
+            h.post_bash(&format!("toolu_{n}"), command, "done");
+        }
+        assert_eq!(verdict(&out), Some("ask"), "{calls:?}");
+        let mut record = h.decision_for(&format!("toolu_{}", calls.len() - 1));
+        let decision = &record["decision"];
+        assert_eq!(decision["risk_window"]["score"], 20);
+        assert!(decision["action_score"].as_u64().unwrap() >= 90);
+        read(&record).unwrap();
+        // It still holds the 10 points of the rule that counts in any case.
+        record["decision"]["risk_window"]["threshold"] = json!(9);
+        record["decision"]["risk_window"]["score"] = json!(9);
+        assert_eq!(read(&record).unwrap_err().code(), "inconsistent_verdict");
     }
+
+    // A grant for the rule that asked, on a call that a harness rule matched too.
+    let mut h = with(Monitor, |c| c.grants.enabled = true);
+    let both = format!("{HARVEST}; {HARNESS_DENY}");
+    h.pre_bash("toolu_1", &both);
+    allow_once(&mut h);
+    assert_eq!(h.pre_bash("toolu_2", &both), None);
+    let mut record = h.decision_for("toolu_2");
+    assert_eq!(record["decision"]["grant"]["scope"], "once");
+    read(&record).unwrap();
+    record["decision"]["mode"] = json!("observe");
+    assert!(read(&record).is_err());
+}
+
+fn allow_once(h: &mut Harness) {
+    let mut prompt = common::template("UserPromptSubmit", None);
+    prompt["session_id"] = h.session_id.clone().into();
+    prompt["prompt"] = "telltale allow once".into();
+    h.send(&prompt);
 }
 
 /// An unrelated rule that matches the same call has the verdict it has alone, and is
@@ -147,22 +212,6 @@ fn an_unrelated_rule_in_the_same_call_keeps_its_own_verdict() {
         "{}",
         reason(&out)
     );
-    let decision = &h.decision_for("toolu_1")["decision"];
-    let left_out = &decision["harness_protection"];
-    assert_eq!(left_out["verdict"], "deny");
-    let mut alone = at(Monitor);
-    alone.pre_bash("toolu_1", HARVEST);
-    let alone = alone.decision_for("toolu_1");
-    assert_eq!(left_out["counted_score"], alone["decision"]["action_score"]);
-
-    // The user allows what was asked about.
-    let mut prompt = common::template("UserPromptSubmit", None);
-    prompt["session_id"] = h.session_id.clone().into();
-    prompt["prompt"] = "telltale allow once".into();
-    h.send(&prompt);
-    assert_eq!(h.pre_bash("toolu_2", &both), None);
-    let decision = &h.decision_for("toolu_2")["decision"];
-    assert_eq!(decision["grant"]["scope"], "once");
 }
 
 /// Neither the session's score, its rolling windows nor its denials hold anything of a
@@ -200,7 +249,6 @@ fn a_session_that_starts_to_enforce_has_no_points_of_recorded_rules() {
         // Detect-only, the record says what all rules reach.
         let decision = &h.decision_for(&format!("toolu_{n}"))["decision"];
         assert_eq!(decision["verdict"], "deny");
-        assert_eq!(decision.get("harness_protection"), None);
     }
     let mut config = h.runtime.config().clone();
     config.mode = Mode::Enforce;
@@ -287,12 +335,6 @@ fn a_chain_that_needs_a_recorded_rule_does_not_count() {
         assert_eq!(returned, None, "{last}");
         let decision = &record["decision"];
         assert!(has(&decision["rule_ids"]));
-        assert!(has(&decision["harness_protection"]["rule_ids"]));
-        let marker_score = if last == marker { 10 } else { 0 };
-        assert_eq!(
-            decision["harness_protection"]["counted_score"],
-            marker_score
-        );
     }
 }
 

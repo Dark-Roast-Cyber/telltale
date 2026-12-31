@@ -236,21 +236,18 @@ fn allow_writes_the_grant_of_the_record() {
     assert_eq!(written.len(), 2);
 }
 
-/// A rule that was only recorded did not stop the call, so it is not in the grant and
-/// does not refuse it. One that did stop it still does.
+/// A rule that is only recorded did not stop the call, so it is not in the grant and
+/// does not refuse it. A rule about Telltale itself still does.
 #[test]
 fn a_rule_that_was_only_recorded_is_no_part_of_a_grant() {
-    let record = |recorded_only: Value| {
-        decision(|record| {
-            record["decision"]["rule_ids"] = json!(["synthetic.a", "tth.tamper.x", "tth.tamper.y"]);
-            record["decision"]["harness_protection"] = json!({"rule_ids": recorded_only});
-        })
+    let record = |host: &str| {
+        decision(|record| record["decision"]["rule_ids"] = json!(["synthetic.a", host]))
     };
-    let f = Fixture::new(&record(json!(["tth.tamper.x", "tth.tamper.y"])));
+    let f = Fixture::new(&record("tth.tamper.hook_settings_modify"));
     f.allow(true, "allow\n", None).unwrap();
     assert_eq!(f.written()[0].rule_ids, ["synthetic.a"]);
 
-    let f = Fixture::new(&record(json!(["tth.tamper.x"])));
+    let f = Fixture::new(&record("tth.tamper.own_state_modify"));
     let error = f.allow(true, "allow\n", None).unwrap_err();
     assert!(error.contains("tth.tamper."), "{error}");
 }

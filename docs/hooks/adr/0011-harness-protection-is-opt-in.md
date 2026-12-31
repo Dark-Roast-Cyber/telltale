@@ -43,9 +43,10 @@ and on a harness that cannot ask, every ask is a deny.
    A recorded finding adds nothing to a session score, a rolling window, the count of
    denials or a chain, in that call or a later one. It is left out of the reason and
    of what a grant covers.
-3. **The record says so.** It lists every rule and the full score, and
-   `decision.harness_protection` names the rules that did not count and the verdict
-   the call would have had.
+3. **The record needs no new field.** `rule_ids` and `action_score` have every finding,
+   and `verdict` and `basis` are about what counted. So a `tth.tamper.` rule and a score at
+   the threshold beside `verdict: allow` tell such a call. A field of its own would make
+   every strict reader already released reject each of these records.
 4. **A rule says in its document which group it is in**, with the tag
    `harness-protection`. Seven rules that covered both were split; the names of the
    harness halves are unchanged, and a policy that lists rules by name needs the
@@ -75,6 +76,13 @@ rejected item was about, stay at every level.
 
 ## Consequences
 
+- Strict readers from before this change read these records, with two rare exceptions,
+  which they reject as `inconsistent_verdict` or `inconsistent_grant`: a rolling window
+  decided a call whose score a recorded finding raised above what the window holds, or a
+  grant covered a call that a recorded rule matched too. The reader now requires a window
+  of an enforced call to hold only what counted in any case, the call's rules but not its
+  chains and `tth.tamper.` rules, and a grant to cover at least one rule outside
+  `tth.tamper.`.
 - An enforcing installation that sets nothing no longer denies changes to harness
   files, or launches without hooks. `hooks.harness_protection: strict` restores it.
 - At `monitor` an agent can turn off the hook that watches it: that is recorded, not

@@ -33,9 +33,8 @@ use crate::hooks::state::{
     StateError, Verdict, ledger_identity, ledger_label,
 };
 use crate::hooks::telemetry::{
-    Action, DecisionInfo, EvaluationInfo, GrantInfo, Harness, HarnessProtectionInfo, Kind,
-    OutcomeInfo, Producer, Record, Session, Sink, TelltaleAction, is_record_too_large, label,
-    new_record_id, sha256_hex,
+    Action, DecisionInfo, EvaluationInfo, GrantInfo, Harness, Kind, OutcomeInfo, Producer, Record,
+    Session, Sink, TelltaleAction, is_record_too_large, label, new_record_id, sha256_hex,
 };
 
 /// Identity shared by every event of one hook invocation.
@@ -489,8 +488,6 @@ struct RequestDecision {
     /// The part of `rule_ids` the verdict is reached on: all of them but those only
     /// recorded. The reason names them, and a grant covers them.
     counting_rules: Vec<String>,
-    /// What enforcement left out, for the record.
-    harness_protection: Option<HarnessProtectionInfo>,
     categories: Vec<String>,
     telltale: Vec<TelltaleAction>,
     session_before: u64,
@@ -2145,7 +2142,7 @@ impl Runtime {
         };
         let mut denied_for_repeat = false;
         let mut recorded_only = Vec::new();
-        let mut harness_protection = None;
+        let mut enforced_score = None;
         let (mut outcome, rule_ids, categories, telltale) = match result {
             Ok(evaluation) if evaluation.status != EvalStatus::NotEvaluated => {
                 let rule_ids = evaluation.rule_ids();
@@ -2182,8 +2179,8 @@ impl Runtime {
                 // Detect-only, the verdict is the one all rules reach.
                 let whole = evaluation.action_score();
                 let action_score = if self.config.mode == Mode::Enforce {
-                    harness_protection = self.harness_protection(&evaluation);
                     recorded_only = evaluation.recorded_only.clone();
+                    enforced_score = Some(evaluation.enforced_score);
                     evaluation.enforced_score
                 } else {
                     whole
@@ -2245,9 +2242,7 @@ impl Runtime {
             outcome.session_score_after - session_before
         };
         let recorded_score = highest_promotion_score(&telltale);
-        let promotion_score = harness_protection
-            .as_ref()
-            .map_or(recorded_score, |left_out| left_out.counted_score);
+        let promotion_score = enforced_score.unwrap_or(recorded_score);
         let mut counting_rules = rule_ids.clone();
         counting_rules.retain(|id| !recorded_only.contains(id));
         let delivery = if self.config.mode == Mode::Enforce && outcome.verdict != Verdict::Allow {
@@ -2261,7 +2256,6 @@ impl Runtime {
             outcome,
             rule_ids,
             counting_rules,
-            harness_protection,
             categories,
             telltale,
             session_before,
@@ -2274,23 +2268,6 @@ impl Runtime {
             delivery,
             test_signature,
         }
-    }
-
-    /// What enforcement leaves out of `evaluation`, or `None` where all of it counts.
-    fn harness_protection(&self, evaluation: &Evaluation) -> Option<HarnessProtectionInfo> {
-        let alone = Inputs {
-            action_score: evaluation.action_score(),
-            session_score: 0,
-            denied_attempts: 0,
-        };
-        (!evaluation.recorded_only.is_empty()).then(|| HarnessProtectionInfo {
-            level: self.config.rules.harness_protection().as_str(),
-            verdict: policy::decide(alone, &self.config.thresholds)
-                .verdict
-                .as_str(),
-            counted_score: evaluation.enforced_score,
-            rule_ids: evaluation.recorded_only.clone(),
-        })
     }
 
     /// The outcome for a call evaluated to `action_score`: the policy's
@@ -2427,7 +2404,6 @@ impl Runtime {
                 }),
                 Delivery::Recorded | Delivery::Returned(_) => None,
             },
-            harness_protection: decision.harness_protection.take(),
         });
         record.telltale = std::mem::take(&mut decision.telltale);
         self.emit(&record);
@@ -2729,9 +2705,6 @@ impl Runtime {
             rule_ids: evaluation.rule_ids(),
             categories: evaluation.categories(),
             grant: None,
-            harness_protection: (self.config.mode == Mode::Enforce)
-                .then(|| self.harness_protection(evaluation))
-                .flatten(),
         });
         record.telltale = evaluation.focus_records.clone();
         let response = self.flagged_result_context(call, evaluation, &record.record_id);

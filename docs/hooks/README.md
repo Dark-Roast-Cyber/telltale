@@ -642,7 +642,7 @@ What is in effect:
 | The same for one rule of the scanner | `telltale rules show <name>` (`disabled by`, `overrides`) |
 | Which file or variable set a setting? | `telltale config show` |
 | Why was this call asked about or denied? | Its `decision` record: `verdict`, `basis`, scores, `rule_ids`; `decision.returned` says whether the harness was given it |
-| Why was a change to a harness's files not stopped? | `telltale hooks check` (`harness protection`), and `decision.harness_protection` in the record |
+| Why was a change to a harness's files not stopped? | `telltale hooks check` shows the level; [harness protection](#harness-protection) says how to tell such a call by its record |
 | Is tamper prevention on? | `telltale hooks check` and `hooks.tamper_prevention.enabled` in `telltale config show` |
 
 `check --rules` shows the score a session event carries and, where it
@@ -911,9 +911,13 @@ Of 194 synthetic harmless calls on such files, `strict` stopped 59, `standard` 1
 - A finding that is only recorded adds nothing to a score that is returned: not to the
   call's, the session's, a rolling window's or a chain's, and not to the count of denials.
   Another rule that matches the same call keeps the verdict it has alone.
-- The record has all of it. `decision.rule_ids` and `action_score` include the recorded
-  rules; `decision.harness_protection` names them (`rule_ids`), the `level`, the
-  `verdict` they would have led to and the `counted_score` the call was decided on.
+- The record has all of it: `decision.rule_ids` and `action_score` include the recorded
+  rules. A call that only they would have stopped has `mode: enforce`, `verdict: allow`, a
+  `tth.tamper.` rule in `rule_ids` and an `action_score` at or above
+  `hooks.thresholds.action_ask`. Its `basis` is `below_threshold`, which is about the
+  score that counted. The level in effect is in `telltale hooks check` and
+  `telltale hooks status`, not in the record.
+- A [grant for every session](#allowing-a-stopped-call) leaves the recorded rules out.
 - "Denies on its own" goes by the rule's score in effect and `hooks.thresholds.action_deny`.
 - With the [lock](#tamper-prevention) on, an unset level is `strict` and a lower one is
   invalid configuration.
