@@ -1,16 +1,21 @@
 //! The look the pages share. Use these before building anything new, so pages
 //! stay alike.
 
-use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, el, hex, row, text};
+use std::path::Path;
+
+use rune::time::LocalTime;
+use rune::{Color, El, ScrollSpec, Shadow, Span, TextEdit, TextStyle, Tx, col, el, hex, row, text};
 use rune_kit::{
-    Button, ButtonVariant, CopyButton, DescriptionList, IconButton, IconButtonVariant, Kit,
-    PaletteSeed, ScrollBar, Spinner, glyphs,
+    Button, ButtonVariant, Callout, CopyButton, DescriptionList, IconButton, IconButtonVariant,
+    Kit, Link, LinkUnderline, PaletteSeed, ScrollBar, Spinner, SwitchLook, TextInput, glyphs,
 };
 use time::OffsetDateTime;
 
 use crate::app::App;
-use crate::config::MANAGED;
+use crate::config::{MANAGED, named_file};
 use crate::events::{Finding, Rules, Severity, inert_line};
+use crate::features::show_files;
+use crate::harness::Install;
 
 // The only spaces. `look.rs` fails a page that uses another one.
 /// Between a line and the smaller one about it.
@@ -43,6 +48,8 @@ pub const ICON_SMALL: f32 = 14.0;
 
 /// The widest a column of settings or prose gets.
 pub const READABLE: f32 = 760.0;
+/// Characters of a session ID that tell it from others.
+const SHORT_ID: usize = 8;
 /// A field at the end of a [`setting`], for [`Kit::text_size`].
 pub const FIELD: f32 = 168.0;
 
@@ -52,30 +59,46 @@ pub fn kit(dark: bool) -> Kit {
         PaletteSeed {
             bg: color("#161617"),
             fg: color("#ececec"),
-            accent: color("#e3a92b"),
+            accent: color("#7c7c80"),
         }
     } else {
         PaletteSeed {
             bg: color("#ffffff"),
             fg: color("#1c1c1e"),
-            accent: color("#9a6700"),
+            accent: color("#5c5c61"),
         }
     });
     // The seed derives the knob from the text colour, which is black on white.
     kit.c.knob = kit.c.white;
     kit.c.knob_on = kit.c.white;
-    // The derived one is too close to the background to read at small sizes.
-    kit.c.text_faint = kit
-        .c
-        .text_faint
-        .mix(kit.c.text_base, if dark { 0.12 } else { 0.5 });
-    // Most switches are on, so their colour says nothing. What the accent does
-    // mark asks for `icon_accent`.
-    kit.c.bg_accent = color(if dark { "#7c7c80" } else { "#5c5c61" });
+    // The derived ones are hard to read at small sizes, or too much alike.
+    if dark {
+        kit.c.text_faint = kit.c.text_faint.mix(kit.c.text_base, 0.12);
+    } else {
+        kit.c.text_muted = color("#5c5c61");
+        kit.c.text_faint = color("#6e6e73");
+    }
+    // Links are underlined instead of coloured, see [`link`].
+    kit.c.text_accent = kit.c.text_base;
+    // Around a field and a switch that is off, which are hard to see without.
+    let edge = color(if dark { "#77777c" } else { "#88888d" });
+    kit.metrics.switch_look = Some(SwitchLook {
+        track_border: 1.0,
+        track_border_off: edge,
+        ..SwitchLook::kit(&kit)
+    });
+    // Without a blur, the kit would draw it in `border_base`.
+    let around = Shadow {
+        spread: 1.0,
+        blur: 0.01,
+        color: edge,
+        ..Shadow::default()
+    };
+    kit.elevation = kit.elevation.with_input([around]);
     kit.glyph.triangle_right = &glyphs::CHEVRON_RIGHT;
     kit.c.icon_weaker = kit.c.icon_muted;
     if dark {
-        // Half a point wide around fields; the derived one cannot be seen.
+        // Half a point wide around buttons; the derived one cannot be seen.
         kit.c.border_base = kit.c.text_base.alpha(0.3);
     }
     kit.c.depth_top = Color::TRANSPARENT;
@@ -222,33 +245,45 @@ pub fn empty(k: &Kit, title: &str, body: &str, action: Option<El>) -> El {
 }
 
 pub fn loading(k: &Kit) -> El {
-    centered(spinner(k, 18.0))
+    centered(Spinner::new().size(18.0).color(k.c.icon_muted).build(k))
 }
 
-/// Beside a text; [`loading`] stands alone.
-pub fn spinner_small(k: &Kit) -> El {
-    spinner(k, 14.0)
-}
-
-fn spinner(k: &Kit, size: f32) -> El {
-    Spinner::new().size(size).color(k.c.icon_muted).build(k)
-}
-
-/// A load that failed, with a way to try again.
-pub fn failed(k: &Kit, reason: &str) -> El {
-    let retry = Button::new("Try again")
+/// Loads what the page shows again.
+pub fn try_again(k: &Kit) -> El {
+    Button::new("Try again")
         .variant(ButtonVariant::Neutral)
         .on_press(|app: &mut App, tx: &mut Tx| app.refresh(tx))
         .build(k)
-        .key("retry");
+}
+
+/// A load of `what` that failed, with a way to try again: "The rules".
+pub fn failed(k: &Kit, what: &str, reason: &str) -> El {
+    let retry = try_again(k).key("retry");
     if !is_about_config(reason) {
-        return empty(k, "This could not be loaded", &plain(reason), Some(retry));
+        let title = format!("{what} could not be loaded");
+        return empty(k, &title, &plain(reason), Some(retry));
     }
-    let actions = row()
-        .gap(NEAR)
-        .child(open_files(k, "failed-files"))
-        .child(retry);
-    empty(k, CONFIG_PROBLEM, &plain(reason), Some(actions))
+    let problem = config_problem(k, "failed-files", reason, Some(retry));
+    col().w_full().padding(EDGE).child(column(problem))
+}
+
+/// Says that the configuration does not load, in the same way on every page.
+/// Its button, `key`, leads to the file that the `reason` names.
+pub fn config_problem(k: &Kit, key: &str, reason: &str, more: Option<El>) -> El {
+    let files = open_files(k, key, named_file(reason));
+    let actions = [files].into_iter().chain(more);
+    problem(k, CONFIG_PROBLEM, &plain(reason), actions).key("config-problem")
+}
+
+/// Something that keeps Telltale from working, why, and what to do about it.
+pub fn problem(k: &Kit, title: &str, reason: &str, actions: impl IntoIterator<Item = El>) -> El {
+    let callout = Callout::danger()
+        .title(title)
+        .description(reason)
+        .wrap_anywhere()
+        .role("alert");
+    let callout = actions.into_iter().fold(callout, Callout::action);
+    callout.build(k).key("problem")
 }
 
 /// What every page calls a configuration Telltale refuses.
@@ -260,11 +295,25 @@ pub fn is_about_config(reason: &str) -> bool {
         .any(|start| reason.starts_with(start))
 }
 
-/// Leads to the page where any configuration can be mended.
-pub fn open_files(k: &Kit, key: &str) -> El {
-    Button::new("Open config files")
+/// Words that lead somewhere, told from others by their line. The caller adds
+/// where to.
+pub fn link(words: impl Into<String>) -> Link {
+    Link::new(words).underline(LinkUnderline::Always)
+}
+
+/// Leads to the files where any configuration can be mended, and to the one
+/// that is `named`, as `folder/name`.
+pub fn open_files(k: &Kit, key: &str, named: Option<String>) -> El {
+    let file = named
+        .as_deref()
+        .and_then(|named| Path::new(named).file_name());
+    let label = file.map_or_else(
+        || "Open config files".to_owned(),
+        |file| format!("Open {}", inert_line(&file.to_string_lossy())),
+    );
+    Button::new(label)
         .variant(ButtonVariant::Neutral)
-        .on_press(|app: &mut App, tx: &mut Tx| app.open("files", tx))
+        .on_press(move |app: &mut App, tx: &mut Tx| show_files(app, named.clone(), tx))
         .build(k)
         .key(key.to_owned())
 }
@@ -341,7 +390,7 @@ pub fn words(name: &str) -> String {
 /// Until the event journal has been read.
 pub fn reading_events(app: &App, k: &Kit) -> El {
     if app.events.blocked {
-        failed(k, crate::events::BLOCKED).key("journal-blocked")
+        failed(k, "The findings", crate::events::BLOCKED).key("journal-blocked")
     } else {
         loading(k)
     }
@@ -362,40 +411,91 @@ pub fn severity_color(k: &Kit, severity: Severity) -> Color {
     let color = |dark, light| hex(if k.dark { dark } else { light }).expect("a literal colour");
     match severity {
         Severity::Critical => color("#ff5c5c", "#c62828"),
-        Severity::High => color("#ff9447", "#c2570c"),
+        Severity::High => color("#ff9447", "#bc5009"),
         Severity::Medium => color("#e6c04a", "#8f6b00"),
         Severity::Low => color("#6aa9f7", "#2563b8"),
         Severity::Info => k.c.icon_muted,
     }
 }
 
-/// A dot and the severity's name.
+/// The severity's name in its color.
 pub fn severity(k: &Kit, severity: Severity) -> El {
-    status(k, severity_color(k, severity), severity.label())
+    text(severity.label())
+        .font(k.ty.small_medium)
+        .color(severity_color(k, severity))
 }
 
-/// A dot and what its colour means.
-pub fn status(k: &Kit, color: Color, word: &'static str) -> El {
-    let word = text(word).font(k.ty.small_medium).color(k.c.text_muted);
-    row().gap(NEAR).center_y().child(dot(color)).child(word)
+/// Whether an agent has its hooks, in the colour of a warning if that is in
+/// doubt.
+pub fn status(k: &Kit, install: Install) -> El {
+    let color = match install {
+        Install::Installed | Install::Missing => k.c.text_muted,
+        Install::Altered | Install::Unknown => k.c.warning.fg,
+    };
+    text(install.label()).font(k.ty.small_medium).color(color)
 }
 
-pub fn dot(color: Color) -> El {
-    el().size(8.0, 8.0).radius(4.0).fill(color).a11y_hidden()
+/// A row of a list: a title, and below it what tells it from its neighbors.
+/// The caller adds the key, the role and the press.
+pub struct Entry<'a> {
+    pub title: String,
+    pub ink: Color,
+    /// The first of the words below the title, in its color.
+    pub severity: Option<Severity>,
+    pub about: String,
+    /// After those words, as code.
+    pub code: Option<String>,
+    /// At the right: a time or a state.
+    pub end: &'a str,
 }
 
-/// Two lines after a dot: a row of any list. The caller adds the key, the
-/// press and what is at the end.
-pub fn entry(k: &Kit, mark: Color, title: String, ink: Color, about: El) -> El {
-    let words = col().grow(1.0).min_w(0.0).gap(HAIR);
-    item(k, TWO_LINES)
-        .child(dot(mark))
-        .child(words.child(label(k, title).color(ink)).child(about))
+impl Entry<'_> {
+    /// In a `narrow` list the title has its line to itself.
+    pub fn build(self, k: &Kit, narrow: bool) -> El {
+        let word = self.severity.map_or("", Severity::label);
+        let code = self.code.unwrap_or_default();
+        let words = [word, &self.about, &code];
+        let words = words.into_iter().filter(|words| !words.is_empty());
+        let about = words.collect::<Vec<_>>().join(" \u{b7} ");
+        let spoken = format!("{}, {about}, {}", self.title, self.end);
+        // One text, so that all of it stands on one line.
+        let mut spans = Vec::new();
+        if let Some(severity) = self.severity {
+            let color = severity_color(k, severity);
+            let weight = k.ty.small_medium.weight;
+            spans.push(Span::new(0, word.len()).color(color).weight(weight));
+        }
+        if !code.is_empty() {
+            let code = Span::new(about.len() - code.len(), about.len());
+            spans.push(code.mono().color(k.c.text_muted));
+        }
+        let about = small(k, about).spans(spans);
+        let about = about.grow(1.0).min_w(0.0).truncate();
+        let title = label(k, self.title).color(self.ink);
+        let title = title.grow(1.0).min_w(0.0);
+        // Digits of one width, so that times stand below each other.
+        let end = small(k, self.end).font_features([(*b"tnum", 1)]);
+        let line = |words: El| row().w_full().gap(INSET).center_y().child(words);
+        let [title, about] = if narrow {
+            [line(title), line(about).child(end)]
+        } else {
+            [line(title).child(end), line(about)]
+        };
+        let lines = col().grow(1.0).min_w(0.0).gap(HAIR);
+        let lines = lines.child(title).child(about);
+        item(k, TWO_LINES).child(lines).label(spoken)
+    }
 }
 
-/// An [`entry`] that opens beside its list, reached with the arrow keys.
+/// Shows where the keyboard is on a `row` of a list, inside its edge: Rune
+/// marks the focus everywhere but there.
+pub fn focus_mark(k: &Kit, row: El) -> El {
+    k.focus_ring(row, 2.0, -2.0)
+}
+
+/// An [`Entry`] that opens beside its list, reached with the arrow keys.
 pub fn selectable(k: &Kit, entry: El, selected: bool) -> El {
-    entry
+    focus_mark(k, entry)
         .focusable(true)
         .focus_selected(selected)
         .radius(k.radius.md)
@@ -405,6 +505,25 @@ pub fn selectable(k: &Kit, entry: El, selected: bool) -> El {
             Color::TRANSPARENT
         })
         .hover(k.c.hover)
+}
+
+/// An [`Entry`] that opens in its place.
+pub fn opens(k: &Kit, entry: El) -> El {
+    entry
+        .role("button")
+        .focusable(true)
+        .radius(k.radius.md)
+        .hover(k.c.hover)
+}
+
+/// Rows under a title, without a frame. Their words start where it does.
+pub fn listed(k: &Kit, title: &str, rows: impl IntoIterator<Item = El>) -> El {
+    let rows = col().mx(-INSET).children(rows);
+    col()
+        .w_full()
+        .gap(TIGHT)
+        .child(heading(k, title))
+        .child(rows)
 }
 
 // For [`Kit::text_size`], too.
@@ -422,16 +541,18 @@ pub fn is_wide(k: &Kit, key: &'static str) -> bool {
 
 /// A list, and beside it what is open. Escape closes that. The list keeps its
 /// place in the tree, and with it the scroll position and the focus.
-pub fn split(k: &Kit, key: &'static str, list: El, detail: Option<El>, close: fn(&mut App)) -> El {
+pub fn split(
+    k: &Kit,
+    key: &'static str,
+    list: El,
+    detail: Option<El>,
+    close: fn(&mut App, &mut Tx),
+) -> El {
     let is_open = detail.is_some();
     let [least, most] = LIST_WIDTHS.map(|width| k.text_size(width));
     let share = |list: El| list.w_frac(LIST_SHARE).min_w(least).max_w(most);
     let body = panes(k, key, list, share, detail);
-    if is_open {
-        body.on_escape(move |app: &mut App, _| close(app))
-    } else {
-        body
-    }
+    if is_open { body.on_escape(close) } else { body }
 }
 
 /// A [`split`] with a list of another `width`, which Escape leaves alone.
@@ -477,7 +598,7 @@ pub fn detail_head(k: &Kit, title: String, about: El, close: El, wide: bool) -> 
 }
 
 /// The button of a [`split`]'s detail that goes back to the list.
-pub fn close_detail(k: &Kit, wide: bool, close: fn(&mut App)) -> El {
+pub fn close_detail(k: &Kit, wide: bool, close: fn(&mut App, &mut Tx)) -> El {
     let button = if wide {
         IconButton::new(&glyphs::CLOSE).label("Close").help("Close")
     } else {
@@ -491,19 +612,60 @@ pub fn close_detail(k: &Kit, wide: bool, close: fn(&mut App)) -> El {
         .build(k)
 }
 
-/// What a finding looks like in any list. The caller adds the key, the role
-/// and the press.
-pub fn finding(k: &Kit, finding: &Finding, rules: &Rules) -> El {
-    let (title, about, when) = (finding.title(rules), finding.about(), ago(finding.at));
-    let label = format!("{title}, {about}, {when}");
-    let mark = severity_color(k, finding.severity);
-    // Below the title, which needs the width.
-    let about = row()
-        .w_full()
-        .gap(NEAR)
-        .child(small(k, about).grow(1.0).min_w(0.0).truncate())
-        .child(small(k, when));
-    entry(k, mark, title, k.c.text_base, about).label(label)
+/// What a finding looks like in any list. A `narrow` one keeps its room for the
+/// command and leaves the agent to the detail.
+pub fn finding(k: &Kit, finding: &Finding, rules: &Rules, narrow: bool) -> El {
+    let common = finding.record.common();
+    let agent = crate::harness::agent_name(&common.client);
+    let evidence = finding.evidence(rules);
+    let code = evidence.first().map(|at| inert_line(&at.redacted_value));
+    let mut about = Vec::new();
+    if finding.suppressed {
+        about.push("Suppressed".to_owned());
+    }
+    if !narrow {
+        about.push(agent);
+    }
+    if code.is_none() {
+        let id: String = common.session_id.chars().take(SHORT_ID).collect();
+        about.push(format!("Session {}", inert_line(&id)));
+    }
+    let entry = Entry {
+        title: finding.title(rules),
+        ink: k.c.text_base,
+        severity: (!finding.suppressed).then_some(finding.severity),
+        about: about.join(" \u{b7} "),
+        code,
+        end: &clock(finding.at),
+    };
+    entry.build(k, narrow)
+}
+
+/// The search over a list. `what` is what it looks for: "Search rules".
+pub fn search(what: &str, typed: &TextEdit) -> TextInput {
+    let search = TextInput::new(typed)
+        .label(what)
+        .placeholder(what)
+        .leading_icon(&glyphs::SEARCH)
+        .width(None);
+    if typed.text.is_empty() {
+        search
+    } else {
+        search.clear_button()
+    }
+}
+
+/// A [`search`] and the menus that narrow its list. The menus stay together:
+/// beside the search, or in a `narrow` list below it.
+pub fn filters(search: El, menus: [El; 3], narrow: bool) -> El {
+    let search = col().w_full().min_w(0.0).child(search);
+    let menus = row().gap(TIGHT).children(menus);
+    let bar = if narrow {
+        col().child(search)
+    } else {
+        row().center_y().child(search.grow(1.0))
+    };
+    bar.w_full().px(INSET).py(NEAR).gap(TIGHT).child(menus)
 }
 
 /// Short facts in a detail, each after its label.
@@ -528,6 +690,23 @@ pub fn value(k: &Kit, value: impl Into<String>) -> El {
 /// make higher.
 pub fn on_line(font: TextStyle, control: El) -> El {
     row().h(font.line_height).center_y().child(control)
+}
+
+/// A long value on one line, with a button that copies all of it: `what`.
+pub fn copyable(k: &Kit, font: TextStyle, key: &str, what: &str, value: &str) -> El {
+    let copy = CopyButton::new(value)
+        .label(format!("Copy {what}"))
+        .help(format!("Copy {what}"))
+        .build(k)
+        .key(key.to_owned());
+    let value = text(inert_line(value)).font(font).color(k.c.text_base);
+    row()
+        .w_full()
+        .min_w(0.0)
+        .gap(TIGHT)
+        .center_y()
+        .child(value.truncate_middle())
+        .child(on_line(font, copy))
 }
 
 /// A label over a value that can be selected and copied.
@@ -590,19 +769,55 @@ fn since(at: OffsetDateTime, now: OffsetDateTime) -> String {
     }
 }
 
+/// A moment on the user's own clock, as short as its age allows: "21:14",
+/// "Mon 21:14", "12 Dec".
+pub fn clock(at: OffsetDateTime) -> String {
+    clock_at(at, OffsetDateTime::now_utc(), |at| local(at).offset)
+}
+
+/// `offset` has the seconds between UTC and the user's clock at a moment.
+fn clock_at(
+    at: OffsetDateTime,
+    now: OffsetDateTime,
+    offset: impl Fn(OffsetDateTime) -> i32,
+) -> String {
+    let [at, now] = [at, now].map(|at| at + time::Duration::seconds(offset(at).into()));
+    let time = format!("{:02}:{:02}", at.hour(), at.minute());
+    let short = |name: String| name.chars().take(3).collect::<String>();
+    match (now.date() - at.date()).whole_days() {
+        0 => time,
+        1..7 => format!("{} {time}", short(at.weekday().to_string())),
+        _ => {
+            let day = format!("{} {}", at.day(), short(at.month().to_string()));
+            if at.year() == now.year() {
+                day
+            } else {
+                format!("{day} {}", at.year())
+            }
+        }
+    }
+}
+
+fn local(at: OffsetDateTime) -> LocalTime {
+    LocalTime::at(at.unix_timestamp() * 1000)
+}
+
 /// The date and time on the user's own clock: "2026-12-25 08:06".
 pub fn local_time(at: OffsetDateTime) -> String {
-    let at = rune::time::LocalTime::at(at.unix_timestamp() * 1000);
+    let at = local(at);
     format!(
         "{:04}-{:02}-{:02} {:02}:{:02}",
         at.year, at.month, at.day, at.hour, at.minute
     )
 }
 
-/// "1 rule", "3 rules".
+/// "1 rule", "3 rules", "2 entries".
 pub fn count(number: usize, noun: &str) -> String {
-    let plural = if number == 1 { "" } else { "s" };
-    format!("{number} {noun}{plural}")
+    match noun.strip_suffix('y') {
+        _ if number == 1 => format!("1 {noun}"),
+        Some(stem) => format!("{number} {stem}ies"),
+        None => format!("{number} {noun}s"),
+    }
 }
 
 /// Icons drawn on a 16 point grid with a 1.2 point line.
@@ -630,15 +845,13 @@ pub mod icons {
         RULES "telltale-rules" r#"<path d="M3 4.5L4 5.5L5.75 3.5M8 4.5H13M3 8H5M8 8H13M3 11.5H5M8 11.5H13"/>"#;
         HOOKS "telltale-hooks" r#"<path d="M8 2.5L13 4.25V8C13 10.75 11 12.75 8 13.75C5 12.75 3 10.75 3 8V4.25Z"/><path d="M6 8L7.5 9.5L10.25 6.5"/>"#;
         SETTINGS "telltale-settings" r#"<path d="M3 5H8M11.5 5H13M3 11H4.5M8 11H13"/><circle cx="9.75" cy="5" r="1.75"/><circle cx="6.25" cy="11" r="1.75"/>"#;
-        FILES "telltale-files" r#"<path d="M4 2.5H9L12 5.5V13.5H4Z"/><path d="M9 2.5V5.5H12M6 8.5H10M6 11H10"/>"#;
-        COMMANDS "telltale-commands" r#"<path d="M3 4.5L6.5 8L3 11.5M8.5 11.5H13"/>"#;
         DELETE "telltale-delete" r#"<path d="M3 4.5H13M6 4.5V3H10V4.5M4.5 4.5L5 13H11L11.5 4.5M7 7V10.5M9 7V10.5"/>"#;
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{count, plain, since, words};
+    use super::{clock_at, count, plain, since, words};
     use crate::config::MANAGED;
     use time::{Duration, OffsetDateTime};
 
@@ -649,6 +862,40 @@ mod tests {
             .map(|seconds| since(now - Duration::seconds(seconds), now));
         assert_eq!(words, ["now", "now", "1m", "3h", "2d"]);
         assert_eq!(since(OffsetDateTime::UNIX_EPOCH, now), "57w");
+    }
+
+    #[test]
+    fn a_time_is_that_of_the_users_clock() {
+        use time::macros::datetime;
+        // Berlin, where summer time ended on 25 October 2026 at 01:00 UTC.
+        let berlin = |at| match at < datetime!(2026-10-25 01:00 UTC) {
+            true => 2 * 3600,
+            false => 3600,
+        };
+        let now = datetime!(2026-10-26 08:00 UTC);
+        for (at, told) in [
+            (datetime!(2026-10-26 07:05 UTC), "08:05"),
+            // Midnight there is not midnight in UTC.
+            (datetime!(2026-10-25 23:00 UTC), "00:00"),
+            (datetime!(2026-10-25 22:59 UTC), "Sun 23:59"),
+            // The same hour twice, each on the clock of its moment.
+            (datetime!(2026-10-25 00:30 UTC), "Sun 02:30"),
+            (datetime!(2026-10-25 01:30 UTC), "Sun 02:30"),
+            (datetime!(2026-10-19 21:59 UTC), "19 Oct"),
+            (datetime!(2026-10-20 08:00 UTC), "Tue 10:00"),
+            (datetime!(2025-12-31 23:30 UTC), "1 Jan"),
+            (datetime!(2025-12-31 21:30 UTC), "31 Dec 2025"),
+            // The clock was set back since.
+            (datetime!(2026-10-26 09:30 UTC), "10:30"),
+            (datetime!(2026-10-28 09:30 UTC), "28 Oct"),
+        ] {
+            assert_eq!(clock_at(at, now, berlin), told, "{at}");
+        }
+        let auckland = |_| 13 * 3600;
+        let at = datetime!(2026-10-26 02:00 UTC);
+        assert_eq!(clock_at(at, now, auckland), "15:00");
+        let at = datetime!(2026-10-25 10:00 UTC);
+        assert_eq!(clock_at(at, now, auckland), "Sun 23:00");
     }
 
     #[test]
@@ -713,5 +960,6 @@ mod tests {
             (count(1, "rule"), count(2, "rule")),
             ("1 rule".into(), "2 rules".into())
         );
+        assert_eq!(count(0, "entry"), "0 entries");
     }
 }

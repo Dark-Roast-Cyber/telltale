@@ -20,6 +20,7 @@ use crate::cli::Cli;
 use crate::config::{self, MANAGED, Rejection};
 use crate::environment::Environment;
 use crate::events::inert_line;
+use crate::features::show_files;
 use crate::harness::agent_name;
 use crate::ui;
 
@@ -137,7 +138,7 @@ pub(super) fn dialog(draft: &Draft, k: &Kit, layer: &mut Vec<El>) {
             .variant(ButtonVariant::Contrast)
             .on_press(|app: &mut App, tx: &mut Tx| {
                 close(app);
-                app.open("files", tx);
+                show_files(app, None, tx);
             })
             .build(k)
             .key("suppress-files");
@@ -229,6 +230,7 @@ fn submit(app: &mut App, _: &mut Tx) {
         session: draft.session_only.then(|| draft.session.clone()),
         rule: draft.rule.clone(),
     };
+    app.quit_told = false;
     app.save(
         move || add(&cli, &environment, &entry),
         move |app, result, tx| match result {
@@ -251,6 +253,7 @@ fn submit(app: &mut App, _: &mut Tx) {
                 Some(draft) => {
                     draft.saving = false;
                     draft.problem = Some(problem);
+                    app.quit_failed = true;
                 }
                 None => app.fail(problem, tx),
             },

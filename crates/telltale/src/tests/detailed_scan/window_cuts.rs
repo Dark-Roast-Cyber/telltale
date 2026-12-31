@@ -526,8 +526,8 @@ fn a_stored_token_reads_what_is_written_late_with_and_without_parts() {
 #[cfg(feature = "opencode-sqlite")]
 pub(super) struct CommandStore {
     _root: tempfile::TempDir,
-    connection: rusqlite::Connection,
-    source: Source,
+    pub(super) connection: rusqlite::Connection,
+    pub(super) source: Source,
 }
 
 #[cfg(feature = "opencode-sqlite")]
@@ -563,7 +563,7 @@ impl CommandStore {
         self.message(session, seq, time, "assistant", &data.to_string());
     }
 
-    fn message(&self, session: &str, seq: i64, time: i64, kind: &str, data: &str) {
+    pub(super) fn message(&self, session: &str, seq: i64, time: i64, kind: &str, data: &str) {
         self.connection
             .execute(
                 "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)",

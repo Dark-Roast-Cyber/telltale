@@ -1014,6 +1014,19 @@ pub struct ResumePosition {
     pub continue_after: Option<i64>,
 }
 
+impl ResumePosition {
+    /// Before every message, whatever its time: resuming it reads all history, and has
+    /// nothing that the store could have fallen behind.
+    pub(crate) const fn earliest(stream: &'static str) -> Self {
+        Self {
+            stream,
+            checkpoint: i64::MIN,
+            draining: false,
+            continue_after: None,
+        }
+    }
+}
+
 /// Read controls for one acquisition of a resumable source, opaque to
 /// callers. Its adapter builds it from stored positions and interprets it;
 /// callers only schedule windows through its methods.
@@ -1169,6 +1182,12 @@ impl ResumeDescriptor {
     /// A forensic read of the windowed streams from their earliest entry.
     pub fn history(&self) -> SourceRead {
         (self.history)()
+    }
+
+    /// The position before everything of the windowed stream. [`Self::resume`] reads
+    /// from it what [`Self::history`] does.
+    pub fn earliest(&self) -> ResumePosition {
+        ResumePosition::earliest(self.windowed_stream())
     }
 
     /// The read resuming stored positions. Each applies only to its own
@@ -2255,7 +2274,10 @@ pub(crate) fn acquire_opencode_read(
             let session_bound = crate::sources::opencode::bounds::bounds().sessions;
             let mut whole = MAX_CANONICAL_RETAINED_BYTES;
             // Long text of unlisted tools ends no window that holds every row
-            // without it: a session is scored as one.
+            // without it: a session is scored as one. A window of a smaller size
+            // ends before it instead, as the next one has room for it. None can end
+            // inside its first timestamp.
+            let shrunken = window_bytes < MAX_CANONICAL_RETAINED_BYTES;
             let mut text = options.unlisted_text;
             let mut settled = !text;
             let (mut window, window_complete, mut projector, mut sessions, mut retained) = loop {
@@ -2270,6 +2292,8 @@ pub(crate) fn acquire_opencode_read(
                 let mut cut = false;
                 // Rows of the first timestamp that the window has no room for.
                 let mut crowded = false;
+                // It would end inside that timestamp.
+                let mut split = false;
                 let mut sessions = std::collections::BTreeSet::new();
                 for record in &extraction.records {
                     let first_group = Some(record.time_updated) == first_time;
@@ -2295,6 +2319,7 @@ pub(crate) fn acquire_opencode_read(
                         let over = total > MAX_CANONICAL_RETAINED_BYTES;
                         if !window.is_empty() && (!first_group || over && !extraction.parts) {
                             cut = true;
+                            split = first_group;
                             break;
                         }
                         if over {
@@ -2314,7 +2339,8 @@ pub(crate) fn acquire_opencode_read(
                         matches!(outcome, Ok((observations, ..))
                             if observations.iter().any(holds_unlisted_text))
                     };
-                    let retry = (cut || crowded) && (!text || window.iter().any(holds_text));
+                    let passed = crowded || split || cut && !(text && shrunken);
+                    let retry = passed && (!text || window.iter().any(holds_text));
                     settled = !(retry && text);
                     if retry {
                         text = !text;

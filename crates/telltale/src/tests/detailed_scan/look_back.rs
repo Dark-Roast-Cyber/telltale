@@ -17,6 +17,8 @@ struct Host {
     token: Option<ResumeToken>,
     known: BTreeMap<String, String>,
     options: DetailedEvaluationOptions,
+    /// Whether each scan goes on from the text of the token alone.
+    from_text: bool,
 }
 
 impl Host {
@@ -45,6 +47,7 @@ impl Host {
             token: None,
             known: BTreeMap::new(),
             options: DetailedEvaluationOptions::default(),
+            from_text: false,
         }
     }
 
@@ -53,9 +56,13 @@ impl Host {
     }
 
     fn run_with(&self, session: &str, seq: i64, minute: i64, command: &str, output: &str) {
+        self.call("shell", session, seq, minute, command, output);
+    }
+
+    fn call(&self, tool: &str, session: &str, seq: i64, minute: i64, command: &str, output: &str) {
         let time = START + minute * MINUTE + seq;
         let data = serde_json::json!({"time": {"created": time}, "content": [{"type": "tool",
-            "id": format!("call-{seq}"), "name": "shell",
+            "id": format!("call-{seq}"), "name": tool,
             "time": {"created": time, "ran": time, "completed": time},
             "state": {"status": "completed", "input": {"command": command},
                 "content": [{"type": "text", "text": output}]}}]});
@@ -73,7 +80,10 @@ impl Host {
     fn scan(&mut self) -> (Vec<SourceScan>, Vec<String>) {
         let pipeline = Pipeline::builder().build().unwrap();
         let (mut scans, mut new) = (Vec::new(), Vec::new());
-        for _ in 0..8 {
+        for _ in 0..40 {
+            if let Some(token) = self.token.as_mut().filter(|_| self.from_text) {
+                *token = ResumeToken::parse(token.as_str()).unwrap();
+            }
             let scan = pipeline
                 .scan_source_detailed_resuming(&self.source, self.token.as_ref(), &self.options)
                 .unwrap();
@@ -190,6 +200,99 @@ fn a_backlog_read_in_windows_gives_the_actions_of_one_read() {
     assert_eq!(whole.0.len(), 30);
     assert_eq!(in_windows.0, whole.0);
     assert!(in_windows.1 == whole.1, "other keys, rules or severities");
+}
+
+/// The token from which a host reads all, as if the windows before had fitted `bytes`.
+fn earliest(host: &Host, bytes: Option<usize>) -> Option<ResumeToken> {
+    let mut token = ResumeToken::from_earliest(&host.source).unwrap();
+    token.window = canonical_runtime::WindowSize::default().after(bytes);
+    Some(token)
+}
+
+/// A token in memory carries the size that fitted, one from its text does not. The
+/// windows end at other places then, also between the steps of a chain, and the host gets
+/// every action and chain once, under the same keys.
+#[test]
+fn the_window_size_that_a_token_carries_changes_no_action() {
+    let mut host = Host::new();
+    for start in (5..205).step_by(10) {
+        let session = format!("s{start}");
+        host.run(&session, 1, start, HARVEST);
+        host.run(&session, 2, start + 60, UPLOAD);
+    }
+    let mut read = |bytes: Option<usize>, from_text: bool| {
+        host.from_text = from_text;
+        host.token = earliest(&host, bytes);
+        host.known.clear();
+        let (scans, mut new) = host.scan();
+        new.sort();
+        assert_eq!(new.len(), 40);
+        let events = scans.iter().flat_map(|scan| &scan.events);
+        let chains = events.filter(|event| event.rule_ids.iter().any(|id| id == CHAIN));
+        let chains = chains.map(|event| event.session_id.clone());
+        assert_eq!(chains.collect::<BTreeSet<_>>().len(), 20);
+        let sizes = scans.iter().map(|scan| {
+            let token = scan.resume_token().unwrap();
+            token.window.bytes()
+        });
+        (sizes.collect::<Vec<_>>(), new, host.known.clone())
+    };
+    let whole = read(None, false);
+    assert_eq!(whole.0, [None]);
+    let carried = read(Some(1_000), false);
+    // It doubles after the fourth that fits, and the end of a backlog leaves none.
+    assert_eq!(carried.0[..4], [1_000, 1_000, 1_000, 2_000].map(Some));
+    assert_eq!(carried.0.last(), Some(&None));
+    assert_eq!(read(Some(1_000), true).0, [None]);
+    assert_eq!(carried.1, whole.1);
+    assert!(carried.2 == whole.2, "other keys, rules or severities");
+}
+
+/// Long text of a tool that no table lists is left out only where the whole budget has no
+/// room for it. A smaller window ends before it, and the next one has it.
+#[test]
+fn a_carried_window_size_leaves_no_long_text_out() {
+    let mut host = Host::new();
+    for minute in 0..3 {
+        let command = format!("{}; {UPLOAD}", "x ".repeat(28_000));
+        host.call("mcp__synthetic__run", "s", minute, minute, &command, "ok");
+    }
+    let mut read = |bytes| {
+        host.token = earliest(&host, bytes);
+        host.known.clear();
+        let (scans, new) = host.scan();
+        let bounded = scans.iter().map(|scan| scan.bounded_units().len());
+        (scans.len(), new.len(), bounded.sum::<usize>())
+    };
+    assert_eq!(read(None), (1, 3, 0));
+    assert_eq!(read(Some(90_000)), (3, 3, 0));
+}
+
+/// A row without a time is read beside each window, in the room it has. While a scan
+/// lists one, its token carries no size, so that the row gets as much as before.
+#[test]
+fn a_token_carries_no_window_size_beside_rows_without_a_time() {
+    let mut host = Host::new();
+    for minute in 0..20 {
+        host.run("steps", minute, minute, "ls");
+    }
+    host.run(
+        "untimed",
+        1,
+        0,
+        &format!("{UPLOAD} # {}", "a ".repeat(4_000)),
+    );
+    let untimed = "UPDATE session_message SET time_updated = 'x' WHERE session_id = 'untimed'";
+    host.connection.execute(untimed, []).unwrap();
+    host.token = earliest(&host, Some(1_000));
+    let (scans, new) = host.scan();
+    let findings = scans.iter().map(|scan| scan.action_findings.len());
+    assert_eq!(
+        findings.collect::<Vec<_>>(),
+        [0, 1],
+        "no room, then all of it"
+    );
+    assert_eq!(new.len(), 1);
 }
 
 /// Without a token, or without a chain, a scan has what it selected alone.

@@ -392,6 +392,10 @@ locks or writes scan state, so it can run beside a routine scanner and
 repeating it reports again. The stdout summary carries `"history": "all"` with
 the usual window, quarantine and failure counts.
 
+An embedding host reads the same from `ResumeToken::from_earliest`, and then goes on with
+what is new; see [reading a store for the first
+time](embedding.md#reading-a-store-for-the-first-time).
+
 Events are evaluated in session `seq` order. Known gaps: forked
 sessions copy history with the parent's older `time_updated`, reverts delete
 rows, and a clock rollback can hide updates outside the overlap.
@@ -701,7 +705,8 @@ nor installation of a partial baseline is safe; no persisted reconciliation
 redesign is promised by this candidate.
 
 The public embedding facade persists nothing. Without a resume token it reads the
-bounded bootstrap selection; with a host-persisted `ResumeToken` it applies the
+bounded bootstrap selection, and from `ResumeToken::from_earliest` the whole store in
+windows; with a host-persisted `ResumeToken` it applies the
 same incremental read policy as the CLI cursor: overlapping complete tokens
 and strict raw-cut continuation tokens, with the same whole-timestamp-group rule
 rather than ordinary selection overflow. Checkpoint regression is

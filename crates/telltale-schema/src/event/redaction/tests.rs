@@ -345,6 +345,7 @@ mod assignment_scan;
 mod assignments;
 mod cookies;
 mod cover;
+mod curl_passwords;
 mod cut_values;
 mod device_namespace_paths;
 mod drive_and_spaced_paths;
