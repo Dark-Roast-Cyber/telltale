@@ -37,8 +37,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Bound, Range};
 
 use super::cookies::{Cookies, cookies};
+use super::curl_passwords::CurlPasswords;
 use super::declared_values::{is_quote, merged, shows};
 use super::escaped_names::EscapedNames;
+use super::nested_quotes::{NestedQuotes, nested_values};
 use super::{
     EvidenceExcerpt, KeySuffixes, REDACTED_SECRET, REPLACEMENT_MARKERS, TRUNCATED_SUFFIX,
     floor_char_boundary, is_key_byte,
@@ -58,11 +60,14 @@ const MAX_NAME_DISTANCE_BYTES: usize = 128 * 1024;
 /// The most read of a string that no quote closes.
 const MAX_OPEN_BYTES: usize = 4096;
 /// The most values that one with markers in it is compared with.
-const MAX_VALUES_READ: usize = 4096;
+pub(super) const MAX_VALUES_READ: usize = 4096;
 /// The readings of a text before it is left as the other steps made it.
 const MAX_ROUNDS: usize = 4;
 /// The marker of a value where [`REDACTED_SECRET`] has no room.
 const SHORT_MARKER: &str = "[redacted]";
+/// What stands for a password of a `curl`, or a value in nested quotes, where that has no
+/// room either.
+const STARS: &str = "***";
 /// What a value without quotes says when it is none.
 const LITERALS: [&str; 5] = ["null", "true", "false", "none", "undefined"];
 
@@ -72,11 +77,11 @@ pub(super) struct Neighbours<'a> {
     told: OnceCell<Told>,
     /// Those of its lines, once [`Self::values`] read them.
     of_lines: OnceCell<Told>,
-    escaped: OnceCell<(EscapedNames, Cookies)>,
+    escaped: OnceCell<(EscapedNames, Cookies, CurlPasswords, NestedQuotes)>,
 }
 
 /// The values that a neighbour names in a text, each run of whitespace as one blank.
-struct Told {
+pub(super) struct Told {
     values: BTreeSet<String>,
     /// The bytes of the longest.
     longest: usize,
@@ -103,7 +108,10 @@ impl<'a> Neighbours<'a> {
     /// The ranges to cover in `lines`, which the passes made of the text before its
     /// lines were joined or cut.
     pub(super) fn values(&self, lines: &str) -> Vec<Range<usize>> {
-        let values = beside_urls(lines, Tokens::new(lines).values(Some(self)));
+        let mut values = Tokens::new(lines).values(Some(self));
+        values.extend(self.behind_escapes().2.values(lines));
+        values.extend(self.behind_escapes().3.values(lines));
+        let values = beside_urls(lines, values);
         self.of_lines.get_or_init(|| Told::of(lines, &values));
         values
     }
@@ -117,13 +125,25 @@ impl<'a> Neighbours<'a> {
         values
     }
 
-    /// The ranges to cover in the finished `text` of cookies, and those whose names stood
-    /// behind an escape.
+    fn behind_escapes(&self) -> &(EscapedNames, Cookies, CurlPasswords, NestedQuotes) {
+        self.escaped.get_or_init(|| {
+            (
+                EscapedNames::of(self.text),
+                Cookies::of(self.text),
+                CurlPasswords::of(self.text),
+                NestedQuotes::of(self.text),
+            )
+        })
+    }
+
+    /// The ranges to cover in the finished `text` of cookies and of the passwords of a
+    /// `curl`, those in nested quotes, and those whose names stood behind an escape.
     fn escaped(&self, text: &str) -> Vec<Range<usize>> {
-        let read = || (EscapedNames::of(self.text), Cookies::of(self.text));
-        let (names, cookies) = self.escaped.get_or_init(read);
+        let (names, cookies, passwords, nested) = self.behind_escapes();
         let mut found = beside_urls(text, names.values(text));
+        found.extend(beside_urls(text, nested.values(text)));
         found.extend(whole(text, cookies.values(text)));
+        found.extend(whole(text, passwords.values(text)));
         merged(found)
     }
 
@@ -134,7 +154,7 @@ impl<'a> Neighbours<'a> {
 }
 
 impl Told {
-    fn of(text: &str, values: &[Range<usize>]) -> Self {
+    pub(super) fn of(text: &str, values: &[Range<usize>]) -> Self {
         let values: BTreeSet<_> = values
             .iter()
             .map(|value| blanks(&text[value.clone()]))
@@ -144,7 +164,7 @@ impl Told {
     }
 
     /// Whether one of them holds each part of `value` between its markers, in order.
-    fn has_all_of(&self, value: &str) -> bool {
+    pub(super) fn has_all_of(&self, value: &str) -> bool {
         let value = blanks(value);
         let parts: Vec<_> = beside_all_markers(&value).map(str::trim).collect();
         self.values.iter().any(|told| {
@@ -154,6 +174,17 @@ impl Told {
                 found.inspect(|(_, after)| rest = after).is_some()
             })
         })
+    }
+
+    /// [`Self::has_all_of`] for one of many values. `None` where there are too many to
+    /// compare each with all.
+    pub(super) fn has_all_of_few(&self, value: &str) -> Option<bool> {
+        if self.values.len() > MAX_VALUES_READ {
+            return None;
+        }
+        #[cfg(test)]
+        VALUES_COMPARED.with(|read| read.set(read.get() + self.values.len()));
+        Some(self.has_all_of(value))
     }
 
     /// Whether `value`, in which the passes can have put markers, is one of them.
@@ -175,7 +206,7 @@ impl Told {
     }
 
     /// Whether one of them starts with `value`, which was cut off.
-    fn holds_start(&self, value: &str) -> bool {
+    pub(super) fn holds_start(&self, value: &str) -> bool {
         self.from(&blanks(value)).next().is_some()
     }
 
@@ -184,6 +215,12 @@ impl Told {
             .range::<str, _>((Bound::Included(start), Bound::Unbounded))
             .take_while(move |told| told.starts_with(start))
     }
+}
+
+// The values that `Told::has_all_of_few` compared on this thread, for tests.
+#[cfg(test)]
+thread_local! {
+    pub(super) static VALUES_COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The markers in `text`, in one pass.
@@ -230,6 +267,7 @@ pub(super) fn named_values(text: &str, goes_on: &dyn Fn() -> bool) -> Option<Vec
     goes_on().then(|| {
         let mut found = beside_urls(text, found);
         found.extend(whole(text, cookies(text)));
+        found.extend(beside_urls(text, nested_values(text)));
         merged(found)
     })
 }
@@ -291,6 +329,27 @@ pub(super) fn mask_neighbours(
         let Some(masked) = masked else { break };
         found = masked;
     }
+    // A password of a `curl` and a value in nested quotes are masked in a full text too,
+    // where no marker has room.
+    let (_, _, passwords, nested) = source.behind_escapes();
+    let mut left = whole(&found.text, passwords.values(&found.text));
+    left.extend(beside_urls(&found.text, nested.values(&found.text)));
+    let left = merged(left);
+    if !left.is_empty() {
+        let marking = Marking {
+            end: &found,
+            left: OnceCell::new(),
+            again: &again,
+            fit: &fit,
+        };
+        let stars = |span: &Range<usize>| {
+            let stars = &STARS[..span.len().min(STARS.len())];
+            vec![(span.clone(), stars)]
+        };
+        let mut masked = found.clone();
+        marking.add(&left, &stars, &mut Vec::new(), &mut masked);
+        found = masked;
+    }
     found
 }
 
@@ -325,27 +384,34 @@ where
         let (short, long): (Vec<_>, Vec<_>) = spans.into_iter().partition(short);
         let mut kept = Vec::new();
         let mut masked = self.end.clone();
-        self.add(&long, &mut kept, &mut masked);
-        self.add(&short, &mut kept, &mut masked);
+        let markers = |span: &Range<usize>| self.short_markers(span);
+        self.add(&long, &markers, &mut kept, &mut masked);
+        self.add(&short, &markers, &mut kept, &mut masked);
         masked
     }
 
-    /// Add to `kept` each of `spans` that can have a marker, and make `masked` the text
+    /// Add to `kept` what `over` puts on each of `spans` that can have it, and make `masked` the text
     /// with those. Half of them at a time, so that a few that cannot cost little. All of
     /// this is of a text of at most [`super::MAX_INPUT_BYTES`].
-    fn add(&self, spans: &[Range<usize>], kept: &mut Vec<Marker>, masked: &mut EvidenceExcerpt) {
+    fn add(
+        &self,
+        spans: &[Range<usize>],
+        over: &dyn Fn(&Range<usize>) -> Vec<Marker>,
+        kept: &mut Vec<Marker>,
+        masked: &mut EvidenceExcerpt,
+    ) {
         if spans.is_empty() {
             return;
         }
         let mut markers = kept.clone();
-        markers.extend(spans.iter().flat_map(|span| self.short_markers(span)));
+        markers.extend(spans.iter().flat_map(over));
         markers.sort_unstable_by_key(|(span, _)| span.start);
         if let Some(text) = self.marked(&markers) {
             (*kept, *masked) = (markers, text);
         } else if spans.len() > 1 {
             let (first, second) = spans.split_at(spans.len() / 2);
-            self.add(first, kept, masked);
-            self.add(second, kept, masked);
+            self.add(first, over, kept, masked);
+            self.add(second, over, kept, masked);
         }
     }
 
@@ -454,7 +520,7 @@ fn shown(text: &str) -> impl Iterator<Item = char> {
 }
 
 /// The parts of `text` between its markers.
-fn beside_all_markers(text: &str) -> impl Iterator<Item = &str> {
+pub(super) fn beside_all_markers(text: &str) -> impl Iterator<Item = &str> {
     let mut read_to = 0;
     let markers = markers(text).chain(std::iter::once(text.len()..text.len()));
     markers.map(move |marker| {
@@ -1643,7 +1709,7 @@ pub(super) fn starts_url(value: &str) -> bool {
         && value[scheme.len()..].starts_with("://")
 }
 
-fn ends_word(c: char) -> bool {
+pub(super) fn ends_word(c: char) -> bool {
     c.is_whitespace() || ";|&\"'\\`".contains(c)
 }
 

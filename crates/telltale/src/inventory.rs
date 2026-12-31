@@ -14,7 +14,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::{Event, RiskThresholds, Source};
+use crate::{ClientId, Event, RiskThresholds, Source};
 
 pub use telltale_sources::install_inventory::{
     AgentInstallObservation, InstallConfidence, InstallInventoryContext, InstallInventorySnapshot,
@@ -62,22 +62,24 @@ pub fn discover_mcp_scan(
     root: &Path,
     risk_thresholds: RiskThresholds,
 ) -> Result<McpScan, crate::RiskAccountingError> {
-    discover_mcp_scan_with_workspaces(root, &workspace_roots(root), risk_thresholds)
+    discover_mcp_scan_with_workspaces(root, &workspace_roots(root), &[], risk_thresholds)
 }
 
 /// Scan-local acquisition with workspace traversal explicitly scoped by the
 /// caller, independently of the root used to locate user configuration files.
+/// `clients` adds the files of the experimental clients it names.
 #[doc(hidden)]
 pub fn discover_mcp_scan_with_workspaces(
     root: &Path,
     workspace_roots: &[PathBuf],
+    clients: &[ClientId],
     risk_thresholds: RiskThresholds,
 ) -> Result<McpScan, crate::RiskAccountingError> {
     use telltale_detect::mcp::{project_mcp_inventory, project_mcp_inventory_error};
 
     let mut scan = McpScan::default();
     for config in
-        telltale_sources::mcp::acquire_mcp_inventory_with_workspaces(root, workspace_roots)
+        telltale_sources::mcp::acquire_mcp_inventory_for_clients(root, workspace_roots, clients)
     {
         match config.servers {
             Ok(servers) => {

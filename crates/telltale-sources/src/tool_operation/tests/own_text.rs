@@ -59,3 +59,50 @@ fn no_other_argument_takes_the_room_of_a_tools_own_text() {
     assert!(checked > 40, "{checked}");
     assert!(evicted.is_empty(), "{evicted:#?}");
 }
+
+#[test]
+fn antigravity_declares_its_authored_text_arguments() {
+    let expected: &[TextRow] = &[
+        ("run_command", &["CommandLine"], false, false),
+        ("write_file", &["Content"], false, false),
+        ("edit_file", &["Replacement", "Target"], false, false),
+        ("manage_task", &["Input"], false, false),
+        ("schedule", &["Prompt"], false, false),
+        ("invoke_subagent", &["Prompt"], false, false),
+        (
+            "define_subagent",
+            &["SystemPrompt", "system_prompt"],
+            false,
+            false,
+        ),
+        ("swarm", &["brief"], false, false),
+        ("run_workflow", &["Script"], false, false),
+        ("send_message", &["Message"], false, false),
+        ("generate_image", &["Prompt"], false, false),
+        ("write_to_file", &["CodeContent"], false, false),
+        (
+            "replace_file_content",
+            &["ReplacementContent", "TargetContent"],
+            false,
+            false,
+        ),
+    ];
+    assert_eq!(text_rows(antigravity::tools::TOOLS), expected);
+}
+
+#[test]
+fn claude_declares_its_authored_text_arguments() {
+    let expected: &[TextRow] = &[
+        ("Bash", &["command"], false, false),
+        ("PowerShell", &["command"], false, false),
+        ("Monitor", &["command"], false, false),
+        ("Write", &["content"], false, false),
+        ("Edit", &["old_string", "new_string"], false, false),
+        ("NotebookEdit", &["new_source"], false, false),
+        ("Task", &["prompt"], false, false),
+        ("Agent", &["prompt"], false, false),
+        ("SendMessage", &["message"], false, false),
+        ("SubagentHandback", &["message"], false, false),
+    ];
+    assert_eq!(text_rows(claude::tools::TOOLS), expected);
+}

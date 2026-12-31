@@ -237,7 +237,26 @@ mod failure_atomicity;
 mod long_results;
 mod many_sessions;
 mod policy_evaluation;
-pub(super) mod scan_control;
+pub(crate) mod scan_control;
 mod source_domains;
 mod tokenization;
 pub(super) mod unlisted_text;
+
+#[test]
+fn a_window_size_shrinks_at_once_and_grows_after_four_that_fit() {
+    let mut size = WindowSize::default();
+    let mut fits = |used: Option<usize>| {
+        size = size.after(used);
+        size.bytes()
+    };
+    assert_eq!([None; 5].map(&mut fits), [None; 5]);
+    let quarter = Some(MAX_CANONICAL_RETAINED_BYTES / 4);
+    assert_eq!(fits(quarter), quarter);
+    let half = Some(MAX_CANONICAL_RETAINED_BYTES / 2);
+    let grown = [quarter; 4].map(&mut fits);
+    assert_eq!(grown, [quarter, quarter, quarter, half]);
+    // The dense stretch goes on.
+    assert_eq!(fits(quarter), quarter);
+    assert_eq!([quarter; 4].map(&mut fits)[3], half);
+    assert_eq!([half; 4].map(&mut fits), [half, half, half, None]);
+}

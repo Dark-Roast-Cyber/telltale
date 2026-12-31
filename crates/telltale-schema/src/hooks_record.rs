@@ -1112,6 +1112,21 @@ impl HooksEvaluation {
 }
 
 impl HooksDecision {
+    /// What at least counted of the call's score. Under enforcement a host rule, and a
+    /// chain that needs one, can be only recorded (`hooks.harness_protection`).
+    fn least_counted(&self, actions: &[HooksActionEntry]) -> u64 {
+        let counts = |finding: &&ActionRecordFinding| {
+            self.mode != HooksMode::Enforce
+                || (finding.finding_kind != "correlation"
+                    && !finding.detector_id.starts_with(HOOKS_HOST_RULE_ID_PREFIX))
+        };
+        let of = |action: &HooksActionEntry| {
+            let findings = action.record.canonical_findings().iter().filter(counts);
+            findings.filter_map(|f| f.risk_points).map(u64::from).sum()
+        };
+        actions.iter().map(of).max().unwrap_or(0)
+    }
+
     fn validate(
         &self,
         kind: HooksRecordKind,
@@ -1135,11 +1150,12 @@ impl HooksDecision {
                 || !matches!(self.basis, ActionScore | SessionScore | RepeatedDenials)
                 || !evaluation
                     .is_some_and(|evaluation| evaluation.status == HooksEvaluationStatus::Complete)
-                || self.rule_ids.is_empty()
+                // Beside a rule it covers, one can be only recorded
+                // (`hooks.harness_protection`).
                 || self
                     .rule_ids
                     .iter()
-                    .any(|id| id.starts_with(HOOKS_HOST_RULE_ID_PREFIX))
+                    .all(|id| id.starts_with(HOOKS_HOST_RULE_ID_PREFIX))
                 || !valid_grant_reference(grant))
         {
             return Err(INCONSISTENT_GRANT);
@@ -1169,7 +1185,7 @@ impl HooksDecision {
                 || self.verdict == Allow
                 || score == 0
                 || window.score < window.threshold
-                || window.score < score
+                || window.score < self.least_counted(actions)
                 || window.score > expected_after)
         {
             return Err(INCONSISTENT_VERDICT);

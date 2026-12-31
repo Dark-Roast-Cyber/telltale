@@ -55,13 +55,12 @@ impl Known {
 /// The first key segments under one title, in page order. A segment that is
 /// not listed gets a group of its own at the end.
 pub static GROUPS: &[(&str, &[&str])] = &[
-    ("Detection", &["rules", "detections"]),
+    ("Detection", &["detections", "rules"]),
     ("Risk levels", &["risk_thresholds"]),
     ("Events", &["events", "install_inventory"]),
     ("Scanning", &["watch", "scan", "diagnostics"]),
     ("Event log", &["log_rotation"]),
     ("Health alerts", &["operational_alerts"]),
-    ("Hooks", &["hooks"]),
     ("Tokenization", &["tokenization"]),
 ];
 
@@ -70,7 +69,6 @@ const FAILURE: &[(&str, &str)] = &[("allow", "Allow"), ("ask", "Ask"), ("deny", 
 /// In page order within a group.
 #[rustfmt::skip]
 pub static KNOWN: &[Known] = &[
-    common("rules.community", "Community rules", "Also use the community rules that come with Telltale"),
     common("detections.process_chain", "Process chains", "Detect risky programs started one from another"),
     common("detections.related_session_scoring", "Related-step scoring", "Score a session by its strongest group of related steps. Fewer reviews, and a few attacks are missed"),
 
@@ -105,6 +103,7 @@ pub static KNOWN: &[Known] = &[
     common("hooks.ask", "Ask through", "Who asks you about a call").choices(&[("human", "The agent's prompt"), ("model", "The model")]),
     common("hooks.grants.enabled", "Grants", "You can allow a stopped call from the agent"),
     common("hooks.self_protection_rules", "Self protection", "Notice changes to hooks and to Telltale's own files"),
+    common("hooks.harness_protection", "Agent protection", "While enforcing, also stop calls that change an agent's own files or how it is started").choices(&[("monitor", "Only record"), ("standard", "Deny"), ("strict", "Ask and deny")]),
     advanced("hooks.tamper_prevention.enabled", "Tamper prevention", "Policies and overrides cannot weaken self protection"),
     advanced("hooks.grants.covers", "Calls you can allow", "").choices(&[("ask_and_deny", "Asked and denied"), ("ask", "Asked only")]),
     advanced("hooks.on_error", "Hook fails", "When Telltale itself has an error").choices(FAILURE),

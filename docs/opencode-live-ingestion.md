@@ -392,6 +392,10 @@ locks or writes scan state, so it can run beside a routine scanner and
 repeating it reports again. The stdout summary carries `"history": "all"` with
 the usual window, quarantine and failure counts.
 
+An embedding host reads the same from `ResumeToken::from_earliest`, and then goes on with
+what is new; see [reading a store for the first
+time](embedding.md#reading-a-store-for-the-first-time).
+
 Events are evaluated in session `seq` order. Known gaps: forked
 sessions copy history with the parent's older `time_updated`, reverts delete
 rows, and a clock rollback can hide updates outside the overlap.
@@ -435,14 +439,29 @@ fit ordinary structured bounds. No patch parser or execution claim is introduced
 OpenCode v2 stores get the same 65,536-byte budget for these exact argument
 fields: `shell`/`bash` `command`, `patch`/`apply_patch` `patchText`, `write`
 `content`, `edit` `oldString`/`newString`, `execute` `code` and
-`subagent`/`task` `prompt`. A tool that no table lists, such as an MCP server's,
-gets it for every string argument that is not nested in another. A `shell` or `bash` command's `command.text` carries
+`subagent`/`task` `prompt`. A tool that OpenCode's table does not list, such as an MCP
+server's, gets it for every string argument that is not nested in another. A `shell` or `bash` command's `command.text` carries
 the whole command, so a rule can match text at its end. For v2 results:
 - all-text results are joined into one text;
 - error results are their message text, with the reported error type kept as
   `tool.error_type`;
 - `data:` file URIs keep only their media type, with the dropped length as
   `tool.result.omitted_bytes`.
+
+The `code` of `execute` is JavaScript that calls other tools, and is never run or
+evaluated. OpenCode stores no entry of their own for those calls. Read of it are the
+commands of `shell` calls, as `tools.shell({ command: … })`, also with `tools?.shell` or
+`tools["shell"]`, where each is written out as one string or as a text in an
+`// @input:` block. No rule sees a command that the script puts together, takes from a
+variable or a template with values, or writes in brackets, one in an object that
+something is spread into after it, or one of a `shell` that the script takes out of
+`tools` and calls under a name of its own. Nor are the files read that a script writes.
+The command of a script that writes out exactly one is evaluated as a direct call's is,
+and of several each by itself. A script whose brackets or strings do not close is
+evaluated as command text. At v2.6.6 a script can call `shell` only with the
+`full_codemode` setting (read from its source:
+[shell](https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/shell.ts#L936-L950),
+[input blocks](https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/codemode/input-blocks.ts)).
 
 v2 `read`, `write` and `edit` paths become `resource.path`. A command duplicated
 in arguments and `command.text` fits up to roughly 32 KB within the
@@ -686,7 +705,8 @@ nor installation of a partial baseline is safe; no persisted reconciliation
 redesign is promised by this candidate.
 
 The public embedding facade persists nothing. Without a resume token it reads the
-bounded bootstrap selection; with a host-persisted `ResumeToken` it applies the
+bounded bootstrap selection, and from `ResumeToken::from_earliest` the whole store in
+windows; with a host-persisted `ResumeToken` it applies the
 same incremental read policy as the CLI cursor: overlapping complete tokens
 and strict raw-cut continuation tokens, with the same whole-timestamp-group rule
 rather than ordinary selection overflow. Checkpoint regression is

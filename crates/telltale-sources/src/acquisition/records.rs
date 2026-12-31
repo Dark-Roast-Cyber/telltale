@@ -42,6 +42,7 @@ use super::{
     unit_tool_calls,
 };
 use crate::source_read::{Cut, HeldValues, SourceReadError, each_jsonl_value, limit_error};
+use crate::sources::antigravity::native::AntigravityRecord;
 use crate::sources::claude::native::ClaudeNativeRecord;
 use crate::sources::codex::native::CodexNativeRecord;
 use crate::sources::envelope::native::EnvelopeRecord;
@@ -290,6 +291,30 @@ impl NativeRecord for PiNativeRecord {
             add_code(&mut self.contained, UNUSABLE_RECORD_ID);
         }
         forgotten
+    }
+}
+
+impl NativeRecord for AntigravityRecord {
+    fn facts(&self) -> RecordFacts<'_> {
+        RecordFacts {
+            session_id: Some(&self.session_id),
+            attestation: &self.attestation,
+            source_sequence: self.source_sequence,
+            kind: self.accounting_kind(),
+            returned: false,
+            tool_names: self.accounting_tool_names(),
+            timestamp: self.timestamp.as_deref(),
+            texts: &self.contribution_strings,
+            contained: self.contained,
+        }
+    }
+
+    fn injected(&self) -> Option<InjectedText> {
+        self.injected
+    }
+
+    fn native_id(&self) -> String {
+        self.native_id.clone().unwrap_or_default()
     }
 }
 

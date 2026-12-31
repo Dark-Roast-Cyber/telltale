@@ -544,3 +544,56 @@ fn a_control_character_hides_no_host() {
         }
     });
 }
+
+/// Older versions wrote the argv of a `shell` call as JSON text. It is a command as
+/// that of a `local_shell` call is, as long as the record has room for both.
+#[test]
+fn an_argv_in_json_text_is_a_command_beside_the_text() {
+    let read = |source: &Source, arguments: Value| {
+        let mut record = call("shell", &arguments);
+        record["payload"]["call_id"] = json!("call-a");
+        let batch = acquire(source, &[meta(), record]).unwrap();
+        assert!(batch.quarantined.is_empty() && batch.bounded.is_empty());
+        let observation = &batch.observations[0];
+        let ObservationBody::Tool(tool) = observation.body() else {
+            panic!("tool")
+        };
+        assert_eq!(
+            tool.arguments(),
+            Some(&JsonValue::string(arguments.to_string()))
+        );
+        let provenance = observation.fact_metadata().get("command.text");
+        let provenance = provenance.map(|fact| fact.provenance());
+        let command = observation.facets().get("command.text");
+        (command.map(|command| command.value().clone()), provenance)
+    };
+    each(|source| {
+        // A word with a quote is in double quotes, so that sanitizing sees where a
+        // secret in it ends. A script given to a shell is a command by itself.
+        let lines = "true\n".repeat(20);
+        for (argv, command) in [
+            (json!(["bash", "-lc", "a='b' c"]), "a='b' c"),
+            (json!(["/bin/sh", "-c", lines]), lines.as_str()),
+            (json!(["printf", "%s", "a b"]), "printf %s 'a b'"),
+            (
+                json!(["sudo", "sh", "-c", "a='b \"$c\"' `d`"]),
+                r#"sudo sh -c "a='b \"\$c\"' \`d\`""#,
+            ),
+        ] {
+            let read = read(source, json!({"command": argv}));
+            let command = JsonValue::string(command);
+            assert_eq!(read, (Some(command), Some(FactProvenance::Derived)));
+        }
+        // Without room for both, rules read the text, and nothing counts as left out.
+        let long = "true; ".repeat(8_000);
+        for argv in [
+            json!(["bash", "-lc", long]),
+            json!([1, "ls"]),
+            json!([]),
+            // Nor where sanitizing could lose the end of a value.
+            json!(["sudo", "sh", "-c", lines]),
+        ] {
+            assert_eq!(read(source, json!({"command": argv})), (None, None));
+        }
+    });
+}

@@ -416,7 +416,7 @@ fn a_projection_past_its_budget_with_no_time_left_before_the_deadline_gets_on_un
             tool_name: "Bash".to_owned(),
             input: json!({"command": "ls", "d": "d".repeat(400_000)}),
         };
-        let projected = crate::hooks::projection::project(&call.input).unwrap();
+        let projected = crate::hooks::projection::project(&call.input, &[]).unwrap();
         assert!(projected.past_budget);
         let mut session = runtime.open(&ctx).unwrap();
         let id = RequestIdentity::next(&mut session, &call);
@@ -478,7 +478,7 @@ fn a_call_evaluated_before_the_deadline_keeps_its_verdict_after_it() {
     let call = ToolCall {
         tool_use_id: Some("toolu_1".to_owned()),
         tool_name: "Bash".to_owned(),
-        input: json!({"command": "rm -f ~/.claude/settings.json"}),
+        input: json!({"command": "rm -rf ~/.config/telltale"}),
     };
     let mut session = runtime.open(&ctx).unwrap();
     let id = RequestIdentity::next(&mut session, &call);
@@ -553,12 +553,14 @@ fn a_call_that_counts_nowhere_still_moves_the_windows_clock() {
         },
         risk_second: 1060,
         rule_ids: Vec::new(),
+        counting_rules: Vec::new(),
         categories: Vec::new(),
         telltale: Vec::new(),
         session_before: 0,
         denied_before: 0,
         action_score: 55,
         promotion_score: 55,
+        recorded_score: 55,
         counted: policy::Counted {
             action: 55,
             session: 0,
@@ -684,7 +686,7 @@ fn work_beside_a_call_does_not_hold_it() {
 fn a_comparison_that_ends_too_late_tells_nothing() {
     let member = "password: ordinary\n".repeat(12_000);
     let input = json!({"payload": member, "note": "x"});
-    let projected = crate::hooks::projection::project(&input).unwrap();
+    let projected = crate::hooks::projection::project(&input, &[]).unwrap();
     let wanted: BTreeSet<usize> = (0..projected.variants.len()).collect();
     let comparisons = Comparisons::default();
     let told = |time| {

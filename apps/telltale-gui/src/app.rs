@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,7 +19,7 @@ use crate::cli::{Cancel, Catalog, Cli, Output};
 use crate::config;
 use crate::environment::Environment;
 use crate::events::{self, Batch, Events};
-use crate::features::{FEATURES, Feature, Group, Pages};
+use crate::features::{FEATURES, Feature, Group, Pages, enter_typed, show_refused, tell_refused};
 use crate::jobs::{Jobs, Load};
 use crate::monitor::{Monitor, MonitorState};
 use crate::ui;
@@ -33,6 +33,25 @@ const SIDEBAR_WIDTHS: [f32; 2] = [180.0, 300.0];
 const SAVE_WAIT: Duration = Duration::from_secs(10);
 /// A `telltale` that ignores being stopped is ended after two more seconds.
 const QUIT_WAIT: Duration = Duration::from_secs(14);
+
+/// Stops a build without Rune's feature `native-file-dialog`, which is not one
+/// of its defaults: no file dialog would open.
+const _: fn() -> rune::FileDialogs = rune::FileDialogs::native;
+
+/// What to say when a file dialog fails with Rune's `error`: nothing when the
+/// button was pressed twice and the first dialog is still there.
+fn no_dialog(error: &str) -> Option<String> {
+    if error.contains("already open") {
+        return None;
+    }
+    // On Linux the dialog belongs to the desktop, which can lack one.
+    let hint = if error.contains("no XDG desktop portal") {
+        ". Install one, such as xdg-desktop-portal-gtk."
+    } else {
+        ""
+    };
+    Some(format!("The file dialog failed: {error}{hint}"))
+}
 
 /// What a confirmed question does.
 pub type Action = Rc<dyn Fn(&mut App, &mut Tx)>;
@@ -68,6 +87,8 @@ pub struct App {
     pub events: Events,
     pub monitor: Monitor,
     pub scanning: bool,
+    /// Why the last scan of this app failed.
+    pub scan_problem: Option<String>,
     /// The last scan was started with the keyboard.
     scanned_by_keys: bool,
     /// The monitor starts again once it has stopped.
@@ -90,6 +111,13 @@ pub struct App {
     /// Ends every `telltale` command.
     stop: Cancel,
     quitting: Option<QuitCleanup>,
+    /// The user wants to quit, and changes are still being saved.
+    quit_waits: bool,
+    /// Something failed during that wait.
+    pub quit_failed: bool,
+    /// The user was told that quitting waits, or what it would lose, so asking
+    /// again quits. Another change unsets it.
+    pub quit_told: bool,
 }
 
 impl App {
@@ -107,6 +135,7 @@ impl App {
             events: Events::default(),
             monitor: Monitor::default(),
             scanning: false,
+            scan_problem: None,
             scanned_by_keys: false,
             restarting: false,
             unsaved: None,
@@ -122,6 +151,9 @@ impl App {
             saving: Cell::default(),
             stop,
             quitting: None,
+            quit_waits: false,
+            quit_failed: false,
+            quit_told: false,
         }
     }
 
@@ -171,12 +203,17 @@ impl App {
         self.spawn(work, move |app, result, tx| {
             // First, so that a save it starts is counted before this ends.
             done(app, result, tx);
-            app.saving.update(|jobs| jobs - 1);
             // A page opened meanwhile may have read the old configuration.
             if app.current != page {
                 app.refresh(tx);
             }
+            app.saving.update(|jobs| jobs - 1);
+            events::check_config(app);
         });
+    }
+
+    pub fn is_saving(&self) -> bool {
+        self.saving.get() > 0
     }
 
     /// Runs a `telltale` command, then `done` with its result. Without an
@@ -229,13 +266,44 @@ impl App {
 
     /// Shows a failure for a few seconds.
     pub fn fail(&mut self, message: impl Into<String>, tx: &mut Tx) {
+        self.quit_failed = true;
         self.show_notice(message.into(), true, tx);
+    }
+
+    /// The path chosen in a file dialog. Says so when the dialog failed, and
+    /// nothing when the user cancelled it.
+    pub fn picked(&mut self, answer: rune::FileDialogResult, tx: &mut Tx) -> Option<PathBuf> {
+        answer.unwrap_or_else(|error| {
+            if let Some(message) = no_dialog(&error.to_string()) {
+                self.fail(message, tx);
+            }
+            None
+        })
+    }
+
+    /// Opens a web page.
+    pub fn browse(&mut self, url: &str, tx: &mut Tx) {
+        if tx.open_url(url).is_err() {
+            self.fail("The web page could not be opened.", tx);
+        }
+    }
+
+    /// Shows a file or a folder where it is.
+    pub fn reveal(&mut self, path: &Path, tx: &mut Tx) {
+        if tx.reveal_path(path).is_err() {
+            self.fail("The folder could not be shown.", tx);
+        }
     }
 
     fn show_notice(&mut self, text: String, error: bool, tx: &mut Tx) {
         let until = tx.clock() + NOTICE_SECONDS;
         // It can quote a file name or another program's message.
-        let text = events::inert_line(&text.replace('\n', " "));
+        let text = text.replace('\n', " ");
+        let text = if error {
+            ui::plain(&text)
+        } else {
+            events::inert_line(&text)
+        };
         self.last_notice.0 += 1;
         self.notice = Some(Notice {
             id: self.last_notice,
@@ -253,8 +321,13 @@ impl App {
     /// Does `then`, which drops unsaved changes; asks first when there are
     /// some.
     pub fn leave(&mut self, tx: &mut Tx, then: impl Fn(&mut App, &mut Tx) + 'static) {
+        let refused = enter_typed(self);
         let Some(name) = &self.unsaved else {
-            return then(self, tx);
+            then(self, tx);
+            for key in refused {
+                tell_refused(self, &key, tx);
+            }
+            return;
         };
         self.ask(Confirm {
             title: "Discard changes?".into(),
@@ -275,22 +348,6 @@ impl App {
             .value
             .as_ref()
             .is_none_or(|catalog| feature.requires.iter().all(|command| catalog.has(command)))
-    }
-
-    pub fn is_hidden(&self, id: &str) -> bool {
-        self.prefs
-            .get::<Vec<String>>("hidden_pages")
-            .is_some_and(|hidden| hidden.iter().any(|other| other == id))
-    }
-
-    /// Shows or hides a page in the sidebar.
-    pub fn set_hidden(&mut self, id: &str, hide: bool) {
-        let mut hidden: Vec<String> = self.prefs.get("hidden_pages").unwrap_or_default();
-        hidden.retain(|other| other != id);
-        if hide {
-            hidden.push(id.to_owned());
-        }
-        let _ = self.prefs.set("hidden_pages", &hidden);
     }
 
     fn feature(&self) -> &'static Feature {
@@ -330,6 +387,7 @@ impl App {
     }
 
     fn load_catalog(&mut self) {
+        events::check_config(self);
         let ticket = self.catalog.begin();
         self.run(["commands"], move |app, output, tx| {
             let result = output.and_then(Output::json);
@@ -394,6 +452,8 @@ impl App {
             return;
         }
         if let Some(cli) = self.cli.clone() {
+            // It scans first, which takes the place of the scan that failed.
+            self.scan_problem = None;
             let linked = self
                 .catalog
                 .value
@@ -429,17 +489,41 @@ impl App {
         }
         self.scanning = true;
         self.scanned_by_keys = tx.by_keys();
-        self.notify("Scanning…", tx);
         self.run(
             ["scan", "--once", "--summary", "counts"],
             |app, output, tx| {
                 app.scanning = false;
-                match output.and_then(Output::text) {
-                    Ok(_) => app.notify("Scan finished.", tx),
-                    Err(error) => app.fail(ui::plain(&error), tx),
+                // After a first scan that failed, the button is in another place.
+                if tx.focused() == Some("scan-now") {
+                    tx.focus_when_shown("scan-now", app.scanned_by_keys);
+                }
+                let summary = output.and_then(Output::text);
+                if let Ok(summary) = &summary {
+                    app.events.scanned(summary);
+                }
+                app.scan_problem = summary.err();
+                // The configuration can be what failed, or be mended.
+                events::load_rules(app);
+                if app.scan_problem.is_some() || app.events.refused().is_some() {
+                    events::check_config(app);
+                }
+                match app.scan_problem.clone() {
+                    _ if app.shows_overview() => {}
+                    None => app.notify("Scan finished.", tx),
+                    Some(error) => app.fail(error, tx),
                 }
             },
         );
+    }
+
+    pub fn is_open(&self, feature: &Feature) -> bool {
+        self.current == feature.id
+    }
+
+    /// Whether the page is open that says itself how scans and live monitoring
+    /// do.
+    pub fn shows_overview(&self) -> bool {
+        self.is_open(FEATURES[0])
     }
 }
 
@@ -474,6 +558,17 @@ fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
         app.notice = None;
         changed = true;
     }
+    // What a dialog asks may be another change.
+    if app.quit_waits && app.saving.get() == 0 && app.confirm.is_none() {
+        (app.quit_waits, app.quit_told) = (false, false);
+        if show_refused(app, tx) || app.quit_failed {
+            app.quit_told = true;
+        } else {
+            // There may be a draft by now, or a value that is being typed.
+            quit(app, tx);
+        }
+        changed = true;
+    }
     if app.quitting.is_some() && app.saving.get() == 0 {
         app.stop.cancel();
     }
@@ -489,22 +584,46 @@ fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
 /// Closing the window quits. Without a window nothing would call [`poll`],
 /// which ends the wait for running work.
 fn on_close_request(app: &mut App, tx: &mut Tx) -> CloseResponse {
-    app.leave(tx, |_, tx| tx.quit());
+    quit(app, tx);
     CloseResponse::Defer
 }
 
+/// Quits unless something would be lost: `Tx::quit` itself does not ask.
+fn quit(app: &mut App, tx: &mut Tx) {
+    if on_quit_request(app, tx) == QuitResponse::Quit {
+        tx.quit();
+    }
+}
+
+/// A change that is being saved can still be refused, and only a window can say
+/// so. Asked a second time, the app quits; [`on_quit`] lets saves finish.
 fn on_quit_request(app: &mut App, tx: &mut Tx) -> QuitResponse {
-    if app.unsaved.is_none() {
+    enter_typed(app);
+    if app.unsaved.is_some() {
+        // The answer decides, and may be no.
+        app.quit_waits = false;
+        app.leave(tx, quit);
+        return QuitResponse::Defer;
+    }
+    if app.quit_told {
         return QuitResponse::Quit;
     }
-    app.leave(tx, |_, tx| tx.quit());
-    QuitResponse::Defer
+    if app.saving.get() > 0 {
+        (app.quit_waits, app.quit_failed, app.quit_told) = (true, false, true);
+        app.notify("Saving your changes, then quitting.", tx);
+        return QuitResponse::Defer;
+    }
+    if show_refused(app, tx) {
+        app.quit_told = true;
+        return QuitResponse::Defer;
+    }
+    QuitResponse::Quit
 }
 
 /// Stops every child; [`poll`] ends the quit once they have ended and the
 /// changes under way are saved.
 fn on_quit(app: &mut App, cleanup: QuitCleanup, _: &mut Tx) {
-    app.restarting = false;
+    (app.restarting, app.quit_waits) = (false, false);
     let watching = app.monitor.is_on() || app.monitor.state == MonitorState::Stopping;
     app.monitor.stop();
     if app.working.get() == 0 && !watching {
@@ -542,7 +661,7 @@ fn shown(app: &App) -> impl Iterator<Item = &'static Feature> {
     FEATURES
         .iter()
         .copied()
-        .filter(|feature| app.available(feature) && !app.is_hidden(feature.id))
+        .filter(|feature| app.available(feature))
 }
 
 fn sidebar(app: &App, k: &Kit) -> El {
@@ -560,7 +679,7 @@ fn sidebar(app: &App, k: &Kit) -> El {
             if let Some(count) = feature.badge.and_then(|badge| badge(app)) {
                 row = row.detail(count);
             }
-            sidebar = sidebar.child(row.build(k).key(feature.id));
+            sidebar = sidebar.child(ui::focus_mark(k, row.build(k)).key(feature.id));
         }
     }
     sidebar.footer(monitor_switch(app, k)).build(k)
@@ -578,24 +697,21 @@ fn monitor_switch(app: &App, k: &Kit) -> El {
     let mut switch = Switch::new(app.monitor.is_on() || app.restarting)
         .key("monitor-switch")
         .label("Live monitoring")
-        .hide_label()
-        .track_on_color(k.c.icon_accent);
+        .hide_label();
     if app.cli.is_some() && app.monitor.state != MonitorState::Stopping {
         switch = switch.on_toggle(App::toggle_monitor);
     }
     let mut switch = switch.build(k);
     let status = match &app.monitor.state {
         MonitorState::Failed(reason) if !app.restarting => {
-            // Said, not shown.
+            // Said, not shown: Overview has the reason and what to do.
             switch = switch.description(ui::plain(reason));
             Link::new(status)
                 .font(k.ty.small)
                 .variant(LinkVariant::Danger)
                 .truncate()
-                .on_press(ask_about_monitor)
+                .on_press(|app: &mut App, tx: &mut Tx| app.open(FEATURES[0].id, tx))
                 .build(k)
-                .role("button")
-                .radius(k.radius.sm)
                 .key("monitor-problem")
         }
         _ => ui::small(k, status).truncate(),
@@ -609,31 +725,6 @@ fn monitor_switch(app: &App, k: &Kit) -> El {
         .center_y()
         .child(caption)
         .child(switch)
-}
-
-/// Says why live monitoring stopped, and offers what can be done about it.
-fn ask_about_monitor(app: &mut App, _: &mut Tx) {
-    let MonitorState::Failed(reason) = &app.monitor.state else {
-        return;
-    };
-    let about_config = ui::is_about_config(reason);
-    app.ask(Confirm {
-        title: "Live monitoring stopped".into(),
-        body: ui::plain(reason),
-        action: if about_config {
-            "Open config files".into()
-        } else {
-            "Try again".into()
-        },
-        danger: false,
-        run: Rc::new(move |app, tx| {
-            if about_config {
-                app.open("files", tx);
-            } else {
-                app.start_monitor();
-            }
-        }),
-    });
 }
 
 /// The sidebar as it is drawn and dragged: larger text needs a wider one.
@@ -662,7 +753,9 @@ impl App {
         tx.open_file(
             rune::FileDialogOptions::default(),
             |app: &mut App, answer, tx| {
-                let Ok(Some(path)) = answer else { return };
+                let Some(path) = app.picked(answer, tx) else {
+                    return;
+                };
                 if Cli::locate(Some(&path)).is_none() {
                     app.fail("That file is not a program.", tx);
                     return;
@@ -737,6 +830,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         .toolbar(toolbar)
         .titlebar_inset(cx.titlebar_inset())
         .main_min_width(420.0)
+        .flat_main(true)
         .reduced_motion(cx.is_reduced_motion())
         .build(k);
     rune_kit::root(shell, layer)
@@ -902,9 +996,122 @@ pub mod testing {
         runtime.frame(0.1);
     }
 
+    /// The key of what has the focus.
+    #[cfg(unix)]
+    pub fn focused(runtime: &rune::Runtime<App>) -> Option<String> {
+        let elements = runtime.elements();
+        elements.iter().find(|at| at.focused)?.key.clone()
+    }
+
+    /// Every text of the window, in its order.
+    pub fn says(runtime: &rune::Runtime<App>) -> String {
+        let elements = runtime.elements();
+        let texts = elements.iter().filter(|at| !at.exiting);
+        let texts: Vec<_> = texts.filter_map(|at| at.text.clone()).collect();
+        texts.join(" | ")
+    }
+
+    /// Asks to quit, and whether the app does.
+    #[cfg(unix)]
+    pub fn quits(runtime: &mut rune::Runtime<App>) -> bool {
+        runtime.update(quit);
+        runtime.frame(0.1);
+        has_quit(runtime)
+    }
+
+    /// Whether the app has quit since the last call.
+    pub fn has_quit(runtime: &mut rune::Runtime<App>) -> bool {
+        runtime.take_shell_request() == Some(rune::Shell::Quit)
+    }
+
     /// [`settle`] until no job is left.
     pub fn settle_all(runtime: &mut rune::Runtime<App>) {
         settle(runtime, |app| app.working.get() == 0);
+    }
+
+    /// Rune draws no ring in lists, and its element tree does not have one, so
+    /// this looks at what is painted.
+    fn shows_focus(runtime: &rune::Runtime<App>) -> bool {
+        let ring = crate::ui::kit(true).c.border_focus;
+        let ring = [ring.r, ring.g, ring.b].map(rune::theme::srgb_encode);
+        let is_ring = |drawn: [f32; 4]| drawn.iter().zip(ring).all(|(a, b)| (a - b).abs() < 1e-3);
+        let mut drawn = runtime.instances().iter();
+        drawn.any(|instance| is_ring(instance.border))
+    }
+
+    #[test]
+    fn the_keyboard_focus_is_seen_in_every_list() {
+        use crate::events::testing::{batch, detection, id};
+        let root = tempfile::tempdir().unwrap();
+        // Joined as the app does, whose rows are named by their path.
+        let folder = root.path().join("config/telltale").join("settings.d");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("10-mine.yaml");
+        std::fs::write(&file, "{}\n").unwrap();
+        let mut runtime = runtime(app(root.path(), Some("/no/such/telltale")));
+        runtime.update(|app, tx| {
+            let hour = time::Duration::hours(1);
+            let found = ["one", "two"].map(|name| detection(name, "high", hour, |_| {}));
+            app.receive(batch(found.into()), tx);
+        });
+        let file = format!("file-{}", file.display());
+        for (page, row) in [
+            ("findings", id("one")),
+            ("files", file),
+            ("overview", "findings".to_owned()),
+        ] {
+            runtime.update(|app, tx| match page {
+                "files" => crate::features::show_files(app, None, tx),
+                _ => app.open(page, tx),
+            });
+            settle_all(&mut runtime);
+            runtime.frame(1.0);
+            assert!(!shows_focus(&runtime), "{page} without focus");
+            runtime.update(|_, tx| tx.focus(row.as_str(), true));
+            runtime.frame(2.0);
+            runtime.frame(3.0);
+            assert!(shows_focus(&runtime), "{row} on {page}");
+            runtime.update(|_, tx| tx.blur());
+            runtime.frame(4.0);
+        }
+    }
+
+    /// The color around the message that the configuration does not load.
+    #[cfg(unix)]
+    #[test]
+    fn a_broken_configuration_looks_the_same_on_every_page() {
+        let root = tempfile::tempdir().unwrap();
+        let program = root.path().join("telltale");
+        let invalid = r#"{"configuration":{"valid":false},"harnesses":[],"evaluator":"config_invalid","telemetry":{}}"#;
+        let answers = format!(
+            "#!/bin/sh\n\
+             [ \"$*\" = 'hooks status --json' ] && {{ echo '{invalid}'; exit; }}\n\
+             echo 'invalid risk thresholds: low=90' >&2; exit 1\n"
+        );
+        script(&program, &answers);
+        let mut runtime = runtime(app(root.path(), program.to_str()));
+        let danger = crate::ui::kit(true).c.danger;
+        for page in ["rules", "settings", "hooks", "files"] {
+            runtime.update(|app, tx| match page {
+                "files" => crate::features::show_files(app, None, tx),
+                _ => app.open(page, tx),
+            });
+            settle_all(&mut runtime);
+            for step in 1..=10 {
+                runtime.frame(1.0 + f64::from(step) * 0.2);
+            }
+            let elements = runtime.elements();
+            let shown = |words: &str| {
+                let mut titles = elements.iter();
+                titles.find(|at| at.text.as_deref() == Some(words) && !at.exiting)
+            };
+            let title = shown(crate::ui::CONFIG_PROBLEM).unwrap_or_else(|| panic!("on {page}"));
+            assert!(shown("Invalid risk thresholds: low=90").is_some(), "{page}");
+            let around = std::iter::successors(title.parent, |&at| elements[at].parent);
+            let edge = around.map(|at| elements[at].border_color).find_map(|it| it);
+            assert_eq!(edge, Some(danger.border), "{page}");
+            look::check(&mut runtime, "config-problem");
+        }
     }
 
     #[test]
@@ -952,39 +1159,30 @@ pub mod testing {
     }
 
     #[test]
-    fn why_monitoring_stopped_can_be_read_without_a_pointer() {
-        use rune::Key;
-        let refused = "invalid rule document 'deployment:rules.d/a.yaml:0': not a rule";
-        let cases = [
-            (refused, "rules.d/a.yaml: not a rule", "files"),
-            (
-                "telltale did not start: x",
-                "Telltale did not start: x",
-                "overview",
-            ),
-        ];
-        for (reason, told, page) in cases {
-            let root = tempfile::tempdir().unwrap();
-            let mut runtime = runtime(app(root.path(), Some("/no/such/telltale")));
-            runtime.update(|app, _| app.monitor.state = MonitorState::Failed(reason.into()));
-            runtime.frame(1.0);
-            let find = |runtime: &rune::Runtime<App>, key: &str| {
-                let mut elements = runtime.elements().into_iter();
-                elements.find(|element| element.key.as_deref() == Some(key))
-            };
-            let switch = find(&runtime, "monitor-switch").unwrap();
-            assert_eq!(switch.description.as_deref(), Some(told));
-            runtime.focus_by_role("button", "Stopped with an error");
-            assert!(find(&runtime, "monitor-problem").unwrap().focused);
-            runtime.key(Key::Enter.into());
-            look::check(&mut runtime, "confirm-go");
-            let elements = runtime.elements();
-            assert!(elements.iter().any(|e| e.text.as_deref() == Some(told)));
-            runtime.click("confirm-go");
-            assert_eq!(runtime.state.current, page);
-            let tried_again = !matches!(runtime.state.monitor.state, MonitorState::Failed(_));
-            assert_eq!(tried_again, page == "overview");
-        }
+    fn why_monitoring_stopped_is_said_and_leads_to_the_overview() {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = runtime(app(root.path(), Some("/no/such/telltale")));
+        let reason = "Telltale did not start: x";
+        runtime.update(|app, _| {
+            app.current = "rules";
+            app.events.ready = true;
+            app.monitor.state = MonitorState::Failed(reason.into());
+        });
+        runtime.frame(1.0);
+        let elements = runtime.elements();
+        let mut keys = elements.iter();
+        let switch = keys.find(|at| at.key.as_deref() == Some("monitor-switch"));
+        let told = switch.unwrap().description.as_deref();
+        assert_eq!(told, Some("Telltale did not start: x"));
+        runtime.focus_by_role("link", "Stopped with an error");
+        runtime.key(rune::Key::Enter.into());
+        runtime.frame(2.0);
+        assert_eq!(runtime.state.current, "overview");
+        settle_all(&mut runtime);
+        look::check(&mut runtime, "problem");
+        runtime.click("overview-again");
+        let again = !matches!(runtime.state.monitor.state, MonitorState::Failed(_));
+        assert!(again);
     }
 
     #[test]
@@ -1004,6 +1202,30 @@ pub mod testing {
         look::check(&mut runtime, "confirm-go");
         runtime.update(|app, _| (app.cli, app.confirm) = (None, None));
         look::check(&mut runtime, "choose-program");
+    }
+
+    #[test]
+    fn a_file_dialog_that_fails_says_why_and_a_cancelled_or_second_one_does_not() {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = runtime(app(root.path(), None));
+        runtime.click("choose-program");
+        runtime.resolve_file_dialog(None).unwrap();
+        assert!(runtime.state.notice.is_none());
+
+        runtime.click("choose-program");
+        runtime.refuse_file_dialog("a file dialog is already open");
+        assert!(runtime.state.notice.is_none());
+
+        runtime.click("choose-program");
+        runtime.refuse_file_dialog("no XDG desktop portal FileChooser is available");
+        look::check(&mut runtime, "notice");
+        let elements = runtime.elements();
+        let mut texts = elements.iter().filter_map(|e| e.text.as_deref());
+        assert!(texts.any(|text| text.ends_with("Install one, such as xdg-desktop-portal-gtk.")));
+        assert_eq!(
+            no_dialog("file dialog portal timed out").unwrap(),
+            "The file dialog failed: file dialog portal timed out"
+        );
     }
 
     /// Every file below `folder` with its contents.
@@ -1026,7 +1248,7 @@ pub mod testing {
     fn looking_at_every_page_changes_none_of_telltales_files() {
         let program = PathBuf::from(std::env::var_os("TELLTALE_BIN").unwrap());
         let cli = Cli::new(&program);
-        let scan = cli.run(["scan", "--once"], &Cancel::default()).unwrap();
+        let scan = cli.run(["scan", "--once"]).unwrap();
         assert_eq!(scan.code, Some(0), "{}", scan.stderr);
         let environment = Environment::from_process();
         let log = environment.log_path.clone();
@@ -1068,7 +1290,7 @@ pub mod testing {
         runtime.update(|app, _| {
             app.run(["30"], |_, _, _| {});
             let cli = app.cli.clone().unwrap();
-            let sleep = move |time| cli.run([time], &Cancel::default()).unwrap().code;
+            let sleep = move |time| cli.run([time]).unwrap().code;
             let read = sleep.clone();
             app.spawn(move || read("31"), |_, _, _| {});
             app.save(
@@ -1127,15 +1349,23 @@ pub mod testing {
         assert!(app.notice.is_some());
     }
 
+    /// Earlier versions could hide pages, and had two that are gone.
     #[test]
-    fn hiding_a_page_is_remembered_and_undone() {
+    fn preferences_of_an_earlier_version_hide_nothing() {
         let root = tempfile::tempdir().unwrap();
-        let mut app = app(root.path(), None);
-        app.set_hidden("rules", true);
-        app.set_hidden("rules", true);
-        assert!(app.is_hidden("rules") && !shown(&app).any(|feature| feature.id == "rules"));
-        app.set_hidden("rules", false);
-        assert!(!app.is_hidden("rules"));
+        let file = root.path().join("prefs.json");
+        let saved = r#"{"hidden_pages": ["overview", "findings", "rules", "files", "commands"],
+            "page": "commands", "appearance": "dark"}"#;
+        std::fs::write(&file, saved).unwrap();
+        let mut app = app(root.path(), Some("/no/such/telltale"));
+        app.prefs = Prefs::at(file);
+        assert!(matches!(saved_scheme(&app.prefs), ColorScheme::Dark));
+        assert_eq!(shown(&app).count(), FEATURES.len());
+        let mut runtime = runtime(app);
+        for gone in ["commands", "files"] {
+            runtime.update(|app, tx| app.open(gone, tx));
+            assert!(runtime.find("page-overview").is_some());
+        }
     }
 
     #[test]
@@ -1162,10 +1392,145 @@ pub mod testing {
         let tx = &mut Tx::default();
         assert_eq!(on_close_request(&mut app, tx), CloseResponse::Defer);
         assert!(app.confirm.is_none());
+        app.saving.set(1);
+        assert_eq!(on_close_request(&mut app, tx), CloseResponse::Defer);
+        assert!(app.quit_waits, "a save can still be refused");
         app.unsaved = Some("a.yaml".into());
         assert_eq!(on_close_request(&mut app, tx), CloseResponse::Defer);
         assert_eq!(on_quit_request(&mut app, tx), QuitResponse::Defer);
-        assert!(app.confirm.is_some());
+        assert!(app.confirm.take().is_some());
+        app.saving.set(0);
+        app.quit_waits = true;
+        poll(&mut app, 0.0, tx);
+        assert!(app.confirm.is_some(), "the draft was made during the wait");
+    }
+
+    /// Every order of what can happen between asking to quit and quitting.
+    #[test]
+    fn quitting_loses_nothing_without_a_word() {
+        for (steps, ends) in [
+            ("quit", "quit"),
+            ("save quit", "waits"),
+            ("save quit saved", "quit"),
+            ("save quit quit", "quit"),
+            ("save quit failed saved", "stays"),
+            // Another message takes the place of the one about the failure.
+            ("save save quit failed note saved saved", "stays"),
+            ("save quit failed saved quit", "quit"),
+            ("draft quit", "asks"),
+            ("draft quit cancel", "stays"),
+            ("draft quit discard", "quit"),
+            ("draft save quit discard", "waits"),
+            ("draft save quit discard saved", "quit"),
+            ("draft save quit discard failed saved", "stays"),
+            ("save quit draft saved", "asks"),
+            ("save quit draft saved cancel", "stays"),
+            ("save quit draft saved discard", "quit"),
+            ("save quit draft quit", "asks"),
+            ("save quit draft quit cancel saved", "stays"),
+            ("save quit draft quit discard", "quit"),
+            // A dialog that was open already is answered first.
+            ("save quit draft ask saved", "asks"),
+            ("save quit draft ask saved discard", "quit"),
+            ("save quit ask saved cancel", "quit"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let mut runtime = runtime(app(root.path(), None));
+            let mut quit_by_itself = false;
+            for step in steps.split(' ') {
+                assert!(!quit_by_itself, "{steps}: before {step}");
+                runtime.update(|app, tx| match step {
+                    "save" => app.saving.update(|jobs| jobs + 1),
+                    "saved" => app.saving.update(|jobs| jobs - 1),
+                    "failed" => app.fail("It failed", tx),
+                    "note" => app.notify("Saved.", tx),
+                    "draft" => app.unsaved = Some("a.yaml".into()),
+                    "ask" => app.leave(tx, |_, _| {}),
+                    "cancel" => app.confirm = None,
+                    "discard" => {
+                        let confirm = app.confirm.take().expect(steps);
+                        (confirm.run)(app, tx);
+                    }
+                    _ => quit(app, tx),
+                });
+                if step == "ask" && runtime.state.confirm.is_none() {
+                    runtime.update(|app, _| ask_something(app));
+                }
+                runtime.update(|app, tx| {
+                    poll(app, 0.0, tx);
+                });
+                quit_by_itself = has_quit(&mut runtime);
+            }
+            let app = &runtime.state;
+            let state = match (quit_by_itself, app.confirm.is_some(), app.quit_waits) {
+                (true, ..) => "quit",
+                (_, true, _) => "asks",
+                (.., true) => "waits",
+                _ => "stays",
+            };
+            assert_eq!(state, ends, "{steps}");
+        }
+    }
+
+    fn ask_something(app: &mut App) {
+        app.ask(Confirm {
+            title: "Turn it off?".into(),
+            body: String::new(),
+            action: "Turn off".into(),
+            danger: false,
+            run: Rc::new(|_, _| {}),
+        });
+    }
+
+    /// In a narrow window the list goes away when one of it opens.
+    #[cfg(unix)]
+    #[test]
+    fn the_focus_goes_to_what_opens_and_back_to_its_row() {
+        use crate::events::testing::{batch, detection, id};
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("config/telltale/settings.d");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("10-mine.yaml");
+        std::fs::write(&file, "{}\n").unwrap();
+        let program = root.path().join("telltale");
+        let answers = r#"#!/bin/sh
+case "$1 $2" in
+"rules catalog") echo '{"entries": [{"id": "a.b", "title": "B", "category": null,
+  "severity": null, "session_score": 30, "enabled": true, "package_id": null}]}' ;;
+"rules list") printf 'a.b\t-\t-\t30\ttrue\t[s]\t\tatomic\tcore\n' ;;
+esac
+"#;
+        script(&program, answers);
+        let mut runtime = runtime(app(root.path(), program.to_str()));
+        runtime.set_viewport((720.0, 720.0), 1.0);
+        runtime.update(|app, tx| {
+            let found = detection("one", "high", time::Duration::hours(1), |_| {});
+            app.receive(batch(vec![found]), tx);
+        });
+        let file = format!("file-{}", file.display());
+        for (page, row, close) in [
+            ("findings", id("one"), "finding-close"),
+            ("rules", "rule-a.b".to_owned(), "rule-close"),
+            ("files", file, "file-back"),
+        ] {
+            runtime.update(|app, tx| match page {
+                "files" => crate::features::show_files(app, None, tx),
+                _ => app.open(page, tx),
+            });
+            settle_all(&mut runtime);
+            runtime.frame(1.0);
+            runtime.click(&row);
+            settle_all(&mut runtime);
+            for step in 1..=10 {
+                runtime.frame(1.0 + f64::from(step) * 0.2);
+            }
+            assert_eq!(focused(&runtime).as_deref(), Some(close), "{page}");
+            runtime.click(close);
+            for step in 1..=10 {
+                runtime.frame(4.0 + f64::from(step) * 0.2);
+            }
+            assert_eq!(focused(&runtime), Some(row), "{page}");
+        }
     }
 
     fn copy(feature: &Feature) -> Feature {

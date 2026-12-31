@@ -321,8 +321,10 @@ with those of `telltale scan`.
    same way each time: tokens and source-bound keys rest on the exact path.
 3. **Check the rules.** Where a stored token was made with another semantic identity,
    plan a second reading; see [replacing rule content](#replacing-rule-content).
-4. **Scan** each source with `scan_source_resuming_controlled`, the stored token or
-   `None`, and a deadline. Session files take no token and are read whole.
+4. **Scan** each source with `scan_source_resuming_controlled`, the stored token, and a
+   deadline. Without a stored token take `ResumeToken::from_earliest(&source)`, or `None`
+   to begin with [the newest messages](#reading-a-store-for-the-first-time) only. Session
+   files take no token and are read whole.
 5. **On a failure**, store nothing and keep the token. `retry()` says when to scan again.
    After `ResumeRegressed`, scan without the token and report a gap. A scan that was
    [interrupted](#bounded-work) is no failure: store what it has, and give the source
@@ -421,7 +423,13 @@ second detector or an Event 3 conversion loop.
   leaves out of a session's total, so that repeats count once. The option changes the
   action findings and, with `process_chain`, the session's process-chain events: each
   repeat it reports is one more event with the full score of its rule. Other session events
-  and the session's rule score do not change. There is no custom process pack, process-rule YAML, baseline, general cursor, or event
+  and the session's rule score do not change.
+  `set_apart` names rules that a host records and does not act on. They match, score and
+  complete chains as before. `ActionFinding::remainder` then says what an action comes to
+  without them: its score, the repeated part of it, and the rules and chains left out. A
+  chain that such a rule completed is reported again, as a repeat, for a later action that
+  completes it without the rule, and the semantic identity depends on the names. An empty
+  set changes nothing. There is no custom process pack, process-rule YAML, baseline, general cursor, or event
   allowlist API; rule policy controls rule enablement, not event allowlisting.
 
 ### Bounded work
@@ -650,7 +658,8 @@ the floors.
 
 A record, an OpenCode message or a source over its canonical retention is read
 again with less of its calls' values, those of the largest records first: the
-long text of tools that no table lists, and then more where that is not enough.
+long text of tools that the client's table does not list, and then more where that
+is not enough.
 Each replacement is recorded and reported as a `BoundedUnit`, and only a record that
 still does not fit is quarantined (`unbounded_value`).
 
@@ -663,18 +672,27 @@ still does not fit is quarantined (`unbounded_value`).
   The whole source is re-evaluated on every scan, so throttle rescans of large,
   growing sources.
 - Memory is not bounded by these limits, except that at most 4,096 sessions of a
-  source are [evaluated](#busy-sources). Peak RSS was about 15 times the source
-  size on one synthetic workload (939 MiB for a 64 MiB source) and about 35
-  times on one where every call matches (1.9 GB for a 51 MiB source of 150,000
-  calls). A 63 MiB source made of long calls of listed tools peaked at 1.7 GB;
-  long text of other tools took less. A pipeline evaluates the sources of one
-  call one after another, so these peaks add up only across calls a host runs at
-  once. Peak memory varies with record count and projected text. Measure representative sources
-  and budget for concurrent scans, or schedule large sources one at a time.
-  Standalone `scan` and `watch` can defer JSONL
-  sources over a configured file size
-  ([`scan.max_source_bytes`](install.md#source-admission)). Embedders can
-  choose which sources they pass to the pipeline.
+  source are [evaluated](#busy-sources). It follows the number of records and calls more
+  than the size: many tiny ones take the most. Peaks on synthetic files:
+
+  | File | Scan | `read_session_records` |
+  | --- | --- | --- |
+  | 64 MiB, one ordinary workload | 939 MiB, about 15 times its size | |
+  | 63 MiB, long calls of listed tools | 1.7 GB | |
+  | 51 MiB, 150,000 calls that all match | 1.9 GB, about 35 times | |
+  | 120 MiB, 919,271 messages of one letter | 2.6 GB, about 20 times | 4.0 GB, about 30 times |
+  | 120 MiB, 40 tiny tool calls in each line, 2.3 million in all | 8.9 GB, about 70 times | 12.4 GB, about 100 times |
+  | 130 MiB, the same lines, read [in parts](#large-files) | 0.41 GB | |
+
+  The last three were measured on 2026-12-30, one run each. The files are made up, and
+  nothing says that no other file takes more.
+- To limit memory, set `PipelineBuilder::max_source_bytes`: a scan does not read a larger
+  session file, which then fails with `BoundedSourceRead(LimitExceeded)`. That also leaves
+  out files over 128 MiB, which take less. To read untrusted files of any shape, scan in a
+  process of its own with a memory limit, so that only this process ends. A pipeline
+  evaluates the sources of one call one after another, so peaks add up only across calls
+  that a host runs at once. The CLI can defer JSONL sources over a configured size
+  ([`scan.max_source_bytes`](install.md#source-admission)).
 - A session's Event 3 detection event must still serialize within 1 MiB
   (`EVENT3_MAX_INPUT_BYTES`). It carries two evidence items per retained match.
   When they do not fit, the event keeps every timeline anchor and the evidence
@@ -709,8 +727,8 @@ What differs from a smaller file:
   [charges](#busy-sources) per MiB read, so that its last records are evaluated
   like its first. The other bounds stay at those of 64 MiB. Actions take from this
   work while the file is read, so if it runs out, the rules read fewer calls than in
-  a smaller file with the same records. The calls not read are
-  reported.
+  a smaller file with the same records. The calls not read are reported, and are
+  still [read for their actions](#busy-sources) within bounds of their own.
 - What was read is evaluated also when the rest of the file was not. `quarantined()`
   then ends with `source_ceiling_exceeded` (everything from this position on was not
   read) or `source_read_interrupted` (reading failed at this position). That entry is
@@ -768,7 +786,10 @@ What differs from a smaller file:
   there are calls that were not read for process chains. The last file is the
   slowest known, not an upper limit. On a busy machine the same file took up to 1.7
   times as long. Allow 2 GiB for the default limit. Nothing checks how much memory
-  is free.
+  is free. The table is from before calls had [work of their own](#busy-sources) for
+  their actions. For six other files, of 200 MiB and dense enough to use up their work,
+  that changed CPU time by between 5% less and 29% more, and peak memory hardly. These
+  were one run each.
 - Evidence and context are kept while the file is read only where they may be
   shown. Once more than 65,536 calls or messages match, a match in the middle of
   the file can turn out to be a step of a chain only after its text was let go.
@@ -780,7 +801,8 @@ What differs from a smaller file:
 A source can match more often than its retained items and compatibility text
 hold, such as a session of a few hundred downloads. Passing those bounds limits
 only what it shows: rules, scores, chains and which actions matched still come
-from every observation. A source within them is unchanged.
+from every observation. A source within them is unchanged. Evaluation work is a
+bound of its own: past it, scores and chains can lack observations, as told below.
 
 - Evidence: 1,024 matched fields per MiB read (at most 65,536) keep their
   evidence and timeline anchor. A match counts every field it matched in, two
@@ -797,8 +819,11 @@ from every observation. A source within them is unchanged.
   `evidence_omitted`, which counts evidence items;
   `omissions().evidence_matches` counts matches. `completion` stays `Complete`.
 - Actions: up to 65,536 keep their record, chosen the same way, and a kept
-  action keeps the records of the actions that support it.
-  `omissions().action_records` counts the others, and
+  action keeps the records of the actions that support it. Where all of them and
+  what the source holds take too much memory together, those that contribute least
+  are left out. A supporting action can be without its record where that costs more
+  than the action's own work, or where a [large file](#large-files) kept no text of it.
+  `omissions().action_records` counts all that are left out, and
   `VisibilityLimit::ActionRecordsOmitted` (`action_records_omitted`) marks the
   scan. Once excerpts and context reach 64 MiB, or 4 MiB per MiB read if that is
   more, further records have neither and count as
@@ -819,15 +844,28 @@ from every observation. A source within them is unchanged.
   read, further calls are reported as not evaluated.
 - Evaluation work: every step of an evaluation is charged for the text it reads,
   and a source has an allowance of 256 MiB of such charges per MiB read. Past it,
-  scoring goes on with as much again. Excerpts, context and actions are given up
-  first: actions are then read only for the calls chosen as above, the ones that
-  contribute most first, on a quarter of the allowance that is kept for
-  reporting. The others that a rule matched are counted as omitted records.
-  `omissions().unread_observations` counts every observation whose actions were
-  not read, matched or not, and makes `coverage()` `Partial`: an action that no
-  session rule matches, or a chain of actions through them, can be missing
-  without another count. No finding keeps a replay identity, because a call that
-  was not read could repeat it.
+  scoring goes on with as much again. Reading an observation for its actions and
+  building its record then has work of its own, by its size and by how many patterns
+  the rules have and what those can read of it. So what other calls cost does not
+  decide whether a call is read, nor, in a source of up to 128 MiB, whether a chain of
+  actions finds its steps. Records first give up their context, then their excerpts,
+  in a larger file both at once. These share a quarter of the allowance that is kept
+  for reporting; `omissions().shortened_action_records` counts those that lost
+  something by it. An observation that costs more than its own work is not read.
+  Measured were nested, quoted and commented commands and scripts of many, with the
+  bundled rules, with 100 rules on commands and with a single one: none needed more
+  than about two thirds of it.
+  `omissions().unread_observations` counts every observation that was not read,
+  matched or not, and makes `coverage()` `Partial`: an action that no session
+  rule matches, or a chain of actions through it, can be missing without another count.
+  No finding keeps a replay identity then, because a call that was not read could
+  repeat it.
+- Files over 128 MiB: each call has work of its own for its actions there too, and
+  what [is held of such a file](#source-size) bounds its records as before. Following
+  chains from call to call has a bound that all calls of a session share. Calls past it
+  count as not read and have no record. The session rules have half the allowance per
+  byte that a file of up to 64 MiB has, so of dense content they read fewer calls. Those
+  are listed in `quarantined()`, and are still read for their actions.
 - Observations not evaluated: when scoring needs still more, the source is
   partial instead of lost. What was scored is reported, a score can then be lower
   than the whole session would give, and linked chains may be missing. Each
@@ -835,7 +873,7 @@ from every observation. A source within them is unchanged.
   code `evaluation_capacity_exceeded`, and `coverage()` is `Partial`. A few
   observations with costly text cannot use up what the others need: together they
   get at most half of the second allowance.
-- Long text of tools that no table lists: a source that holds arguments of such
+- Long text of tools that the client's table does not list: a source that holds arguments of such
   tools over 4 KiB and has no room to evaluate them is evaluated without them,
   and only that second reading is reported, so they cost no other call its
   evaluation. Each such call is a `BoundedUnit`: the rest of it was evaluated. An
@@ -860,8 +898,19 @@ from every observation. A source within them is unchanged.
 - An OpenCode window that is too dense is first read in smaller windows, which
   show everything. Only the smallest one is limited this way.
 
-A source that runs out can take up to about two and a half times the processor
-time of its allowance. Telltale Hooks does not use the second allowance, and takes no
+What a source that runs out can cost is bounded: twice its allowance for scoring, a
+quarter for reporting, and the work that observations have of their own. That grows
+with the bytes they hold, counting 64 more for each observation, and with the number of
+rule patterns, where one on commands counts three times and one with an exclusion twice
+as much. A file over 128 MiB counts 64 more for each observation once again, for its
+chains, and for each record. With the bundled rules this work is about 2.5 times the
+allowance of as many bytes read. In a source of up to 64 MiB the densest file measured
+may so use about 7.6 times its allowance in all. The allowance of a larger one grows
+less than its size, to half as much per byte from 128 MiB on, so the same work is a
+larger multiple of it. Files made to be costly, all under 64 MiB, used about three times
+their allowance, and four times with 50 rules more. What session
+rules read of a command beside its text is not charged, and grows with its length alone.
+Telltale Hooks does not use the second allowance, and takes no
 verdict from a window that leaves out process chains or action records: such a
 call is retried with less history and then in pieces, as before.
 
@@ -1098,6 +1147,9 @@ Three scores exist and must stay distinct: native finding risk
   comment or a here-document. The profile notes below say when that is so. A
   `delivery_key` also holds `semantic_identity`, which every new profile changes, so
   this matters only to a host that compares replay identities itself.
+- It goes by the call as read without what the client's tool table declares, except for
+  a call that holds others and gives no text of its own, such as Codex's
+  `multi_tool_use.parallel`: there it covers the calls held, in their order.
 - Only what was read is compared. An action keeps its replay identity where part of
   the source was left out: older sessions past the limit, observations passed over, the
   unread end of a file, or rows outside a store window. A candidate there with the same
@@ -1209,11 +1261,12 @@ either:
 - Session files are read whole each time, so the new rules see all of them. A resume
   token stays valid and goes on where it was: the new rules see nothing older than its
   ten-minute overlap, and nothing in the scan says so. Store `identity()` of the
-  provenance beside each token. Where it differs, scan the store a second time from no
-  token until `backlog_unfinished()` is `false`, with a position of its own, and keep the
-  old token for what is new. Do not drop the old one: what was written since could be
-  missed. The second scan begins with the newest 5,000 messages of the store; new rules
-  do not reach older ones.
+  provenance beside each token. Where it differs, scan the store a second time from
+  `ResumeToken::from_earliest` until a scan was not interrupted and its
+  `backlog_unfinished()` is `false`, with a position of its own, and keep the old token for what is new. Do not drop the old one: what was
+  written since could be missed. The second reading takes in the whole store; from no
+  token it would begin with the newest 5,000 messages, and the new rules would not reach
+  older ones.
 
 The builder takes the CLI's rule content tiers as text and resolves them with
 the same code, so a fleet that runs both can give them the same tuning. In
@@ -1466,10 +1519,14 @@ hashed paths; the two share only a name.
 source, in store order. It is read-only: no scanner state, checkpoint, or event
 is written.
 
+A page of a JSONL source can take more memory than a scan of it, 12.4 GB for a 120 MiB file
+of tiny tool calls ([source size](#source-size)), which a lower `max_source_bytes` or a
+process of its own with a memory limit bounds.
+
 A `SessionRecord` has `ordinal`, terminal `session_id`, `occurred_at` (source
 time only, never the read time), `kind` (`user_message`, `assistant_message`,
 `tool_call`, `tool_result`, `other`), terminal `tool_name`, redacted `text`,
-`truncated`, `imported`, `injected`, and `record_key`.
+`truncated`, `imported`, `injected`, `output_in_user_message`, and `record_key`.
 
 `SessionRecordOptions`, `SessionRecordContent` and `SessionRecordText` are
 `#[non_exhaustive]`: start from `SessionRecordOptions::default()` or
@@ -1484,7 +1541,7 @@ then set fields.
 | `max_records` | 256 | 1..=4,096 |
 | `max_record_bytes` | 4,096 | 64..=4,096; validated in both modes, applied only with `Bounded` |
 | `max_total_bytes` | 256 KiB | `max_record_bytes`..=4 MiB; a page always holds its first record |
-| `max_source_bytes` | 128 MiB | 1..=128 MiB; a JSONL or log source is read whole for every page, so memory follows the source's size, as for a scan (more than twice its size in some files) |
+| `max_source_bytes` | 128 MiB | 1..=128 MiB; a JSONL or log source is read whole for every page, so memory follows what the source holds, as for a scan ([up to about 100 times its size](#source-size) in a file made of tiny calls) |
 | `after_ordinal`, `after_record_key` | none | the key requires the ordinal |
 | `since`, `until` | none | RFC 3339, `since` inclusive, `until` exclusive; records without a source time are left out when either is set |
 | `session_id` | none | the raw id, or the one that records, events and actions report, which is a hash unless the raw id is at most 128 lowercase letters, digits, `_`, `-`, `.` and `:` and holds nothing like a credential; text in the form of such a hash (`[session:<64 hex digits>]`) is always taken as one; required for `opencode.sqlite` and `openclaw.sqlite` |
@@ -1571,6 +1628,13 @@ that also holds command output a harness stores as a user record: for Claude
 `<local-command-stderr>` and `<task-notification>`, for Codex
 `<user_shell_command>`. The rule recognizes what the harness writes: a line
 that opens with one of those tags, or a tag with its closing tag later.
+Such a record has `output_in_user_message()` true. Words the user typed in the same
+message are in its text too and are not told apart from the output, so a caller that
+sends tool results but must not send prompts holds back the whole record. Do not look for
+the tag in the text instead: a cut can remove it. False does not prove that a result holds
+no typed words: a harness can write the user's answer to a question or a refusal into the
+result of the tool. A message with a tag behind words on its line and no closing tag is a
+`user_message`, with the output in it.
 Kinds follow the record shapes each harness writes. Text shaped to pass as a
 prompt and a record shape no harness writes are read as the kind they claim, as a scan reads them, and redacted like any other text. `record_key` is a SHA-256
 over kind, tool name, the text redacted at 4,096 bytes, `occurred_at`, and
@@ -1739,9 +1803,10 @@ replaced before redaction. A tool argument string over 4 KiB is kept whole,
 up to 64 KiB for the call, where the client's tool table declares it as
 authored text: shell commands, patches, written and replaced file text,
 notebook and script source, and prompts and messages to other agents. So are the
-words of a completed Codex command. A tool no table lists, such as an MCP
-server's, has every string argument kept that way, since its argument names say
-nothing certain about what they hold. Any
+words of a completed Codex command. A tool the client's table does not list, such
+as a plugin's or an MCP server's, has every string argument kept that way, since
+its argument names say nothing certain about what they hold. That another client
+has a tool of that name changes nothing. Any
 other argument string over 4 KiB is replaced, also text nested inside an
 argument (OpenClaw's `edits` array). A tool result over 64 KiB of text is
 replaced; rules read [lines from both ends of it](rule-format.md#long-results).
@@ -2131,7 +2196,8 @@ moving that checkpoint. Sources without history to resume from, and every JSONL
 source, return `None`.
 
 - Start with a scan by this method (or `scan_source_resuming_controlled`) and
-  `None`. A token from `scan_sources_detailed`, `scan_root_detailed` or their
+  `ResumeToken::from_earliest(&source)`, or `None` for the newest messages only; see
+  [reading a store for the first time](#reading-a-store-for-the-first-time). A token from `scan_sources_detailed`, `scan_root_detailed` or their
   controlled forms can be past messages that were not evaluated.
 - A host that keeps no token calls `scan_sources_detailed`. A first scan by this method
   can end before the newest messages, and only its token reads them.
@@ -2182,10 +2248,13 @@ source, return `None`.
   authorization: supplied cuts never remove row/byte admission caps, whole
   timestamp-group boundaries or checkpoint regression checks.
 - A store in which every `time_updated` is negative has no checkpoint. A scan that reads
-  such a store to its end has no failure and no token: scan again without one. If its
-  first window is cut, `backlog_unfinished()` is `true` and the token continues in the
-  same process, but `ResumeToken::parse` rejects its text. OpenCode does not write such
-  times.
+  all of such a store has no failure. From the [earliest
+  token](#reading-a-store-for-the-first-time) it gives that token back, and otherwise none:
+  scan again as you did. After a
+  window that is cut at a negative time, `backlog_unfinished()` is `true` and the token
+  continues in the same process, but `ResumeToken::parse` rejects its text.
+  `resume_token_to_store` then gives the earliest token, so a host that ends there begins again.
+  OpenCode does not write such times.
 - Complete tokens and older drain-token replays read from
   the checkpoint minus a fixed ten-minute overlap, the same policy as the CLI
   cursor. Cut tokens instead use strict raw-cut continuation as described
@@ -2197,7 +2266,9 @@ source, return `None`.
   had. A host that uses `check_delivered` delivers only what is new, also a chain on a call
   it knows.
   Process-chain findings come from the selected calls alone, and their
-  `timeline_index` counts only those.
+  `timeline_index` counts only those. So a repeat that one window would leave out can be
+  reported after a cut, and a process chain with calls on both sides of a cut can be
+  missed.
   The rest of the scan, such as counts, quarantined units and the next token, says
   nothing of the earlier calls. A scan without a token does not look back, nor does the
   first one with a token from before parts were read (`session_message:`). The
@@ -2212,7 +2283,7 @@ source, return `None`.
   | `failure().acquisition_error()` | Cause | Host action |
   | --- | --- | --- |
   | `BoundedSourceRead(LimitExceeded)` | In a store without a `session_part` table, one whole `time_updated` group cannot fit a bounded window (ordinary larger selections return cut windows instead; with the table, the messages that do not fit are quarantined and passed), or a read over the store's admission bounds: a selected cell or column name over 8 MiB (a message `data` cell over it is quarantined instead), or more than 128 MiB or 100,000 selected rows. | Do not advance the token. A tokenless bootstrap may abandon unevaluated history; it does not guarantee that an oversized group or row becomes readable. This recovery is for resumed reads only: a source read without a token, such as a JSONL or log source over its read limits, fails the same way again until it shrinks. |
-  | `ResumeRegressed` (`resume_regressed`) | No message or part with an integer `time_updated` at or after the token's checkpoint remains: a restored or replaced database, or newest rows deleted (ordinary session deletion or undo can do this) | Recover the source snapshot, or explicitly accept bounded tokenless rebaselining and its history gap; `check_delivered` recognizes repeats. |
+  | `ResumeRegressed` (`resume_regressed`) | No message or part with an integer `time_updated` at or after the token's checkpoint remains: a restored or replaced database, or newest rows deleted (ordinary session deletion or undo can do this) | Recover the source snapshot, read the store [from its earliest message](#reading-a-store-for-the-first-time), or explicitly accept bounded tokenless rebaselining and its history gap; `check_delivered` recognizes repeats. |
 
   Not detected: a replaced store whose newest row is at or after the checkpoint,
   and a clock rollback while rows at or after that checkpoint remain. Rows
@@ -2238,6 +2309,41 @@ Finish the drain with the new reader before downgrading, or restore a coordinate
 earlier source/state/token snapshot (and matching accepted output). Dropping the
 token and bootstrapping is not an overlap-safe rollback. See the
 [migration guide](migrations/0.7.0.md#opencode-v2-changes-after-rc2).
+
+#### Reading a store for the first time
+
+A scan without a token begins with the newest 5,000 messages. Later scans go on from there
+and never read the older ones. `ResumeToken::from_earliest(&source)` gives a token from
+before the first message. Scan from it, and go on with the returned tokens until a scan was
+not interrupted and its `backlog_unfinished()` is `false`: together these scans read all
+that the store holds. Look at `interruption()` too: a first scan that was interrupted has
+read nothing for good, and its `backlog_unfinished()` is `false` as well.
+
+- The first pass reads the whole store, one window for each scan, the oldest messages
+  first. A synthetic store of 60,000 messages (365 MB) took one minute in 21 windows with
+  the bundled rules, and 4.5 minutes in 988 windows with a rule that matches every message,
+  each at a peak of at most 170 MB. These are single runs of a release build. The newest messages come last. A host that wants these at once keeps two positions: one from a scan without a token for what
+  is new, and one from the earliest message for the rest. `check_delivered` recognizes
+  what both find.
+- Go on with the `ResumeToken` value that the scan returned. In memory it also holds the
+  size of the window that fitted, so the next scan does not search for one again. Its text
+  does not hold that, nor does what `resume_token_to_store` gives. Where many
+  messages match, a pass from the text each time took ten times as long in one run. The
+  size moves the places where windows end. So a pass with it and one without can differ in
+  long text that is left out because a window costs more than one scan may spend, which
+  `bounded_units()` lists, and in process chains near a cut.
+- Expect findings from old sessions. Their event times are those of the messages.
+- Store the token after each window, as always. A host that ends goes on from there. A
+  scan that was interrupted gives back the token it began with. Give it more time.
+- A store without messages gives the same token again, without a failure. So does one in
+  which every `time_updated` is negative, if one window reads all of it.
+- `ResumeRegressed` cannot come from this token, only from those after it. After one, this
+  token reads again all that the store now holds, without the gap that a scan without a
+  token can leave.
+- A window that fails as `LimitExceeded` (see the table above) stops the pass at that
+  place. What is newer is then found only by a scan without a token.
+- It is `None` for a source without tokens, such as a session file, which is read whole
+  each time. A release without `from_earliest` rejects its text.
 
 #### Positions and the clock
 
@@ -2514,7 +2620,7 @@ Items behind optional features are classified in
 | `DetailedEvaluationOptions` | Context, linked download score and process-chain options. |
 | `ContextOptions` | Same-pass context neighbors; see [same-pass context](#same-pass-context). |
 | `DEFAULT_ACTION_DOWNLOAD_LINK_SCORE` | The canonical linked download score, 50. |
-| `ResumeToken` | Opaque resume position; see [resuming OpenCode scans](#resuming-opencode-scans). |
+| `ResumeToken` | Opaque resume position; see [resuming OpenCode scans](#resuming-opencode-scans). `from_earliest` gives the one to [read a whole store](#reading-a-store-for-the-first-time) from. |
 | `ResumeTokenError` | A persisted token that does not parse. |
 | `ScanControl` | Optional deadline and cancellation flag for the `*_controlled` scans; see [bounded work](#bounded-work). |
 | `ScanStop` | Why a controlled scan stopped: cancelled or deadline exceeded. |
@@ -2551,6 +2657,7 @@ Items behind optional features are classified in
 | `ActionCoordinate` | The action group's coordinate. |
 | `CanonicalActionFinding` | A native finding behind an action. |
 | `ActionContribution` | One contribution to the promotion score. |
+| `ActionRemainder` | What an action comes to without the rules a host set apart. |
 | `ActionEvidence` | One redacted evidence excerpt; see [evidence](#evidence). |
 | `ActionContextEntry` | One same-pass context neighbor. |
 | `ActionContextKind` | User message, assistant message or tool call. |
@@ -2583,7 +2690,7 @@ Items behind optional features are classified in
 | `SessionRecordOptions` | Session, cursor, bounds and content. |
 | `SessionRecordContent` | Which text a page carries. |
 | `SessionRecordPage` | One page and its cursor. |
-| `SessionRecord` | One record. |
+| `SessionRecord` | One record. `output_in_user_message()` marks a tool result that is a user message. |
 | `SessionRecordKind` | What a record is. |
 | `SessionRecordInjection` | How a user message is known to be the harness's own text. |
 | `SessionRecordText` | How much of each record's text a page returns: cut to a size, or whole. |

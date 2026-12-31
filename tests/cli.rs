@@ -819,6 +819,8 @@ mod many_sessions;
 mod migration;
 #[path = "cli/unread_sources.rs"]
 mod unread_sources;
+#[path = "cli/wrapped_commands.rs"]
+mod wrapped_commands;
 
 #[path = "cli/opencode_large_output.rs"]
 mod opencode_large_output;
@@ -902,6 +904,9 @@ fn scan_max_sources_preserves_full_string_nested_hyphen_order() {
 // `telltale hooks`: binary-level tests. The library-level suites are
 // `crates/telltale/tests/hooks.rs`; this shares their helpers.
 #[cfg(feature = "hooks")]
+#[path = "cli/hooks_antigravity_contract.rs"]
+mod hooks_antigravity_contract;
+#[cfg(feature = "hooks")]
 #[path = "cli/hooks_cli.rs"]
 mod hooks_cli;
 #[cfg(feature = "hooks")]
@@ -913,6 +918,12 @@ mod hooks_common;
 #[cfg(feature = "hooks")]
 #[path = "cli/hooks_copilot_cli_contract.rs"]
 mod hooks_copilot_cli_contract;
+#[cfg(feature = "hooks")]
+#[path = "cli/hooks_cursor_contract.rs"]
+mod hooks_cursor_contract;
+#[cfg(feature = "hooks")]
+#[path = "cli/hooks_detect_only.rs"]
+mod hooks_detect_only;
 #[cfg(all(feature = "hooks", any(unix, windows)))]
 #[path = "cli/hooks_evaluator.rs"]
 mod hooks_evaluator;

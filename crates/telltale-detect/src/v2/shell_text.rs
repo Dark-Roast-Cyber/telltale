@@ -243,6 +243,25 @@ pub(super) fn read(text: &str) -> ShellText {
     read_at(text.trim_end(), 0, Mode::Commands, false)
 }
 
+/// Several commands that a call runs apart from each other, as lines of one text, and
+/// where each stands in it. Nothing one leaves open, as a quote, reaches the next.
+pub(super) fn read_each(commands: &[String]) -> (ShellText, Vec<Range<usize>>) {
+    let mut out = ShellText::default();
+    let mut parts = Vec::new();
+    for command in commands {
+        let start = out.command.len();
+        out.append(read(command));
+        // The line break after a command is no part of it.
+        if out.command.len() > start {
+            parts.push(start..out.command.len() - 1);
+        }
+    }
+    let len = parts.last().map_or(0, |part: &Range<usize>| part.end);
+    out.command.truncate(len);
+    out.code.truncate(len);
+    (out, parts)
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Commands,

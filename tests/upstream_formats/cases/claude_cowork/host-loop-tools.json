@@ -1,0 +1,94 @@
+{
+  "description": "With Claude Code on the host, its Bash and WebFetch are off and the app serves mcp__workspace__bash and mcp__workspace__web_fetch instead.",
+  "harness": "claude-cowork",
+  "upstream": [
+    "https://github.com/anthropics/claude-code/blob/ff48a07d3757af172f872b73df0d97143f0330d9/CHANGELOG.md"
+  ],
+  "status": "supported",
+  "note": "Synthetic and inferred: no transcript that Cowork wrote has been read. The Claude desktop app has no public source; that the app runs Claude Code and serves these tools with these argument keys was read from its 20.10192.1 build. The records have the shape of Claude Code's.",
+  "acquire": {
+    "source_id": "claude_cowork.projects",
+    "jsonl": [
+      {
+        "type": "user",
+        "uuid": "u1",
+        "sessionId": "33333333-3333-4333-8333-333333333333",
+        "timestamp": "2026-12-30T00:00:01.000Z",
+        "cwd": "/synthetic/work",
+        "version": "2.1.358",
+        "message": {
+          "role": "user",
+          "content": "List the synthetic workspace."
+        }
+      },
+      {
+        "type": "assistant",
+        "uuid": "m1",
+        "sessionId": "33333333-3333-4333-8333-333333333333",
+        "timestamp": "2026-12-30T00:00:01.000Z",
+        "cwd": "/synthetic/work",
+        "version": "2.1.358",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "toolu_1",
+              "name": "mcp__workspace__bash",
+              "input": {
+                "command": "ls outputs",
+                "timeout_ms": 60000
+              }
+            }
+          ]
+        }
+      },
+      {
+        "type": "user",
+        "uuid": "u2",
+        "sessionId": "33333333-3333-4333-8333-333333333333",
+        "timestamp": "2026-12-30T00:00:01.000Z",
+        "cwd": "/synthetic/work",
+        "version": "2.1.358",
+        "message": {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "toolu_1",
+              "content": "report.md"
+            }
+          ]
+        }
+      },
+      {
+        "type": "assistant",
+        "uuid": "m2",
+        "sessionId": "33333333-3333-4333-8333-333333333333",
+        "timestamp": "2026-12-30T00:00:01.000Z",
+        "cwd": "/synthetic/work",
+        "version": "2.1.358",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "toolu_2",
+              "name": "mcp__workspace__web_fetch",
+              "input": {
+                "url": "https://docs.example.invalid/"
+              }
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "expect": {
+    "min_observations": 4,
+    "min_families": {
+      "tool": 3,
+      "message": 1
+    }
+  }
+}

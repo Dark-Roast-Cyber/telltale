@@ -80,6 +80,8 @@ pub(crate) struct ClaudeNativeRecord {
     pub(crate) contained: Option<&'static str>,
     /// Claude Code wrote this user record.
     pub(crate) injected: Option<InjectedText>,
+    /// A copy of another session's record. Nothing of it is read but where it is.
+    pub(crate) foreign: bool,
 }
 
 #[cfg(test)]
@@ -104,6 +106,33 @@ fn journal_line_id(session: &str, uuid: &str, timestamp: &str) -> String {
     format!("line-{}", hex::encode(digest.finalize()))
 }
 
+/// The session Claude Code writes a transcript for: it names the file
+/// (`<session>.jsonl`), or the directory a subagent's file is in
+/// (`<session>/subagents/**`). `None` where neither is a session ID.
+fn file_session(transcript: &Path) -> Option<&str> {
+    let session = |name: Option<&'_ std::ffi::OsStr>| {
+        name.and_then(std::ffi::OsStr::to_str)
+            .is_some_and(is_session_uuid)
+    };
+    let mut above = transcript.ancestors().skip(1);
+    let owner = if session(transcript.file_stem()) {
+        transcript.file_stem()
+    } else {
+        above.find(|directory| directory.ends_with("subagents"))?;
+        above.next()?.file_name()
+    };
+    owner.filter(|_| session(owner))?.to_str()
+}
+
+/// Lowercase hexadecimal digits in groups of 8, 4, 4, 4 and 12.
+fn is_session_uuid(name: &str) -> bool {
+    let groups = name.split('-').map(|group| {
+        let hex = |byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+        group.bytes().all(hex).then_some(group.len())
+    });
+    groups.eq([8, 4, 4, 4, 12].map(Some))
+}
+
 /// Reads one record from each value; no record depends on another.
 #[derive(Clone)]
 pub(crate) struct ClaudeReader<'a> {
@@ -111,6 +140,8 @@ pub(crate) struct ClaudeReader<'a> {
     access: SourceAccess<'a>,
     /// Contains nothing, as a hook journal is read.
     strict: bool,
+    /// The session the file is of, where the records of others are copies.
+    owner: Option<&'a str>,
     /// The bytes that spilled results may take which are read as one text. Only the
     /// second pass reads any: the transcript is then closed, and its size known.
     spill_budget: Option<usize>,
@@ -167,6 +198,7 @@ impl<'a> ClaudeReader<'a> {
             source,
             access,
             strict,
+            owner: None,
             spill_budget: None,
             long_texts: Rc::default(),
             spilled: (0, 0),
@@ -176,6 +208,13 @@ impl<'a> ClaudeReader<'a> {
             restored: BTreeSet::new(),
             calls: HashSet::new(),
         }
+    }
+
+    /// Leaves out the records of every session but the one the file is named for,
+    /// see [`file_session`].
+    pub(crate) fn without_copies(mut self) -> Self {
+        self.owner = file_session(&self.source.path);
+        self
     }
 
     /// Whether a record only announces a call that an assistant record holds,
@@ -254,6 +293,27 @@ impl RecordReader for ClaudeReader<'_> {
         let mut containment = Containment::new(self.strict);
         let mut ownership = claude_session(value, &mut containment);
         let discriminator = claude_discriminator(value);
+        if let (Some(owner), Ok(Some(session))) = (self.owner, &ownership)
+            && session != owner
+        {
+            return Ok(ClaudeNativeRecord {
+                attestation: Ok(SessionMetadata::default()),
+                source_sequence,
+                native_id: value["uuid"].as_str().map(ToOwned::to_owned),
+                journal_id: None,
+                session_id: Some(owner.to_owned()),
+                timestamp: None,
+                discriminator: discriminator.map(ToOwned::to_owned),
+                is_bookkeeping: false,
+                role: None,
+                message_content: None,
+                blocks: None,
+                contribution_strings: Vec::new(),
+                contained: None,
+                injected: None,
+                foreign: true,
+            });
+        }
         let conversational = discriminator.is_none_or(is_known_claude_discriminator);
         let is_bookkeeping = is_claude_bookkeeping(envelope, discriminator)
             && (discriminator != Some("call-started")
@@ -384,6 +444,7 @@ impl RecordReader for ClaudeReader<'_> {
             },
             blocks,
             injected: super::injected::injected(value),
+            foreign: false,
         };
         Ok(native)
     }

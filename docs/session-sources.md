@@ -308,7 +308,8 @@ reach later records. Records imported from another session are included in
 order with `"imported": true`. A user message the harness wrote itself has
 `"injected": "marked"`, or `"text_form"` when only its text looks like it (see
 [text the harness wrote](embedding.md#session-records)). Tool results are left out unless
-`--include-tool-results` is given. Tool calls include the call's arguments,
+`--include-tool-results` is given. One that is a user message with command output in it
+has `"output_in_user_message": true`, and words the user typed can be in its text. Tool calls include the call's arguments,
 which for a write or patch tool hold the file body or patch text. A JSONL or
 log source is read whole for every page, so memory follows the source's size
 (at most `--max-source-bytes`, 128 MiB by default). A failed read exits 1 with its closed code,
@@ -324,6 +325,218 @@ could not be read; without a match, the command fails with that code.
 Options, limits, and the privacy
 boundary are those of the
 [embedding API](embedding.md#session-records).
+
+## Claude Cowork (Experimental)
+
+The Claude desktop app runs Claude Code for its Cowork sessions, each with a
+configuration directory of its own. `claude_cowork.projects` is the source of
+their transcripts. It is read only
+[on opt-in](install.md#experimental-clients):
+
+```sh
+telltale scan --once --dry-run --experimental-client claude_cowork
+```
+
+**No transcript that Cowork wrote has been read yet.** The locations, the tools
+and the copying below were read from the app (20.10192.1 for macOS). That the
+records are those of Claude Code follows from it running Claude Code. Tested are
+synthetic stores of that shape. The Windows locations are named in the macOS build and
+were never seen on Windows. The app offers Cowork on macOS and Windows only.
+
+| Platform | Directory of the app's data |
+| --- | --- |
+| macOS | `~/Library/Application Support/Claude` |
+| Windows | `%APPDATA%\Claude` |
+| Windows | `%LOCALAPPDATA%\Claude-Data\claude_pzs8sxrjxfjjc` and `%LOCALAPPDATA%\Claude-Data` |
+| Windows | `%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude` |
+
+Below it, `local-agent-mode-sessions/<account>/<organization>/<session>/` holds one
+session, or `.../agent/<session>/` one that the app started for another.
+
+- **What is read:** every `*.jsonl` below `.claude/projects` of a session, by the
+  [Claude Code reader](#source-adapter-notes): transcripts and those of subagents. The
+  user's files in `outputs` and `uploads` are not sources, nor is a
+  `.claude/projects` in them. `audit.jsonl` repeats the messages and is not read.
+- **Where commands run:** the app runs Claude Code on the host or in its virtual
+  machine. The transcripts are on the host in both cases. On the host, the app turns
+  `Bash` and `WebFetch` off and serves `mcp__workspace__bash` and
+  `mcp__workspace__web_fetch`, which run in the virtual machine. For this client
+  alone Telltale reads those two as built-in shell and fetch tools. An event
+  does not say which machine a command ran on.
+- **Branched sessions** start with a copy of the parent's records. A file is of the
+  session that names it (`<session>.jsonl`, or `<session>/subagents/` for a
+  subagent). A record of another session in it is quarantined
+  (`foreign_session_record`) and not evaluated: the parent's own transcript is.
+  If that transcript is gone, these records are listed and evaluated nowhere.
+  - A chain that starts before the branch point and ends after it is not detected: the
+    copied part is left out of the branch, and the parent's transcript does not hold the
+    rest.
+  - If Cowork gives a branch's new records the parent's ID, they are listed and not
+    evaluated either. This is unverified: the app's code does not settle which ID they
+    get.
+- **A moved store on Windows:** every directory in the table is searched. If the app
+  leaves the old store behind when it moves to another, its sessions may be reported
+  twice.
+- **Not covered:** deployments with a third-party model provider, which keep their
+  data in `Claude-3p`; MCP server configuration; and cloud sessions, which leave no
+  transcript in this store.
+- **Hooks:** Cowork does not load the hooks in `~/.claude/settings.json`, so
+  `telltale hooks claude-code` installed for a user does not check its calls.
+  Whether hooks in managed settings or a plugin reach it is not proven.
+
+## Cursor (Experimental)
+
+`cursor.agent_transcripts` is the source of the transcripts that Cursor's agent
+writes, in the desktop app and in the `cursor-agent` CLI. It is read only
+[on opt-in](install.md#experimental-clients):
+
+```sh
+telltale scan --once --dry-run --experimental-client cursor
+```
+
+The format was read in the code of `cursor-agent` 2026.08.04-aaa8809 for Linux and
+in the shape of one transcript it wrote. That the desktop app writes the same files
+is a third-party report. Telltale was tested with synthetic transcripts only. The
+vendor renamed Cursor to Grok Build on 2026-11-30; the newer `grok` CLI has a store
+of its own and is not covered.
+
+| What | Location below `~/.cursor`, or below `$CURSOR_DATA_DIR` |
+| --- | --- |
+| A conversation | `projects/<workspace>/agent-transcripts/<id>/<id>.jsonl` |
+| Its subagents | `projects/<workspace>/agent-transcripts/<id>/subagents/<id>.jsonl` |
+
+On Windows, `%USERPROFILE%\.cursor` is inferred. `CURSOR_DATA_DIR` is searched in
+addition to the default, and a `~` in it is not expanded.
+
+- **The session is the ID in the path**, a UUID: a transcript names it nowhere. It is
+  the `conversation_id` that Cursor's [hooks](hooks/harnesses/cursor.md) send. A
+  subagent has its own session, and the event does not name its parent. If the same ID is
+  in two directories, different calls can have the same observation ID; both are still
+  reported. A transcript in any
+  other place, also the older `agent-transcripts/<id>.jsonl`, has no session: it is
+  not evaluated and is reported as a failed source.
+- **A transcript is a partial record.** It has no tool results, times, call IDs,
+  models or working directory. So Telltale cannot say whether a call ran, and finds
+  no process chain. Cursor puts a note in the place of a message over 5 MB.
+- **Tools:** `Shell` and `Read` were seen in a transcript. The argument names of
+  `Write`, `StrReplace`, `Delete`, `Grep`, `Glob`, `ApplyPatch`, `Task` and the
+  calls to MCP tools are third-party reports. If one is wrong, that call's path or
+  text is missed.
+- **Rewrites:** Cursor writes the file again when a conversation goes on. What was
+  reported stays silent and a new call is reported. If a line before a reported call
+  was added or removed, the session is reported once more, because without an ID or
+  a time a moved call could be a new one.
+- **MCP servers:** with the opt-in, `~/.cursor/mcp.json` and `.cursor/mcp.json` in a
+  workspace are part of the [MCP inventory](mcp-tool-inventory.md). They have limits of
+  their own, so they take nothing from the files of other clients.
+- **Not read:** the CLI's `store.db` and the desktop app's `state.vscdb`, which hold the
+  same conversations.
+
+## Google Antigravity (Experimental)
+
+`antigravity.cli_transcripts` and `antigravity.app_transcripts` are the sources of the
+transcripts that the Antigravity CLI (`agy`) and the desktop app write. They are read
+only [on opt-in](install.md#experimental-clients):
+
+```sh
+telltale scan --once --dry-run --experimental-client antigravity
+```
+
+The vendor documents no transcript format. It was read from stores and scripted runs of
+CLI 1.5.26 and 1.5.30 on Linux. Of the app there was one conversation (2.33.0), which
+held shell calls only. macOS and Windows are untested.
+
+| What | Location |
+| --- | --- |
+| CLI | `~/.gemini/antigravity-cli/brain/<conversation>/.system_generated/logs/transcript_full.jsonl` |
+| Desktop app | `~/.gemini/antigravity/brain/<conversation>/.system_generated/logs/transcript_full.jsonl` |
+
+No environment variable moves the store. Undocumented launch flags can, and a moved
+store is not found.
+
+- **The session is the ID in the path**, a UUID: no record names it. It is the
+  `conversationId` that Antigravity's [hooks](hooks/harnesses/antigravity.md) send. A
+  directory with any other name gives a session named `unusable-session-` and a hash of
+  the path, and each of its records is listed as `unusable_session_id`.
+- **A result has no call ID.** Telltale adds the name of the tool to a result from its
+  place, only while the results follow their calls without a break, and marks the name as
+  derived. It does not link the two in any other way.
+- **A step is known by its conversation and its number.** One with a number that an
+  earlier step has is known by its line and listed as `unusable_record_id`.
+- **Subagents** are conversations of their own. The transcript does not name the parent,
+  and the task a subagent gets is not taken for a user's message. Hooks do report a
+  subagent under the parent's conversation, so the two do not share a session.
+- **Exit codes:** a field in CLI 1.5.30. In 1.5.26 the code is only in the text of the
+  result and is not read out of it.
+- **Counted, not evaluated:** messages of the harness to the model and summaries of
+  earlier steps. Reasoning is not kept.
+- **A step the reader cannot account for** is listed as `unusable_content`: a call without
+  arguments, an empty model response, or one without calls that holds a list or an object
+  under a key that is not known.
+- **MCP calls** through `call_mcp_tool` are read as the tool they reach,
+  `mcp_<server>_<tool>`, with that tool's arguments. They are not attributed to a
+  configured server.
+- **Not known:** what `/fork` and `/rewind` write. A fork that copies earlier steps
+  would report them again under its own session.
+- **MCP servers:** with the opt-in, `~/.gemini/config/mcp_config.json` is part of the
+  [MCP inventory](mcp-tool-inventory.md).
+- **Not read:** the IDE extension's store, the conversation databases, the shorter
+  `transcript.jsonl` and the `chunks/` beside the full transcript, which repeat it.
+
+## Agents Inside OpenShell (Experimental)
+
+[OpenShell](https://github.com/NVIDIA/OpenShell) runs other agents in a
+sandbox. An agent there keeps its usual session store in the sandbox's home
+directory, and Telltale can scan a copy of it.
+
+This section was read from OpenShell v0.1.7 source and documentation. It has
+not been run against a live sandbox. Tested is only the scan of a copied home,
+with synthetic Claude and Codex stores.
+
+Not covered: there is no `openshell` client, and Telltale does not read
+OpenShell's own policy log. That log records network and policy decisions and
+names no agent session or tool call, so no Telltale rule could evaluate it.
+
+Use one directory per sandbox, here for a sandbox named `demo`, and copy the
+session stores into the places they have below a home:
+
+```sh
+mkdir -p -m 700 "$HOME/sandboxes/demo"
+openshell sandbox download demo .claude/projects "$HOME/sandboxes/demo/.claude/projects"
+openshell sandbox download demo .codex/sessions "$HOME/sandboxes/demo/.codex/sessions"
+telltale scan --once --root "$HOME/sandboxes/demo" \
+  --state-path "$HOME/sandboxes/demo-state.json" \
+  --log-path "$HOME/sandboxes/demo-events.jsonl"
+```
+
+Leave out the stores of agents the sandbox does not have. Relative sandbox
+paths start at the sandbox's working directory, which is normally also its
+`HOME` (`/sandbox` unless the image sets another). `sandbox exec --workdir`
+changes `HOME` for that command, so an agent started that way keeps its store
+there. Only paths inside the working directory can be downloaded.
+
+- **One `--root` per sandbox, at a fixed path.** The directory above the
+  sandboxes is not a home, and a scan of it finds nothing. Download to the same
+  path each time: a store's path is part of its identity, so a copy at another
+  path is reported again.
+- **Events do not name the sandbox.** They look like events of the scanning
+  host. A log path per sandbox, as above, keeps them apart; a shipper has to be
+  told of each.
+- **Session directories only.** Do not download all of `.claude`, `.codex` or
+  `.local/share/opencode`: agent homes can hold credentials. Transcripts can
+  hold secrets too, so keep the copy private.
+- **Download before you stop or delete the sandbox.** A stopped sandbox
+  transfers no files, and a deleted one has none. After the sandbox's main
+  process ends, a download works only while its supervisor stays connected.
+- **OpenCode, untested:** after OpenCode has exited, download
+  `.local/share/opencode/opencode.db`, and `opencode.db-wal` and
+  `opencode.db-shm` where they exist, one file at a time to the same place
+  below the root. First delete all three from an earlier download: an old
+  `-wal` beside a newer database does not belong to it. A copy made while
+  OpenCode writes may be inconsistent.
+
+For hooks in a sandbox, see
+[hooks inside OpenShell](hooks/README.md#inside-openshell-experimental).
 
 ## Retired Formats
 
@@ -561,14 +774,20 @@ Codex adapter notes:
 - A completed item's record holds the ID of the rollout's root session
   (`session.root_id`). Where a rollout holds more than is kept of it, a record
   without room for all of its values goes without that ID.
-- A code-mode script (`exec`, `multi_tool_use.parallel`) is JavaScript, not shell
-  input, and is never run or evaluated. Read of it are the commands of the shell
-  tools and the patches of `apply_patch` that it calls as `tools.<name>(…)`, where
-  each is written out as one string. A command that the script puts together, takes
-  from a variable or a template with values, or calls under another name is not
-  read. The command of a script that writes out exactly one is evaluated as a
-  direct call's is; the script tool still counts as no shell. A script whose
-  brackets or strings do not close is evaluated as command text.
+- `multi_tool_use.parallel` holds a list of calls as JSON. Each is read as the call of
+  the tool it names: its command, patch, paths and URL. Of a tool that Telltale does not
+  know, such as an MCP server's, a `cmd` or `command` is read. The call itself counts as
+  one call and no shell.
+- A code-mode script (`exec`) is JavaScript, not shell input, and is never run or
+  evaluated. Read of it are the commands of the shell tools and the patches of
+  `apply_patch` that it calls as members of `tools` (`tools.<name>(…)`, also with
+  `tools?.` or `tools["<name>"]`), where each is written out as one string. Not read is
+  a command that the script puts together, takes from a variable or a template with
+  values, or writes in brackets, one in an object that something is spread into after
+  it, and a call under another name, as of a tool taken out of `tools`. The command of a
+  script that writes out exactly one is evaluated as a direct call's is; of several,
+  each is evaluated by itself. The script tool still counts as no shell. A script whose
+  brackets or strings do not close is evaluated as text.
 - Completed `McpToolCall` maps to a reported Tool result whose call id is
   the item id. It is named `mcp__<server>__<tool>`, the name Codex gives MCP
   tools in hooks, and is never read as a built-in tool. It carries the
@@ -697,6 +916,8 @@ OpenCode adapter notes:
   and not read. Any other database without both tables fails as
   `unsupported_source_schema` instead of scanning empty; see
   [OpenCode live ingestion](opencode-live-ingestion.md#native-schemas).
+- Of an `execute` script only the `shell` commands that it writes out are read, as of a
+  Codex code-mode script: see [supported text](opencode-live-ingestion.md#supported-text).
 - SQLite sources open with a 5-second `busy_timeout` so scans fail fast when OpenCode holds a write lock, surfacing a bounded `SourceReadError::Locked` failure instead of hanging indefinitely.
 - Per-source acquisition reads are sequential; a single slow or contended source blocks the current scan (known limitation).
 - OpenCode per-message model attribution reflects the model that generated each message, which may differ from the session's primary model when sub-agents are used.
@@ -785,10 +1006,18 @@ Claude Code adapter notes:
 - A message's `tool_use`/`tool_result` part keeps only its call id, name and
   error state. Arguments and results are carried once, on the linked Tool
   observation. A record that holds a call and a result counts only the call's
-  own text in activity. `Bash`/`PowerShell` `command`, `Write` `content`, `Edit`
-  `old_string`/`new_string`, `NotebookEdit` `new_source` and `Task`/`Agent`
+  own text in activity. `Bash`/`PowerShell`/`Monitor` `command`, `Write` `content`,
+  `Edit` `old_string`/`new_string`, `NotebookEdit` `new_source` and `Task`/`Agent`
   `prompt` get the authored-text budget, and an all-text result array is
   joined into one direct string.
+- `Monitor` watches the output of a shell command, and is read as a shell call. A
+  watch of a socket (`ws`) runs no command and is none. The input keys are from the
+  [Agent SDK reference](https://code.claude.com/docs/en/agent-sdk/typescript).
+- The script of a `Workflow` is not read. It
+  [has no shell or file access](https://code.claude.com/docs/en/workflows): the agents
+  that it starts run the commands. Those are evaluated where an agent's transcript is
+  under `<session>/subagents/`. Where Claude Code keeps the transcripts of a
+  workflow's agents is not published and has not been checked.
 - Claude Code moves a tool result over its inline limit to
   `<session>/tool-results/<name>` and leaves only a `<persisted-output>`
   notice with a short preview in the transcript. When a result is exactly one

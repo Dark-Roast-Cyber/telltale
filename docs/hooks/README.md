@@ -16,8 +16,9 @@ client v1 cannot name, such as `pi`).
 **Hooks are detect-only unless you switch enforcement on.** By default a hook
 records the verdict it reached (**no opinion**, **ask** or **deny**) and
 gives the harness nothing. With `hooks.mode: enforce` in the configuration it
-returns ask and deny verdicts to the harness. See
-[Detect-only and enforce](#detect-only-and-enforce).
+returns ask and deny verdicts to the harness. Findings about the harness's own files
+and launch stay recorded only until a [second setting](#harness-protection) asks for
+more. See [Detect-only and enforce](#detect-only-and-enforce).
 
 ## Where it lives
 
@@ -57,7 +58,7 @@ version` prints the inputs and the digest.
 
 | | |
 | --- | --- |
-| Harnesses | Claude Code (2.1.318), GitHub Copilot CLI (1.0.105), OpenAI Codex CLI (0.166.0; fails open by design, see below). OpenCode v2 (2.2.5) is a request-only pilot with a manual plugin install: [contract](harnesses/opencode.md). Pi (1.7.0, source only) has a request-only forwarding extension with a manual install; no capture or real run yet: [contract](harnesses/pi.md) |
+| Harnesses | Claude Code (2.1.318), GitHub Copilot CLI (1.0.105), OpenAI Codex CLI (0.166.0; fails open by design, see below). OpenCode v2 (2.2.5) is a request-only pilot with a manual plugin install: [contract](harnesses/opencode.md). Pi (1.7.0, source only) has a request-only forwarding extension with a manual install; no capture or real run yet: [contract](harnesses/pi.md). Cursor is experimental, written from the code of `cursor-agent` 2026.08.04; no capture or real run: [contract](harnesses/cursor.md). Google Antigravity is experimental: CLI 1.5.27 or later, blocks verified at 1.5.30 in print mode on Linux, desktop app unverified, fails open: [contract](harnesses/antigravity.md) |
 | Codex evidence | **Linux only, scripted model; real-model run pending.** Deny (main agent, subagent, `apply_patch`, autostarted evaluator) and ask-as-deny, on the real Codex binary. Also under the documented install: trusted through the real TUI, `codex exec` with no bypass flag. Hook failures fail open: [results](e2e/2026-11-04-codex-cli-0.166.0.md) |
 | Real enforcement verified | Claude Code: deny (default and `bypassPermissions` modes, subagents), ask (headless declines), self-protection, download-then-execute chain, fail-open/fail-closed behavior: [results](e2e/2026-11-04-claude-code-2.1.318.md). Copilot CLI (scripted model): deny (default, `--yolo`, autopilot, PascalCase, subagents), ask (prompts interactively, refused in `-p`), fail-closed: [results](e2e/2026-11-04-copilot-cli-1.0.105.md) |
 | Latency | PreToolUse p50 19 ms in a short window and 44 to about 190 ms in a full one, depending on what it holds, with the autostarted long-lived evaluator; ~690 ms in-process fallback ([ADR 0003](adr/0003-process-model.md)) |
@@ -84,13 +85,36 @@ trusted folder, and Codex CLI a project's only in a trusted project.
 | Claude Code | `~/.claude/settings.json`; `.claude/settings.json` | Managed settings with `allowManagedHooksOnly` |
 | Copilot CLI | `~/.copilot/hooks/telltale-hooks.json`; `.github/hooks/telltale-hooks.json` | `/etc/github-copilot/policy.d/telltale-hooks.json` |
 | Codex CLI | `$CODEX_HOME/hooks.json`; `.codex/hooks.json` in a trusted project. Review and trust the handlers in either scope. | Managed hooks in `requirements.toml` with `allow_managed_hooks_only` |
+| Antigravity, experimental | `~/.gemini/config/hooks.json`; `.agents/hooks.json`: [contract](harnesses/antigravity.md#install) | None documented |
 | OpenCode v2, Pi | A wrapper installed by hand, experimental: [OpenCode](harnesses/opencode.md#install-the-pilot), [Pi](harnesses/pi.md#install-the-extension) | OpenCode managed configuration; none recorded for Pi |
+| Cursor, experimental | `~/.cursor/hooks.json`; `.cursor/hooks.json`. Not next to the Claude Code hook, which Cursor runs too: [one of the two](harnesses/cursor.md#install-one-hook-not-two) | `/etc/cursor/hooks.json` |
 
 The managed forms come from each harness's documentation or source, and none
 has been run with Telltale: nothing here shows that a user or project change
 cannot turn one off. Telltale prints these files and never writes them.
 After installing,
 [check that the harness runs the hook](#check-that-the-harness-runs-the-hook).
+
+### Inside OpenShell (experimental)
+
+[OpenShell](https://github.com/NVIDIA/OpenShell) runs an agent in a sandbox and
+has no hook of its own for an agent's tool calls. The agent's hooks can call
+Telltale inside the sandbox instead. This was read from OpenShell v0.1.7 source
+and documentation; no hook has been run in a sandbox. It needs:
+
+- **The binary in the image**, for example the `linux-musl` build in
+  `/usr/local/bin`. OpenShell's default policy lets the agent read `/usr` and
+  `/etc` but not write them, so put Telltale's configuration in `/etc/telltale`
+  and the harness's hook settings in its managed location where it has one.
+- **No network rule** for evaluation or for writing records.
+- **A way out for the records.** They stay in the sandbox's home, by default
+  `~/.local/state/telltale/hooks/telemetry.jsonl`, until you download them:
+  `openshell sandbox download demo .local/state/telltale/hooks/telemetry.jsonl "$HOME/sandboxes/demo-hooks.jsonl"`.
+
+The agent runs as the same user as the hook and can change or delete those
+records and the hook state, so they are not tamper-proof evidence. To scan the
+agent's sessions, see
+[agents inside OpenShell](../session-sources.md#agents-inside-openshell-experimental).
 
 ## Quick start (Claude Code)
 
@@ -165,7 +189,8 @@ refuses). All of this was verified on Linux with a scripted model only.
 Codex can also refuse plain relaunches of itself without hooks through native
 exec-policy rules. They act without the hook, in detect-only mode too, so
 they are [tamper prevention](#tamper-prevention) and not part of a default
-install (an enforcing hook denies removing them, for as long as it runs):
+install (an enforcing hook denies removing them, for as long as it runs, from
+[harness protection](#harness-protection) `standard` up):
 
 ```bash
 mkdir -p "${CODEX_HOME:-$HOME/.codex}/rules"
@@ -197,13 +222,27 @@ all of them before anything else runs:
 | --- | --- |
 | A decision on stdout | Nothing is written to stdout, whatever was evaluated |
 | A non-zero exit status (a block on Copilot CLI; exit 2 on Claude Code) | The exit status is 0 |
-| Not returning in time, where the harness blocks on a failed hook (`settings --fail-closed`) | The hook gives up and exits 0 after 20 s |
+| Not returning in time, where the harness blocks on a failed hook (`settings --fail-closed`) | The hook gives up and exits 0 after 10 s, with an `error` record (`hook_deadline`) |
 
 This holds on every path, not only for rule verdicts: an unreadable or
 oversized payload, a failure policy of `deny` (`on_error`, `on_unevaluable`),
 a session lock that stays taken, and a panic all end the same way. What the
 hook would have returned is in telemetry (`decision.returned: false`), and so
 is what it could not read (`error` records).
+
+The harness still holds the call until the hook ends: a fraction of a second
+with the [evaluator](architecture.md#performance), one or two without it, and
+more for very large input. Only waiting is known to reach the 10 s: a session's
+lock that another process holds, an evaluator that does not answer, or a badly
+overloaded machine. Such a call runs without a verdict, and its record says so.
+Reading the configuration is not interrupted.
+
+There is no `hook_deadline` record where the harness ends the hook first. The
+generated settings give some events 10 s or less: on Claude Code and Codex CLI
+permission requests, prompts, session and subagent events, and `Stop` on Codex
+CLI and Antigravity. The hooks before and after a tool call have 30 s or more.
+OpenCode and Pi wrappers have
+[a limit of their own](harnesses/opencode.md#install-the-pilot).
 
 The gate opens only for a configuration that **was read and says
 `hooks.mode: enforce`**. Everything else is detect-only:
@@ -259,7 +298,9 @@ switching a running session to `enforce` does not start from them.
 Moving from detect-only to enforce: run detect-only, read the `decision`
 records with `verdict` `ask` or `deny` (rule IDs are in `rule_ids`), tune
 thresholds or disable rules with a policy document, then set
-`hooks.mode: enforce`. Because enforcement is one line in a file the agent's OS
+`hooks.mode: enforce`. Detect-only records the verdict that all rules reach; what
+becomes of findings about a harness is a [setting of its own](#harness-protection).
+Because enforcement is one line in a file the agent's OS
 user can usually write, the same advice applies as for the harness settings:
 when the agent is the adversary, keep the configuration where the agent cannot
 write it. Put it in a root-owned config root such as `/etc/telltale` and name
@@ -338,14 +379,37 @@ harness files, but some blocking stays:
   OpenCode or Pi wrapper with `mode: "enforce"` denies a call when it cannot
   reach the hook. Set the wrapper back to `mode: "detect_only"`.
 
+### Upgrade or move the binary
+
+The generated command is a bare `telltale`, which the harness finds through its
+`PATH`, unless you passed `settings` another command. An OpenCode or Pi wrapper
+names a path in `executable`.
+
+- **To upgrade**, replace the binary where it is, in one step (a rename, as
+  package managers do). On Windows a running `telltale.exe` cannot be replaced,
+  and the evaluator is one: end the harness sessions, then end the process whose
+  ID is in `evaluator.pid` in the hooks state directory
+  (`%LOCALAPPDATA%\telltale\hooks` by default), after checking that it is a
+  `telltale.exe`, since an evaluator that was ended leaves the file behind. A
+  `telltale watch` from the same file has to stop too.
+- **To move it**, install the new one first. Where a command or `executable`
+  names the old path, generate the settings again or change it; for a bare
+  `telltale`, see that the harness's `PATH` finds the new one. End the old
+  harness sessions, which may keep the hook they loaded, start new ones, check
+  them as above, and remove the old binary last. On Codex, a changed handler
+  runs nothing until it is trusted again.
+
+While the harness finds no binary, it does what the next section says.
+
 ### Remove
 
 Switching a harness off means removing Telltale's entries from that
 harness's files. Do that before the binary ever goes: with the binary gone
 and the entries left, Copilot CLI blocks every tool call, and so do Claude
-Code with `onFailure: block` and an OpenCode or Pi wrapper in enforce mode;
-Claude Code without it, Codex CLI and a detect-only wrapper run every call
-unchecked.
+Code with `onFailure: block`, Cursor with `failClosed` and an OpenCode or Pi
+wrapper in enforce mode; without those options, and on Codex CLI and
+Antigravity, every call runs unchecked. Sessions that are already running may
+keep the hook they loaded: end them before the binary goes.
 
 1. Take out only what Telltale generated, where you put it, and keep every
    other hook and setting:
@@ -358,6 +422,9 @@ unchecked.
      saved the exec-policy rules there. If removal shifts other handlers
      within the same event, review and trust those handlers again in `/hooks`
      before starting a headless run.
+   - Cursor: from each event in `hooks.json`, the entries whose command runs
+     `telltale hooks cursor hook`.
+   - Antigravity: Telltale's named entry in `hooks.json`.
    - OpenCode, Pi: the `telltale.js` wrapper you created.
    - A managed copy: through whatever deployed it.
 2. Run `telltale hooks status` again, from each project and with the
@@ -405,6 +472,9 @@ hooks:
     max_size_bytes: 104857600  # 100 MiB; 0 disables rotation
     keep: 5                  # archived files, not counting the active file
   self_protection_rules: true   # detect tampering with hooks (the tth.tamper.* rules)
+  # harness_protection: monitor  # with mode: enforce, which of them that are about a harness are returned:
+                         # monitor (none), standard (those that deny), strict (all).
+                         # Default: monitor, or strict under tamper_prevention, where a lower level is invalid
   tamper_prevention:
     enabled: false       # true: lock those rules against overrides and policies
   test_signatures:
@@ -432,11 +502,13 @@ hooks:
     enabled: true        # TELLTALE_HOOKS_EVALUATOR
     autostart: true      # first evaluated hook starts it detached; hooks fall back in-process
     idle_timeout_secs: 1800
-    request_timeout_ms: 10000
+    request_timeout_ms: 10000   # longest wait for its answer; detect-only waits 6000 at most
     # socket: <path>     # default: <state dir>/evaluator.sock
 ```
 
-The self-protection rules and what locks them are described under
+What `harness_protection` returns is described under
+[Harness protection](#harness-protection). The self-protection rules and what locks them
+are described under
 [Tamper prevention](#tamper-prevention); changing what rules do is described
 under [Tuning rules and policy](#tuning-rules-and-policy).
 
@@ -526,6 +598,7 @@ user's own root ([install.md](../install.md#local-rule-policy-and-allowlist-conf
 | Stop a rule restricting an approved activity | Turn it off, score it below `action_ask`, or replace it with a copy that leaves the activity out |
 | Change what a rule matches, or its explanation or title | A copy of the rule with the same `name` and `id` in `organization-rules.d`, `rules.d` or `ui-rules.d` ([replacement](../rule-format.md#identity-and-replacement)); override entries set only `enabled` and `score` |
 | Turn off a category, a rule or a chain | `policies.d`: `disabled_categories`, `disabled_rules` |
+| Stop changes to a harness's own files, or launches without its hooks | `hooks.harness_protection`: `standard` or `strict` ([levels](#harness-protection)) |
 | Say less in the reason the harness shows | `hooks.reason_detail: minimal` |
 | Have the model ask the user, not the harness's approval prompt | `hooks.ask: model` ([how an ask reaches the user](#how-an-ask-reaches-the-user)) |
 | Let the user allow a stopped call from the harness, or always for a project or everywhere | `hooks.grants.enabled: true` ([allowing a stopped call](#allowing-a-stopped-call)), then `telltale hooks allow` ([always](#always-for-a-project-or-for-you)) |
@@ -570,6 +643,7 @@ What is in effect:
 | The same for one rule of the scanner | `telltale rules show <name>` (`disabled by`, `overrides`) |
 | Which file or variable set a setting? | `telltale config show` |
 | Why was this call asked about or denied? | Its `decision` record: `verdict`, `basis`, scores, `rule_ids`; `decision.returned` says whether the harness was given it |
+| Why was a change to a harness's files not stopped? | `telltale hooks check` shows the level; [harness protection](#harness-protection) says how to tell such a call by its record |
 | Is tamper prevention on? | `telltale hooks check` and `hooks.tamper_prevention.enabled` in `telltale config show` |
 
 `check --rules` shows the score a session event carries and, where it
@@ -605,7 +679,7 @@ is not judged by that rule again within the hour.
   runs of the file are judged by their own rules again; others can be asked about again
   for a limited time. So can a second publish or upload after a credential read.
 - **Where a stopped call is always denied, the block repeats.** That is every harness
-  that cannot ask (Codex CLI, OpenCode, Pi), and any harness with
+  that cannot ask (Codex CLI, OpenCode, Pi, Cursor, Antigravity), and any harness with
   [`hooks.ask: model`](#how-an-ask-reaches-the-user). A denied run never finishes, so
   without a [grant](#always-for-a-project-or-for-you) each further run of the downloaded
   file is denied too, and so is each further upload after a secret read. Before 0.9.0
@@ -786,7 +860,8 @@ Synthetic example:
     "ask": "human",
     "telemetry_rotation": {"max_size_bytes": 104857600, "keep": 5},
     "tamper_prevention": true,
-    "self_protection_rules": true
+    "self_protection_rules": true,
+    "harness_protection": "strict"
   },
   "harnesses": [
     {"name": "claude-code", "installed_scopes": ["user"], "settings": [
@@ -808,14 +883,65 @@ Synthetic example:
 }
 ```
 
+## Harness protection
+
+`hooks.harness_protection` decides what an enforcing hook does with findings about a
+harness: writes to its settings and hook files, the removal of its directory, and
+launches that leave its hooks out. Agents and the people who use them change these files
+in ordinary work, so by default they are not stopped.
+
+| Level | Findings about a harness | Use it when |
+| --- | --- | --- |
+| `monitor` (default) | Recorded, never returned | Enforcement is there to stop risky calls, and developers manage their agents themselves |
+| `standard` | Returned if the rule denies on its own, recorded if it only asks | The hook is a control that an agent should not take away, and stopping some harmless calls is acceptable |
+| `strict` | Returned like any other finding | The machine is managed, and a question about an unclear command is acceptable |
+
+```yaml
+version: 1
+hooks:
+  mode: enforce
+  harness_protection: standard
+```
+
+Of 194 synthetic harmless calls on such files, `strict` stopped 59, `standard` 16 and `monitor` 3
+([test table](../../crates/telltale/tests/hooks/harness-protection.tsv)).
+
+- The setting does nothing while the hook only observes or `hooks.self_protection_rules` is
+  `false`, and the scanner ignores it.
+- Rules about Telltale's own binary, state and configuration, about uninstalling the hook
+  and about [grants](#allowing-a-stopped-call) are returned at every level.
+- A finding that is only recorded adds nothing to a score that is returned: not to the
+  call's, the session's, a rolling window's or a chain's, and not to the count of denials.
+  Another rule that matches the same call keeps the verdict it has alone.
+- The record has all of it: `decision.rule_ids` and `action_score` include the recorded
+  rules. A call that only they would have stopped has `mode: enforce`, `verdict: allow`, a
+  `tth.tamper.` rule in `rule_ids` and an `action_score` at or above
+  `hooks.thresholds.action_ask`. Its `basis` is `below_threshold`, which is about the
+  score that counted. The level in effect is in `telltale hooks check` and
+  `telltale hooks status`, not in the record. Where a chain of your own needs a rule about
+  a harness that an earlier call matched, `rule_ids` has the chain and no `tth.tamper.` rule.
+- A [grant for every session](#allowing-a-stopped-call) leaves the recorded rules
+  out. A chain that needed one stays in, as the record does not tell, and is shown before
+  you confirm.
+- "Denies on its own" goes by the rule's score in effect and `hooks.thresholds.action_deny`.
+- With the [lock](#tamper-prevention) on, an unset level is `strict` and a lower one is
+  invalid configuration.
+- At `monitor` an agent can switch its hook off, and you learn of it from the record. The
+  [threat model](../security/hooks-threat-model.md#agent-controlled-bypasses) says what
+  each level leaves open.
+
+`telltale hooks check` prints the level and what it means, and
+[ADR 0011](adr/0011-harness-protection-is-opt-in.md) why it is a setting.
+
 ## Tamper prevention
 
 **Detecting** an agent that tampers with its hooks is monitoring, and on by
 default. The self-protection rules (`tth.tamper.*`, loaded while
 `hooks.self_protection_rules` is on) match writes to harness hook settings and
 to Telltale's configuration, state and binary, and commands that switch hooks
-off. Like every rule they are recorded in detect-only mode and returned as
-ask or deny under `hooks.mode: enforce`.
+off. They are recorded in detect-only mode. Under `hooks.mode: enforce` those about
+Telltale itself are returned as ask or deny, and those about a harness as far as
+[harness protection](#harness-protection) says.
 
 **Preventing** it is a separate choice. Nothing in this table is on until an
 operator turns it on, and `hooks.mode: enforce` turns none of it on:
@@ -862,7 +988,8 @@ shared policy with a whitelist (`enabled_categories` or `enabled_rules`) must
 include the `approval_bypass` category or every `tth.tamper.` rule name. A
 policy that only turns off other rules or categories is unaffected. The lock
 needs the rules, so it is invalid together with
-`hooks.self_protection_rules: false`. `telltale hooks check` names the file
+`hooks.self_protection_rules: false`, and it makes them count: an unset
+`hooks.harness_protection` is `strict`, and `monitor` or `standard` is invalid. `telltale hooks check` names the file
 (never its content) and exits 1, a hook whose settings ask for
 `hooks.mode: enforce` denies tool calls until it is fixed, and any other hook
 is detect-only on the defaults with a `config_invalid` record.
@@ -876,8 +1003,8 @@ names a self-protection rule is therefore tuning, not tampering, unless the
 lock says the rules are fixed.
 
 - The agent changing those files is a tool call, and the self-protection
-  rules detect it (and deny it under enforcement) whatever the files then
-  say.
+  rules detect it (and deny it under enforcement, at every level of harness
+  protection) whatever the files then say.
 - The lock guards content, not files. It stops a shared policy, a rule
   package or an override from dropping the self-protection rules unnoticed.
   One who can write a settings file the hook reads can turn the lock off, as

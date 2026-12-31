@@ -9,6 +9,7 @@
 //! Values that constrain each other, such as the risk threshold order, are
 //! checked after the merge and before anything is activated.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,7 @@ use telltale_schema::yaml_limits::check_yaml_nesting;
 
 use serde::Deserialize;
 use telltale_detect::v2::SessionScoring;
+use telltale_schema::clients::ClientId;
 use telltale_schema::event::{OperationalAlertConfig, path_hash};
 use telltale_schema::scoring::RiskThresholds;
 
@@ -235,6 +237,8 @@ pub(crate) struct CliSettings {
     /// Categories named by `scan --diagnostics`; it can only turn them on.
     pub(crate) diagnostics: crate::diagnostics::Categories,
     pub(crate) diagnostics_path: Option<PathBuf>,
+    /// Replaces the settings' list when it names any.
+    pub(crate) experimental_clients: Vec<ClientId>,
 }
 
 settings! {
@@ -295,6 +299,9 @@ settings! {
         // Admission is a settings-file choice only; no variable sets it.
         scan_max_source_bytes: Option<u64> = None,
             key scan.max_source_bytes;
+        // Checked after the merge (`check_experimental_clients`).
+        experimental_clients: Vec<String> = Vec::new(),
+            key scan.experimental_clients;
         diagnostics_scan_phases: bool = false,
             key diagnostics.scan_phases, env "TELLTALE_DIAGNOSTICS_SCAN_PHASES";
         diagnostics_process_resources: bool = false,
@@ -406,6 +413,8 @@ struct WatchSection {
 #[serde(deny_unknown_fields)]
 struct ScanSection {
     max_source_bytes: Option<u64>,
+    /// A list replaces the one before it as a whole.
+    experimental_clients: Option<Vec<String>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -519,6 +528,7 @@ fn resolve_observing_files(
     settings.apply_cli(cli);
     settings.check_risk_threshold_order()?;
     settings.check_scan_max_source_bytes()?;
+    settings.check_experimental_clients()?;
     settings.tokenization.check()?;
     Ok(settings)
 }
@@ -600,6 +610,12 @@ impl Settings {
             cli.diagnostics_path.clone().map(Some),
             Origin::Cli("--diagnostics-path"),
         );
+        let experimental = cli.experimental_clients.iter();
+        self.experimental_clients.set(
+            (!cli.experimental_clients.is_empty())
+                .then(|| experimental.map(|id| id.as_str().to_owned()).collect()),
+            Origin::Cli("--experimental-client"),
+        );
     }
 
     /// Severity bands are checked from critical down, so a lower threshold
@@ -645,6 +661,26 @@ impl Settings {
             )),
             _ => Ok(()),
         }
+    }
+
+    fn check_experimental_clients(&self) -> Result<(), String> {
+        let setting = &self.experimental_clients;
+        for name in &setting.value {
+            crate::cli::parse_experimental_client_id(name).map_err(|error| {
+                format!(
+                    "invalid scan.experimental_clients ({}): {error}",
+                    setting.origin.describe()
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    /// The experimental clients `scan` and `watch` read, each once.
+    pub(crate) fn experimental_clients(&self) -> Vec<ClientId> {
+        let names = self.experimental_clients.value.iter();
+        let clients = names.filter_map(|name| ClientId::from_name(name));
+        clients.collect::<BTreeSet<_>>().into_iter().collect()
     }
 
     pub(crate) fn files(&self) -> &[PathBuf] {
@@ -771,8 +807,8 @@ mod hooks_section {
 
     use serde::Deserialize;
     use telltale_core::hooks::config::{
-        AskRoute, CommandWindow, Config, EvaluatorSettings, GrantCover, Grants, Mode, OnError,
-        ReasonDetail, Thresholds, TimeWindow, Window,
+        AskRoute, CommandWindow, Config, EvaluatorSettings, GrantCover, Grants, HarnessProtection,
+        Mode, OnError, ReasonDetail, Thresholds, TimeWindow, Window,
     };
 
     use super::{
@@ -797,6 +833,7 @@ mod hooks_section {
         #[serde(default)]
         telemetry: LogRotationSection,
         self_protection_rules: Option<bool>,
+        harness_protection: Option<HarnessProtection>,
         #[serde(default)]
         tamper_prevention: TamperPreventionSection,
         #[serde(default)]
@@ -889,6 +926,9 @@ mod hooks_section {
                 key self_protection_rules;
             pub(crate) tamper_prevention_enabled: bool = config.rules.tamper_prevention,
                 key tamper_prevention.enabled;
+            // Unset, it follows tamper prevention: `apply_environment`.
+            pub(crate) harness_protection: HarnessProtection =
+                config.rules.harness_protection(), key harness_protection;
             pub(crate) test_signatures_enabled: bool = config.rules.test_signatures,
                 key test_signatures.enabled;
             grants_enabled: bool = config.grants.enabled, key grants.enabled;
@@ -928,6 +968,11 @@ mod hooks_section {
             env: &dyn Fn(&str) -> Option<String>,
         ) -> Result<(), InvalidEnvironment> {
             self.telemetry_path_in_files = self.telemetry_path.value.clone();
+            if self.tamper_prevention_enabled.value
+                && matches!(self.harness_protection.origin, Origin::Default)
+            {
+                self.harness_protection = Setting::new(HarnessProtection::Strict);
+            }
             self.apply_environment_keys(env)
         }
 

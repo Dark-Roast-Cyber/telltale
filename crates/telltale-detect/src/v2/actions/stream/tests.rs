@@ -527,6 +527,18 @@ fn a_streamed_source_repeats_the_same_chains() {
     compare(&setup, 5, rounds(12));
 }
 
+/// Also what an action comes to without some rules.
+#[test]
+fn a_streamed_source_leaves_the_same_without_rules_set_apart() {
+    let mut setup = Setup::new(true);
+    let options = setup.detailed.as_mut().unwrap();
+    options.chains_need_results = true;
+    options.set_apart = ["network.download", "credential.file_access"]
+        .map(str::to_owned)
+        .into();
+    compare(&setup, 9, rounds(12));
+}
+
 /// The score is that of the strongest group of related matches, which leaves some
 /// of them out.
 #[test]
@@ -714,6 +726,14 @@ fn a_source_past_its_limits_reports_what_is_within_them() {
     }
 }
 
+/// The actions that rules found, without process chains.
+fn rule_actions(report: &Report) -> Vec<(String, Vec<String>)> {
+    let actions = report.actions.iter();
+    let actions = actions.filter(|action| action.detector_kind() == "rule_v1_action");
+    let named = actions.map(|a| (a.observation_id().to_owned(), a.rule_ids().to_vec()));
+    named.collect()
+}
+
 /// A source that runs out of work keeps what was found with the work it had.
 #[test]
 fn a_streamed_source_out_of_work_keeps_its_findings() {
@@ -732,6 +752,12 @@ fn a_streamed_source_out_of_work_keeps_its_findings() {
             let streamed = setup.streamed(&observations, HeldLimits::default());
             assert_eq!(streamed.failure, None, "round {round} {work}");
             assert_eq!(streamed.sessions.len(), all.sessions.len());
+            // Each call is read for its actions, evaluated or not.
+            assert_eq!(
+                rule_actions(&streamed),
+                rule_actions(&all),
+                "{round} {work}"
+            );
             if streamed.unevaluated > 0 {
                 partial += 1;
                 assert!(!streamed.events.is_empty(), "round {round} {work}");

@@ -1,5 +1,7 @@
 use crate::install_inventory::AgentInstallDef;
-use crate::sources::registry::{builtin_client_defs, builtin_install_defs};
+use crate::sources::registry::{
+    builtin_client_defs, builtin_install_defs, experimental_client_defs,
+};
 use telltale_schema::clients::{ClientId, NativeSource, SourceKind};
 
 use crate::clients::{PathRoot, SourcePattern};
@@ -82,11 +84,20 @@ fn install_defs_follow_client_registry_order() {
     }
 }
 
-/// The registry lists exactly the schema's native source identities, in order.
+/// The two registries together list exactly the schema's native source
+/// identities, in order, so each identity and each client is in one of them. A
+/// client in both would be read without an opt-in.
 #[test]
-fn registry_sources_are_the_native_sources() {
+fn the_registries_share_out_the_native_sources() {
+    let clients: Vec<_> = builtin_client_defs()
+        .iter()
+        .chain(experimental_client_defs())
+        .map(|client| client.id)
+        .collect();
+    assert_eq!(clients, ClientId::ALL);
     let registered: Vec<_> = builtin_client_defs()
         .iter()
+        .chain(experimental_client_defs())
         .flat_map(|client| {
             client
                 .sources
@@ -99,6 +110,24 @@ fn registry_sources_are_the_native_sources() {
         .map(|source| (source.client(), source.source_id()))
         .collect();
     assert_eq!(registered, native);
+}
+
+/// Two sources that share a fixture directory would both read a file in it.
+#[test]
+fn an_experimental_source_has_locations_of_its_own() {
+    for source in experimental_client_defs()
+        .iter()
+        .flat_map(|def| def.sources)
+    {
+        for other in builtin_client_defs().iter().flat_map(|def| def.sources) {
+            assert_ne!(source.id, other.id);
+            assert_ne!(source.fixture_relative_path, other.fixture_relative_path);
+            assert_ne!(
+                (source.root, source.relative_path),
+                (other.root, other.relative_path)
+            );
+        }
+    }
 }
 
 /// Exhaustive regression snapshot of the built-in source registry. This test

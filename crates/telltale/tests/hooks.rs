@@ -6,6 +6,8 @@
 
 #[path = "hooks/always_grants.rs"]
 mod always_grants;
+#[path = "hooks/antigravity_rules.rs"]
+mod antigravity_rules;
 #[path = "hooks/ask_route.rs"]
 mod ask_route;
 #[path = "hooks/claude_code_contract.rs"]
@@ -28,6 +30,8 @@ mod grants;
 mod harness_contract;
 #[path = "hooks/harness_identity.rs"]
 mod harness_identity;
+#[path = "hooks/harness_protection.rs"]
+mod harness_protection;
 #[path = "hooks/host_rule_integrity.rs"]
 mod host_rule_integrity;
 #[path = "hooks/journal_id_safety.rs"]

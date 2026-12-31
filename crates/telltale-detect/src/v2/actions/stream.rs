@@ -14,7 +14,7 @@ mod view;
 use self::facts::*;
 use self::held::*;
 use self::view::View;
-use super::links::Links;
+use super::links::SessionLinks;
 use super::*;
 use crate::process_chain::ProcessChainConfig;
 use crate::v2::RuleV1CompatibilityPlan;
@@ -155,6 +155,7 @@ impl<'a> SourceStream<'a> {
         let export = rules.action_export();
         let mut budget = work.retention(tokenization.is_some(), source_id, Some(instance))?;
         budget.control(Some(&work));
+        budget.action_patterns = crate::v2::session::pattern_weights(export);
         let shell = export
             .rules()
             .iter()
@@ -445,7 +446,6 @@ impl<'a> SourceStream<'a> {
             o,
             at,
             fact,
-            matched: rules_matched,
             read: whole,
             kept,
             ..
@@ -472,16 +472,9 @@ impl<'a> SourceStream<'a> {
             let matched = evaluator.matched(o, &view, budget, tokens)?;
             Ok((view, identity, matched))
         };
-        let mut action = self
-            .budget
-            .on(Account::Detail, |budget| budget.within(usize::MAX, read))?;
-        if action.is_none() {
+        let mut share = self.budget.own_share(o);
+        let Some((view, identity, matched)) = self.budget.own(&mut share, read)? else {
             self.budget.limit_output();
-            if !rules_matched.is_empty() {
-                action = self.budget.reporting(1, self.limits.actions, read)?;
-            }
-        }
-        let Some((view, identity, matched)) = action else {
             fact.set(Fact::UNREAD);
             // The rules of the session link them all the same.
             *whole &= read_files(&mut self.store, fact, &mut free)?;
@@ -725,11 +718,11 @@ impl<'a> SourceStream<'a> {
         let mut followed = view.ordered.len();
         if let Some(evaluator) = &self.evaluator {
             let mut reached = 0;
-            let all = budget.on(Account::Detail, |budget| {
-                budget.within(usize::MAX, |budget| {
-                    let shapes = &input.shapes;
-                    self.follow(evaluator, view, shapes, &mut reached, &mut acts, budget)
-                })
+            // Their text was paid for. The steps from call to call are the session's cost.
+            let mut share = budget.least_share().saturating_mul(view.ordered.len());
+            let all = budget.own(&mut share, |budget| {
+                let shapes = &input.shapes;
+                self.follow(evaluator, view, shapes, &mut reached, &mut acts, budget)
             })?;
             if all.is_none() {
                 followed = reached;
@@ -803,7 +796,7 @@ impl<'a> SourceStream<'a> {
         acts: &mut Vec<Act<'a>>,
         budget: &mut RetentionBudget,
     ) -> Result<(), ProcessingError> {
-        let mut links = Links::new(
+        let mut links = SessionLinks::new(
             evaluator.export,
             &evaluator.rules.bundled,
             evaluator.options,
@@ -839,15 +832,21 @@ impl<'a> SourceStream<'a> {
                 files: &self.store.files,
             };
             let matched = shape.unwrap_or(&nothing);
-            let linked =
-                links.follow(place, &matched.ids, &matched.categories, &commands, budget)?;
+            let linked = links.follow(
+                place,
+                (&matched.ids, &matched.categories),
+                matched.rules.iter().copied(),
+                &commands,
+                budget,
+            )?;
             if shape.is_none() && linked.completed.is_empty() {
                 continue;
             }
             acts.push(Act {
                 index: u32::try_from(index).map_err(|_| ProcessingError::Bounds)?,
                 shape: Rc::clone(matched),
-                linked: (!linked.completed.is_empty()).then(|| Box::new(linked)),
+                linked: (!linked.completed.is_empty() || linked.remainder.is_some())
+                    .then(|| Box::new(linked)),
             });
         }
         Ok(())
@@ -1011,16 +1010,27 @@ impl<'a> SourceStream<'a> {
                 &actions,
                 nothing_built,
                 &mut budget,
-                |session, act: &Act<'a>, budget| {
+                |session, act: &Act<'a>, left, budget| {
                     let view = &views[session];
                     let Some(mut text) = view.action_text(act) else {
                         return Ok(None);
                     };
                     let identity = view.replay_identity(act.index()).filter(|_| !unproven);
                     let mut view = view;
-                    evaluator
-                        .record(act, &mut view, &mut text, identity, budget)
-                        .map(Some)
+                    let whole = budget.keeps_detail();
+                    let mut record = |detail, budget: &mut RetentionBudget| {
+                        let identity = identity.clone();
+                        evaluator.record(act, &mut view, &mut text, identity, detail, budget)
+                    };
+                    let shown =
+                        budget.reporting(1, left, |budget| record(RecordDetail::Whole, budget))?;
+                    if let Some(shown) = shown {
+                        return Ok(Some((shown, whole)));
+                    }
+                    let mut share = budget.least_share();
+                    let bare =
+                        budget.own(&mut share, |budget| record(RecordDetail::Bare, budget))?;
+                    Ok(bare.map(|record| (record, false)))
                 },
             )?;
             retained.omitted += unread_records + unread_chains;
@@ -1115,6 +1125,9 @@ impl<'a> Action<'a> for Act<'a> {
     }
     fn repeated(&self) -> u64 {
         self.linked.as_ref().map_or(0, |linked| linked.repeated)
+    }
+    fn remainder(&self) -> Option<&ActionRemainder> {
+        self.linked.as_ref()?.remainder.as_ref()
     }
 }
 

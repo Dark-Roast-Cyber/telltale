@@ -77,7 +77,9 @@ and inputs.
 - Requests only. `tool_result` and `tool_execution_end` are not forwarded, so
   outcomes stay unknown. `input` carries text sent by extensions as well as
   text the user typed, so `can_grant` is false.
-- Self-protection: `rules/pi-self-protection.yaml` covers writes, shell
+- Self-protection, recorded only unless
+  [`hooks.harness_protection`](../README.md#harness-protection) asks for more:
+  `rules/pi-self-protection.yaml` covers writes, shell
   writers, redirects and `git rm`/`git mv` on Pi extension directories and
   settings files. It also covers launches that drop the extension:
   `--no-extensions`, `-ne`, `--agent-dir` and `PI_CODING_AGENT_DIR=`. A
@@ -107,6 +109,15 @@ OpenCode pilot's ([install the pilot](opencode.md#install-the-pilot)); the
 transport is a copy of that plugin's. `onError: "deny"`, the default, returns
 `{block: true, reason: "Telltale: hook unavailable; tool call denied"}` in
 enforce mode when the hook cannot be reached. Detect-only never blocks.
+
+### What Telltale cannot control
+
+As for [OpenCode](opencode.md#what-telltale-cannot-control): with the
+`executable` missing, `detect_only` runs every call and `enforce` denies every
+call unless `onError: "noop"`. An extension that does not load (its file gone, a
+syntax error, an option outside its bounds) is logged and Pi starts without it,
+so every call runs, in `enforce` too. Remove `telltale.js` before the binary or
+`pi-extension.mjs`.
 
 ## Platforms
 

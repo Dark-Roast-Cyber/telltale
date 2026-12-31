@@ -1,11 +1,40 @@
 {
+  "antigravity-cli": {
+    "evidence": "documentation",
+    "complete": false,
+    "scope": "The 18 tools CLI 1.5.30 declared to its model in a scripted print-mode run on 2026-12-30, with the argument keys of those declarations. Other modes, plugins and the desktop app may offer more, such as read_url_content and generate_image, which the hooks reference names.",
+    "references": [
+      "https://antigravity.google/docs/hooks.md"
+    ],
+    "tools": [
+      {"name": "run_command", "kind": "shell", "operands": {"command": ["CommandLine"]}},
+      {"name": "read_file", "kind": "file_read", "operands": {"read": ["Path"]}},
+      {"name": "write_file", "kind": "file_write", "operands": {"written": ["Path"]}},
+      {"name": "edit_file", "kind": "file_write", "operands": {"written": ["Path"]}},
+      {"name": "search_web", "kind": "web"},
+      {"name": "invoke_subagent", "kind": "delegate"},
+      {"name": "define_subagent", "kind": "delegate"},
+      {"name": "send_message", "kind": "delegate"},
+      {"name": "swarm", "kind": "delegate"},
+      {"name": "run_workflow", "kind": "other", "reason": "Runs a Python script that starts agents and calls tools; the calls are not read out of it."},
+      {"name": "manage_task", "kind": "other", "reason": "Lists, stops or sends input to a command that is already running."},
+      {"name": "schedule", "kind": "other", "reason": "Sets a timer that sends a prompt back to the agent."},
+      {"name": "manage_subagents", "kind": "other", "reason": "Lists or stops subagents."},
+      {"name": "update_steps", "kind": "other", "reason": "Edits the agent's own plan."},
+      {"name": "ask_question", "kind": "other", "reason": "Asks the user a question."},
+      {"name": "call_mcp_tool", "kind": "other", "reason": "Read as the MCP tool its arguments name."},
+      {"name": "list_resources", "kind": "other", "reason": "Lists an MCP server's resources."},
+      {"name": "read_resource", "kind": "other", "reason": "Reads an MCP resource by a server-defined URI."}
+    ]
+  },
   "claude-code": {
     "evidence": "documentation",
     "complete": true,
-    "scope": "Tools listed in the published tools reference, read on 2026-11-17. The reference is not tied to the pinned release: it can list tools newer than the pin, and operand keys are those of the published hook input reference. The source is not published.",
+    "scope": "Tools listed in the published tools reference, read on 2026-11-17. The reference is not tied to the pinned release: it can list tools newer than the pin, and operand keys are those of the published hook input reference, and for `Monitor` of the Agent SDK reference, read on 2026-12-30. The source is not published.",
     "references": [
       "https://code.claude.com/docs/en/tools-reference",
-      "https://code.claude.com/docs/en/hooks#pretooluse-input"
+      "https://code.claude.com/docs/en/hooks#pretooluse-input",
+      "https://code.claude.com/docs/en/agent-sdk/typescript"
     ],
     "tools": [
       {
@@ -167,8 +196,12 @@
       },
       {
         "name": "Monitor",
-        "kind": "other",
-        "reason": "operand keys are not published"
+        "kind": "shell",
+        "operands": {
+          "command": [
+            "command"
+          ]
+        }
       },
       {
         "name": "PushNotification",
@@ -283,6 +316,10 @@
         "reason": "earlier tool; kept for transcripts written by earlier releases"
       }
     ]
+  },
+  "claude-cowork": {
+    "evidence": "unrecorded",
+    "scope": "The table is Claude Code's, recorded above, with the two tools the app serves itself (mcp__workspace__bash and mcp__workspace__web_fetch). Their names and argument keys were read from the Claude desktop app 20.10192.1, which publishes no list to cite."
   },
   "codex": {
     "evidence": "source",
@@ -474,7 +511,7 @@
         "name": "exec",
         "upstream": "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/code-mode-protocol/src/lib.rs#L54",
         "kind": "other",
-        "reason": "runs a script that calls other tools; no operand is declared for it"
+        "reason": "runs a script that calls other tools; the commands of its shell calls and its patches are read from the script"
       },
       {
         "name": "wait",
@@ -927,7 +964,7 @@
         "name": "execute",
         "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/codemode/tool.ts#L1075",
         "kind": "other",
-        "reason": "runs a script that calls other tools; no operand is declared for it"
+        "reason": "runs a script that calls other tools; the commands of its shell calls are read from the script"
       }
     ],
     "older_names": [

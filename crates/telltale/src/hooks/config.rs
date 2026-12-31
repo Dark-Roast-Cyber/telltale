@@ -42,6 +42,32 @@ pub enum Mode {
     Observe,
 }
 
+/// Which findings of the self-protection rules about a harness (its files, its
+/// directory, how it is launched) count under [`Mode::Enforce`]. Those that do not
+/// are recorded, and add nothing to a score that is returned, of this call or a
+/// later one. The rules about Telltale's own binary, state and configuration always
+/// count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HarnessProtection {
+    /// None.
+    Monitor,
+    /// Those of a rule that denies on its own; not of one that only asks.
+    Standard,
+    /// All.
+    Strict,
+}
+
+impl HarnessProtection {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Monitor => "monitor",
+            Self::Standard => "standard",
+            Self::Strict => "strict",
+        }
+    }
+}
+
 /// What the hook tells the harness when it cannot evaluate an action.
 /// Ordered from least to most strict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
@@ -226,6 +252,10 @@ pub struct RuleContent {
     /// then ordinary bundled rules that overrides, policies and replacement
     /// rules can tune or disable. Needs [`Self::self_protection`].
     pub tamper_prevention: bool,
+    /// Which self-protection rules about a harness count under enforcement. Read it
+    /// through [`Self::harness_protection`]. Tamper prevention locks these rules
+    /// too, so with it only `strict` is valid.
+    pub harness_protection: Option<HarnessProtection>,
     /// The enforcement test signatures (`engine::test_signature_document`):
     /// rules that match one harmless command each, for checking what a hook
     /// does end to end. Off by default. While on, a call that only those
@@ -243,12 +273,24 @@ impl Default for RuleContent {
             process_chain: true,
             self_protection: true,
             tamper_prevention: false,
+            harness_protection: None,
             test_signatures: false,
         }
     }
 }
 
 impl RuleContent {
+    /// The configured level; unset, `strict` with tamper prevention on and `monitor`
+    /// without.
+    pub fn harness_protection(&self) -> HarnessProtection {
+        self.harness_protection
+            .unwrap_or(if self.tamper_prevention {
+                HarnessProtection::Strict
+            } else {
+                HarnessProtection::Monitor
+            })
+    }
+
     /// The first file of user rule content that names an ID in the host rules'
     /// namespace (an override entry, or a rule or modifier in a rule document
     /// or package), while tamper prevention is on. A file that does not parse
@@ -680,6 +722,13 @@ impl Config {
         if self.rules.tamper_prevention && !self.rules.self_protection {
             return Err(ConfigError::Invalid(
                 "hooks.tamper_prevention.enabled needs hooks.self_protection_rules: it locks those rules",
+            ));
+        }
+        if self.rules.tamper_prevention
+            && self.rules.harness_protection() != HarnessProtection::Strict
+        {
+            return Err(ConfigError::Invalid(
+                "hooks.tamper_prevention.enabled needs hooks.harness_protection to be strict or unset: it locks those rules",
             ));
         }
         if self.grants.enabled && !self.rules.self_protection {

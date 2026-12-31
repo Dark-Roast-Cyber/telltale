@@ -403,8 +403,10 @@ pub const ADAPTER: Adapter = Adapter {
     can_ask: CAN_ASK,
     can_grant: CAN_GRANT,
     is_unique_call_id: |_| false,
+    sender: |_| None,
     parse: parse_payload,
     render,
+    no_opinion: "",
     looks_like_pre_tool_use,
     install: Install {
         usage: "  telltale hooks copilot-cli settings [--fail-closed] [COMMAND]
@@ -440,6 +442,7 @@ pub const ADAPTER: Adapter = Adapter {
             )
             },
         ],
+        hook_table: "hooks",
         plugin_wrapper: None,
     },
     // Blocks a preToolUse; other events continue (E2E `fail-exit1`).

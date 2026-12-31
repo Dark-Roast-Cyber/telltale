@@ -1,6 +1,6 @@
 //! Action interpretation beside the frozen session compatibility view. No I/O.
 use self::downloads::Downloads;
-use self::links::{Commands, Execution, Linked, Links, Place};
+use self::links::{Commands, Execution, Linked, Place, SessionLinks};
 use super::Severity;
 use super::modifier_link::Told;
 use super::retention::Weight;
@@ -102,6 +102,7 @@ impl<'a> ModifierKind<'a> {
 /// An export's session-linked modifiers by kind, each group in declaration
 /// order. Only the first download-linked modifier is evaluated. Same-action
 /// modifiers stay with `triggered_modifiers`, which owns their eligibility.
+#[derive(Clone)]
 struct ModifierGroups<'a> {
     sequences: Vec<&'a RuleV1CompatibilityModifier>,
     declared: Vec<(&'a RuleV1CompatibilityModifier, &'a ModifierLink)>,
@@ -168,7 +169,8 @@ fn once(
         budget.charge(text.len() + sanitized.len())?;
         return Ok(sanitized.clone());
     }
-    let sanitized = sanitize(text, budget)?;
+    // The rule's text is no cost of the call that is first to show it.
+    let sanitized = budget.on(Account::Own, |budget| sanitize(text, budget))?;
     known
         .borrow_mut()
         .insert(text.to_owned(), sanitized.clone());
@@ -226,6 +228,12 @@ pub struct DetailedEvaluationOptions {
     /// It counts only for what comes after it.
     /// Off, a call counts as run.
     pub chains_need_results: bool,
+    /// Rules, by ID, that a host records and does not act on. They match, score and
+    /// complete chains as ever, and [`ActionFinding::remainder`] says what an action
+    /// comes to without them. One thing is added to the findings: a chain that such a
+    /// rule completed is reported again for a later action that completes it without
+    /// the rule. The semantic identity names these rules. Empty, nothing changes.
+    pub set_apart: BTreeSet<String>,
 }
 impl DetailedEvaluationOptions {
     /// Checks the bounds: at most 32 neighbors either side and a linked
@@ -617,6 +625,20 @@ impl SessionRecordLink {
     }
 }
 
+/// What an action comes to when the rules of [`DetailedEvaluationOptions::set_apart`]
+/// match nothing, in its session as in the action itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ActionRemainder {
+    /// Its promotion score, never more than [`ActionFinding::promotion_score`].
+    pub score: u64,
+    /// The part of `score` that [`ActionFinding::repeated_chain_points`] names.
+    pub repeated_chain_points: u64,
+    /// The rules and chains of the action that do not count, sorted: those set apart,
+    /// and the chains that need one of them as a step.
+    pub left_out: Vec<String>,
+}
+
 /// Immutable, constructor-sanitized detailed output; never an Event3 body.
 ///
 /// This is a Rust value, not a wire format: it deliberately does not implement
@@ -644,6 +666,7 @@ pub struct ActionFinding {
     categories: Vec<String>,
     promotion_score: u64,
     repeated_chain_points: u64,
+    remainder: Option<ActionRemainder>,
     contributions: Vec<ActionContribution>,
     evidence: Vec<ActionEvidence>,
     context: Vec<ActionContextEntry>,
@@ -654,8 +677,8 @@ pub struct ActionFinding {
 telltale_schema::debug_for_logs!(ActionFinding {
     canonical_findings, coordinate, finding_kind, severity, supporting_observation_ids,
     detector_kind, observation_id, kind, stage, tool_name, timeline_index, occurred_at,
-    replay_identity, rule_ids, categories, promotion_score, repeated_chain_points, contributions,
-    evidence, context, session_event_index, session_record_link, destination_facts,
+    replay_identity, rule_ids, categories, promotion_score, repeated_chain_points, remainder,
+    contributions, evidence, context, session_event_index, session_record_link, destination_facts,
 } instead {
     session_id: telltale_schema::event::session_for_logs(session_id.as_deref()),
 });
@@ -737,10 +760,17 @@ impl ActionFinding {
     /// [`DetailedEvaluationOptions::chains_need_results`] left it for this one. A host
     /// that adds up the scores of a session's calls takes them off, so that trying
     /// one thing again and again does not add up to many. For a process chain these
-    /// are all points of a repeat that a scan without the option leaves out. 0 without
-    /// the option.
+    /// are all points of a repeat that a scan without the option leaves out. So are those
+    /// of a chain reported again for [`DetailedEvaluationOptions::set_apart`]. 0 without
+    /// either option.
     pub fn repeated_chain_points(&self) -> u64 {
         self.repeated_chain_points
+    }
+    /// What the action comes to without the rules of
+    /// [`DetailedEvaluationOptions::set_apart`]. `None` where they change nothing: none
+    /// matched in the session so far.
+    pub fn remainder(&self) -> Option<&ActionRemainder> {
+        self.remainder.as_ref()
     }
     /// The contributions that make up the promotion score.
     pub fn contributions(&self) -> &[ActionContribution] {
@@ -1134,6 +1164,12 @@ pub(crate) fn provenance_with(
     if options.chains_need_results {
         frame(&mut hash, b"chains-need-results");
     }
+    if !options.set_apart.is_empty() {
+        frame(&mut hash, b"set-apart");
+        for id in &options.set_apart {
+            frame(&mut hash, id.as_bytes());
+        }
+    }
     if let Some(tokenization) = tokenization {
         frame(&mut hash, b"tokenization");
         frame(&mut hash, tokenization.as_bytes());
@@ -1162,13 +1198,11 @@ struct ActionView {
     /// Offsets of the pipes between command stages in the `command` field, by
     /// the shell reader and by a plain reading of the same text.
     pipes: [Vec<usize>; 2],
-    /// The `command` field as a shell leaves its words, then each command inside it
-    /// the same way, when that differs. Rules over the whole field also match this,
-    /// but it is no field: redaction relies on the quotes it lacks, so evidence never
-    /// shows it.
-    unquoted_command: String,
+    /// What rules over a whole command read as one, in order: the `command` field, or
+    /// each command in it of a call that holds several.
+    parts: Vec<CommandPart>,
     /// Where the commands inside the `command` field are, by byte range: what
-    /// `unquoted_command` reads on their own after the field.
+    /// [`CommandPart::unquoted`] reads on their own after the part.
     inner_commands: Vec<(usize, usize)>,
     /// The `command` field with its comments blank at the same offsets, when it
     /// has any. Rules over the whole field also match this, so a comment cannot
@@ -1209,13 +1243,29 @@ struct ActionView {
     /// In a shell call, how much of `file_path` is the parameters of its stages.
     /// What follows was read further into them and is no part of a replay identity.
     recorded_paths: Option<usize>,
+    /// Where a call holds several commands, what of `file_path` those that read the
+    /// files they name have named. Another only names a file, and reads none.
+    read_paths: Vec<Range<usize>>,
     /// Where in `file_path` the files input redirections open are. These are read
     /// whatever else the call does, and say nothing of its other words.
     opened_paths: Range<usize>,
     /// The fields and `recorded_paths` of this call read without its declared
     /// operation, when they differ: the replay identity covers what it covered
-    /// before declarations existed, so a declaration never changes it.
+    /// before declarations existed. A declaration changes it only for a call that
+    /// [`holds_unread_calls`].
     replay_basis: Option<Box<ReplayBasis>>,
+}
+
+/// A command in the `command` field that the call runs by itself.
+#[derive(Default)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+struct CommandPart {
+    /// Where it stands in the field.
+    range: Range<usize>,
+    /// It as a shell leaves its words, then each command inside it the same way, when
+    /// that differs. Rules over the whole command also match this, but it is no field:
+    /// redaction relies on the quotes it lacks, so evidence never shows it.
+    unquoted: String,
 }
 
 /// What the replay identity reads of a call.
@@ -1258,6 +1308,11 @@ impl ActionView {
                 .or_insert(text);
         }
     }
+    /// Where the next path put into `file_path` starts.
+    fn next_path(&self) -> usize {
+        let len = self.text("file_path").len();
+        len + usize::from(len > 0)
+    }
     fn text(&self, field: &str) -> &str {
         if field == "tool_kind" {
             return self.kind.map_or("", ToolKind::as_str);
@@ -1282,20 +1337,19 @@ impl ActionView {
             &self.uncommented_command
         }
     }
-    /// The command with its quotes read away, as one text and then each command
-    /// inside it on its own, each with the offset of every byte in the command.
+    /// A part with its quotes read away, as one text and then each command
+    /// inside it on its own, each with the offset of every byte in the part.
     /// A reading equal to what it reads adds nothing and is left out.
     fn quote_free_readings(
         &self,
+        part: &CommandPart,
         budget: &mut RetentionBudget,
     ) -> Result<Vec<(String, Vec<u32>)>, ProcessingError> {
         let code = self.command_code();
         let mut readings = Vec::new();
-        if code.is_empty() {
-            return Ok(readings);
-        }
-        for (start, end) in
-            std::iter::once((0, code.len())).chain(self.inner_commands.iter().copied())
+        let whole = (part.range.start, part.range.end);
+        for (start, end) in std::iter::once(whole)
+            .chain(spans_in(&self.inner_commands, &part.range).iter().copied())
         {
             let Some(piece) = code.get(start..end) else {
                 continue;
@@ -1305,7 +1359,7 @@ impl ActionView {
             if text == piece {
                 continue;
             }
-            let base = u32::try_from(start).unwrap_or(u32::MAX);
+            let base = u32::try_from(start - part.range.start).unwrap_or(u32::MAX);
             for at in &mut origin {
                 *at = at.saturating_add(base);
             }
@@ -1320,6 +1374,51 @@ impl ActionView {
             .chain(self.kind.map(|kind| ("tool_kind", kind.as_str())))
             .collect()
     }
+    /// The fields as rules read them, each with its offset in the field: where a call
+    /// holds several commands, each is a field of its own, also in `url`, which ends in
+    /// the command.
+    fn rule_fields(&self) -> Vec<(&'static str, &str, usize)> {
+        let mut fields = Vec::new();
+        for (field, text) in self.fields() {
+            if self.parts.len() < 2 || !matches!(field, "command" | "url") {
+                fields.push((field, text, 0));
+                continue;
+            }
+            let before = text.len() - self.text("command").len();
+            if before > 0 {
+                fields.push((field, &text[..before - 1], 0));
+            }
+            for CommandPart { range, .. } in &self.parts {
+                let (start, end) = (before + range.start, before + range.end);
+                fields.push((field, &text[start..end], start));
+            }
+        }
+        fields
+    }
+    /// Where in `file_path` the paths are that a rule for files read takes.
+    fn searched_paths(&self) -> Vec<Range<usize>> {
+        let opened = std::iter::once(self.opened_paths.clone());
+        if self.parts.len() > 1 {
+            self.read_paths.iter().cloned().chain(opened).collect()
+        } else if self.reads_paths {
+            std::iter::once(0..self.text("file_path").len()).collect()
+        } else {
+            opened.collect()
+        }
+    }
+    /// The number of the part that holds the byte `at` of the `command` field.
+    fn part_at(&self, at: usize) -> Option<usize> {
+        self.parts
+            .partition_point(|part| part.range.start <= at)
+            .checked_sub(1)
+    }
+}
+
+/// Those of `spans`, which are in order, that stand in `range`.
+fn spans_in<'s>(spans: &'s [(usize, usize)], range: &Range<usize>) -> &'s [(usize, usize)] {
+    let from = spans.partition_point(|span| span.0 < range.start);
+    let to = spans.partition_point(|span| span.0 < range.end);
+    &spans[from..to]
 }
 fn string(value: &JsonValue) -> Option<&str> {
     if let JsonValue::String(v) = value {
@@ -1334,7 +1433,8 @@ fn string(value: &JsonValue) -> Option<&str> {
 /// the declaration can add to that reading, the call is read again with it, on
 /// a detached budget, so the declaration neither spends the source's work nor
 /// makes a read fail that succeeded without it; if that read fails, the call
-/// keeps the first. Most declared calls hold in their arguments all that their
+/// keeps the first. In a source that ran out of work both are on the call's own
+/// share, and a call for which that is too little is not read. Most declared calls hold in their arguments all that their
 /// declaration names, and are read once. An imported observation is no
 /// action: its view is empty.
 fn view(
@@ -1360,7 +1460,7 @@ fn command_view(
         return Ok(base);
     };
     if declaration_adds(observation, tool, operation, budget) {
-        return Ok(declared_view(observation, budget, base));
+        return declared_view(observation, budget, base);
     }
     Ok(base)
 }
@@ -1374,7 +1474,7 @@ fn declaration_adds(
     observation: &CanonicalObservationV2,
     tool: &ToolObservation,
     operation: &ToolOperation,
-    budget: &RetentionBudget,
+    budget: &mut RetentionBudget,
 ) -> bool {
     if tool_arguments::reads_paths(tool, true) != tool_arguments::reads_paths(tool, false)
         || tool_arguments::writes_by_kind(tool, true) != tool_arguments::writes_by_kind(tool, false)
@@ -1411,30 +1511,50 @@ fn declaration_adds(
     {
         return false;
     }
-    read_arguments(observation, tool, &mut budget.detached(), false)
+    budget
+        .beside(|budget| read_arguments(observation, tool, budget, false))
         .map_or(true, |mut reading| reading.declare(operation))
 }
 
 /// The view of a call read with its declaration, on a detached budget, which
 /// keeps the replay identity of the reading without it, `base`, when the two
-/// differ. A failed reading leaves `base`.
+/// differ, unless the call [`holds_unread_calls`]. A failed reading leaves `base`,
+/// except where the call's own share did not suffice.
 fn declared_view(
     observation: &CanonicalObservationV2,
-    budget: &RetentionBudget,
+    budget: &mut RetentionBudget,
     base: ActionView,
-) -> ActionView {
-    match read_view(observation, &mut budget.detached(), true) {
-        Ok(mut declared) => {
-            if declared.fields != base.fields || declared.recorded_paths != base.recorded_paths {
-                declared.replay_basis = Some(Box::new(ReplayBasis {
-                    fields: base.fields,
-                    recorded_paths: base.recorded_paths,
-                }));
+) -> Result<ActionView, ProcessingError> {
+    Ok(
+        match budget.beside(|budget| read_view(observation, budget, true)) {
+            Ok(mut declared) => {
+                if !holds_unread_calls(observation, &base)
+                    && (declared.fields != base.fields
+                        || declared.recorded_paths != base.recorded_paths)
+                {
+                    declared.replay_basis = Some(Box::new(ReplayBasis {
+                        fields: base.fields,
+                        recorded_paths: base.recorded_paths,
+                    }));
+                }
+                declared
             }
-            declared
-        }
-        Err(_) => base,
-    }
+            Err(error) if budget.ran_out() => return Err(error),
+            Err(_) => base,
+        },
+    )
+}
+
+/// Whether a call holds other calls of which `base`, its reading without its
+/// declaration, has nothing but the call's own tool name, as where they stand in a
+/// list. By that reading, all such calls of one time and ID would be the same.
+fn holds_unread_calls(observation: &CanonicalObservationV2, base: &ActionView) -> bool {
+    let ObservationBody::Tool(tool) = observation.body() else {
+        return false;
+    };
+    tool.operation()
+        .is_some_and(ToolOperation::replaces_command)
+        && base.fields.keys().all(|field| *field == "tool_name")
 }
 
 /// What the keys of a call's arguments say, or its command text where it has
@@ -1574,7 +1694,15 @@ fn read_view(
             out.lone_return = command
                 .match_indices('\r')
                 .any(|(at, _)| !command[at + 1..].starts_with('\n'));
-            let shell = super::shell_text::read(&command);
+            let held = tool.operation().filter(|_| declared);
+            let held = held.map_or(&[][..], tool_arguments::held_commands);
+            let (shell, parts) = if held.len() > 1 {
+                super::shell_text::read_each(held)
+            } else {
+                let shell = super::shell_text::read(&command);
+                let whole = 0..shell.command.len();
+                (shell, vec![whole])
+            };
             budget.charge(shell.work)?;
             out.put("authored_content", shell.authored);
             if shell.command != command {
@@ -1589,11 +1717,18 @@ fn read_view(
             // Comments are blank in the code, so this trims one off a stage's end.
             // The span holds in the command, which keeps its comments.
             budget.charge(shell.code.len())?;
+            let (mut statements, mut plain) = (Vec::new(), Vec::new());
+            for Range { start, end } in parts.iter().cloned() {
+                let code = &shell.code[start..end];
+                let spans = statement_spans(code).into_iter();
+                statements.extend(spans.map(|span| start + span.start..start + span.end));
+                plain.extend(plain_pipes(code).into_iter().map(|pipe| start + pipe));
+            }
             let spans = shell
                 .stages
                 .iter()
                 .cloned()
-                .chain(statement_spans(&shell.code))
+                .chain(statements.iter().cloned())
                 .map(|span| trimmed(&shell.code, span))
                 .filter(|span| !span.is_empty())
                 .map(|span| (span.start, span.end))
@@ -1608,16 +1743,26 @@ fn read_view(
                 .map(|span| (span.start, span.end))
                 .filter(|span| !spans.contains(span))
                 .collect::<BTreeSet<_>>();
-            out.pipes = [shell.pipes, plain_pipes(&shell.code)];
+            out.pipes = [shell.pipes, plain];
             out.unrun = shell.unrun;
-            let last_pipe = out.pipes.iter().flatten().max().copied();
             let every_span = spans.union(&inner).copied().collect::<Vec<_>>();
-            let last_start = every_span.last().map(|span| span.0);
-            let mut operands = BTreeSet::new();
-            let mut opened = BTreeSet::new();
+            // What follows a stage, and which files it names to be read, is a matter of
+            // the command it stands in.
+            let part_of = |at: usize| parts.partition_point(|part| part.start <= at) - 1;
+            let mut last_pipes = vec![None; parts.len()];
+            for pipe in out.pipes.iter().flatten() {
+                let last = &mut last_pipes[part_of(*pipe)];
+                *last = (*last).max(Some(*pipe));
+            }
+            let mut last_starts = vec![None; parts.len()];
+            for (start, _) in &every_span {
+                last_starts[part_of(*start)] = Some(*start);
+            }
+            let mut operands = vec![BTreeSet::new(); parts.len()];
+            let mut opened = BTreeMap::<String, BTreeSet<usize>>::new();
             // A call's identity holds the plain split of what it recorded, as written.
             // The reader's own stages and a word's other reading only find more in it.
-            let split = statement_spans(&shell.code)
+            let split = statements
                 .into_iter()
                 .map(|span| trimmed(&shell.code, span))
                 .map(|span| (span.start, span.end))
@@ -1630,6 +1775,8 @@ fn read_view(
                 let stage = &command[start..end];
                 budget.charge(stage.len())?;
                 let from = out.commands.len();
+                let part = part_of(start);
+                let (last_pipe, last_start) = (last_pipes[part], last_starts[part]);
                 let mut launched = Vec::new();
                 // A word means what is left once a shell takes its escapes, and
                 // a Windows path keeps them, so both readings count.
@@ -1642,7 +1789,7 @@ fn read_view(
                     if reading.len() == stage.len() || out.commands.last() != Some(&tokens) {
                         let kept = without_written(reading);
                         let words = tokenize(&kept);
-                        operands.extend(read_operands(
+                        operands[part].extend(read_operands(
                             (&kept, &words),
                             kept.len() != reading.len(),
                             last_pipe.is_some_and(|pipe| pipe >= end),
@@ -1652,7 +1799,9 @@ fn read_view(
                             budget.charge(kept.len())?;
                             out.open(&file_reads::words(&kept));
                         }
-                        opened.extend(input_files(reading, &tokens));
+                        for file in input_files(reading, &tokens) {
+                            opened.entry(file).or_default().insert(part);
+                        }
                         let script = joined_script(&tokens).map(<[String]>::to_vec);
                         launched.extend(launched_stages(&tokens, budget)?);
                         if index == 0 && split.contains(&(start, end)) {
@@ -1675,7 +1824,9 @@ fn read_view(
                     if let Some(tokens) = words
                         && !out.commands.ends_with(std::slice::from_ref(&tokens))
                     {
-                        opened.extend(input_files(stage, &tokens));
+                        for file in input_files(stage, &tokens) {
+                            opened.entry(file).or_default().insert(part);
+                        }
                         let script = joined_script(&tokens).map(<[String]>::to_vec);
                         launched.extend(launched_stages(&tokens, budget)?);
                         out.stage_spans.push(start..end);
@@ -1708,10 +1859,21 @@ fn read_view(
                 }
             }
             charge_commands(&out.commands, budget)?;
+            let mut reads = vec![out.reads_paths; parts.len()];
+            for (tokens, span) in out.commands.iter().zip(&out.stage_spans) {
+                let reads = &mut reads[part_of(span.start)];
+                *reads = *reads || reads_named_paths(tokens);
+            }
             // A tool that reads by name reads every path it is given, and so
             // does a call that names a path outside its command.
             if !out.reads_paths {
-                operands.extend(out.text("file_path").split_whitespace().map(str::to_owned));
+                let holds_one = parts.len() < 2;
+                let reading = operands.into_iter().zip(&reads);
+                let reading = reading.filter(|(_, reads)| holds_one || **reads);
+                let mut operands: BTreeSet<_> = reading.flat_map(|(names, _)| names).collect();
+                if holds_one {
+                    operands.extend(out.text("file_path").split_whitespace().map(str::to_owned));
+                }
                 out.read_operands = Some(operands);
             }
             for path in tool_arguments::tool_read_paths(tool, declared) {
@@ -1719,45 +1881,71 @@ fn read_view(
                 out.opened.names.extend(names);
             }
             if out.credentials {
-                out.opened.names.extend(opened.iter().cloned());
+                out.opened.names.extend(opened.keys().cloned());
             }
-            out.reads_paths |= out.commands.iter().any(|tokens| reads_named_paths(tokens));
+            out.reads_paths |= reads.contains(&true);
             out.put("command", command.clone());
             if shell.code != command {
                 budget.charge(shell.code.len())?;
                 out.uncommented_command.clone_from(&shell.code);
             }
             out.inner_commands = inner.iter().copied().collect();
-            let mut unquoted = super::shell_text::unquoted(&shell.code);
-            for (start, end) in &inner {
-                unquoted.push('\n');
-                unquoted.push_str(&super::shell_text::unquoted(&shell.code[*start..*end]));
-            }
-            if unquoted != shell.code {
-                budget.charge(unquoted.len())?;
-                out.unquoted_command = unquoted;
+            for range in parts.iter().filter(|part| !part.is_empty()).cloned() {
+                let code = &shell.code[range.clone()];
+                let mut unquoted = super::shell_text::unquoted(code);
+                for (start, end) in spans_in(&out.inner_commands, &range) {
+                    unquoted.push('\n');
+                    unquoted.push_str(&super::shell_text::unquoted(&shell.code[*start..*end]));
+                }
+                if unquoted == code {
+                    unquoted.clear();
+                } else {
+                    budget.charge(unquoted.len())?;
+                }
+                out.parts.push(CommandPart { range, unquoted });
             }
             // Command parameters, never interpreter code or quoted prose, are paths.
             let commands = std::mem::take(&mut out.commands);
             out.given_paths = out.text("file_path").len();
+            // Of a call that holds several, the commands whose part reads what it names.
+            let several = parts.len() > 1;
+            let in_reader = out.stage_spans.iter();
+            let in_reader = in_reader.map(|span| several && reads[part_of(span.start)]);
+            let in_reader = in_reader.collect::<Vec<_>>();
             for index in &recorded {
+                let from = out.next_path();
                 for token in paths(&commands[*index]) {
                     out.put("file_path", token.to_owned());
+                }
+                let to = out.text("file_path").len();
+                if in_reader[*index] && from < to {
+                    out.read_paths.push(from..to);
                 }
             }
             out.recorded_paths = Some(out.text("file_path").len());
             let from = out.text("file_path").len();
-            for file in opened {
+            for (file, by) in opened {
+                let start = out.next_path();
+                let end = start + file.len();
                 out.put("file_path", file);
+                if several && by.iter().any(|part| reads[*part]) {
+                    out.read_paths.push(start..end);
+                }
             }
             out.opened_paths = from..out.text("file_path").len();
             // Nested commands repeat each other's words, which name a path once.
-            let mut seen = BTreeSet::new();
+            let mut seen = BTreeMap::new();
             for (index, tokens) in commands.iter().enumerate() {
                 if recorded.binary_search(&index).is_err() {
                     for token in paths(tokens) {
-                        if seen.insert(token) {
+                        let (place, read) = seen.entry(token).or_insert_with(|| {
+                            let start = out.next_path();
                             out.put("file_path", token.to_owned());
+                            (start..start + token.len(), false)
+                        });
+                        if in_reader[index] && !*read {
+                            *read = true;
+                            out.read_paths.push(place.clone());
                         }
                     }
                 }
@@ -1800,7 +1988,7 @@ pub(super) fn assert_one_reading_matches_two(observation: &CanonicalObservationV
     let base = read_view(observation, &mut twice, false).expect("within budget");
     let double = match observation.body() {
         ObservationBody::Tool(tool) if tool.operation().is_some() => {
-            declared_view(observation, &twice, base)
+            declared_view(observation, &mut twice, base).unwrap()
         }
         _ => base,
     };
@@ -1878,7 +2066,7 @@ fn paths(tokens: &[String]) -> impl Iterator<Item = &str> {
         .iter()
         .skip(1)
         .map(String::as_str)
-        .filter(|token| !token.contains(char::is_whitespace))
+        .filter(|token| !token.is_empty() && !token.contains(char::is_whitespace))
 }
 
 /// The words of a script that stands unquoted after a shell's `-c` or `eval`, as an
@@ -2617,11 +2805,13 @@ type NativeField<'a> = (&'static str, &'a str, usize, Option<Range<usize>>);
 /// The command that holds stage `index`, from the stage's start. A stage can end
 /// before its command does: an argv array joined into text, or a lone carriage
 /// return that the reader ends a line at but a POSIX shell keeps in a word, runs
-/// the read to the command's end.
+/// the read to the command's end, never into another command of the call.
 fn command_extent(view: &ActionView, index: usize) -> Range<usize> {
     let span = view.stage_spans[index].clone();
     if view.argv || view.lone_return {
-        span.start..view.text("command").len()
+        let part = view.part_at(span.start);
+        let end = part.map_or(span.end, |part| view.parts[part].range.end);
+        span.start..end
     } else {
         span
     }
@@ -2718,31 +2908,43 @@ fn native_fields<'a>(
         }
         return Ok(selected);
     }
-    let fields = view.fields();
+    if matches!(id, "execution.shell" | "install.package_manager") {
+        if view.text("command").is_empty() {
+            return Ok(selected);
+        }
+        charge_commands(&view.commands, budget)?;
+        let counts = if id == "execution.shell" {
+            shell_stage
+        } else {
+            package_stage
+        };
+        // The first in each command that a rule reads as one.
+        let mut last = None;
+        for (tokens, stage) in view.commands.iter().zip(&view.stage_spans) {
+            let part = view.part_at(stage.start);
+            if last != part && counts(tokens) {
+                last = part;
+                let command = part.map_or(0..0, |part| view.parts[part].range.clone());
+                let counted = stage.start - command.start..stage.end - command.start;
+                let text = &view.text("command")[command.clone()];
+                selected.push(("command", text, command.start, Some(counted)));
+            }
+        }
+        return Ok(selected);
+    }
+    // The file an opened command names, looked for once in the whole field.
+    let mut in_command = None;
     let action = |name: &str| {
         matches!(
             name,
             "command" | "file_path" | "url" | "arguments" | "written_path"
         )
     };
-    for (field, text) in fields {
+    for (field, text, offset) in view.rule_fields() {
         // `Some(counted)` selects the field; `counted` is the occurrence a
         // predicate over one stage, token or reference counted.
         let whole = |matches: bool| matches.then_some(None);
         let selection = match id {
-            "execution.shell" | "install.package_manager" if field == "command" => {
-                charge_commands(&view.commands, budget)?;
-                let counts = if id == "execution.shell" {
-                    shell_stage
-                } else {
-                    package_stage
-                };
-                view.commands
-                    .iter()
-                    .position(|tokens| counts(tokens))
-                    .map(|stage| Some(view.stage_spans[stage].clone()))
-            }
-            "execution.shell" | "install.package_manager" => None,
             "secret.private_key.read" => {
                 let key = |path: &str, budget: &mut RetentionBudget| {
                     // `if=id_rsa`, `--include=id_rsa`.
@@ -2754,14 +2956,16 @@ fn native_fields<'a>(
                         || regex(&native.key_file, value, budget)?)
                 };
                 if field == "file_path" {
-                    let searched = if view.reads_paths {
-                        0..text.len()
-                    } else {
-                        view.opened_paths.clone()
-                    };
-                    let within = text.get(searched.clone()).unwrap_or_default();
-                    match find(&native.key_file, within, budget)? {
-                        Some(hit) => Some(searched.start + hit.start..searched.start + hit.end),
+                    let mut hit = None;
+                    for searched in view.searched_paths() {
+                        let within = text.get(searched.clone()).unwrap_or_default();
+                        if let Some(found) = find(&native.key_file, within, budget)? {
+                            hit = Some(searched.start + found.start..searched.start + found.end);
+                            break;
+                        }
+                    }
+                    match hit {
+                        Some(hit) => Some(hit),
                         None => match named_token(text, Some(&view.opened.names), budget, key)? {
                             None => named_token(text, Some(&view.copied.names), budget, key)?,
                             opened => opened,
@@ -2770,7 +2974,14 @@ fn native_fields<'a>(
                     .map(Some)
                 } else if field == "command" {
                     let files = [&view.opened, &view.copied];
-                    opened_in_command(view, &files, native, budget, key)?.map(Some)
+                    let path = match in_command.take() {
+                        Some(path) => path,
+                        None => opened_in_command(view, &files, native, budget, key)?,
+                    };
+                    let part = offset..offset + text.len();
+                    let here = path.clone().filter(|path| part.contains(&path.start));
+                    in_command = Some(path);
+                    here.map(|path| Some(path.start - offset..path.end - offset))
                 } else if field == "tool_result" {
                     find(&native.private_key_block, text, budget)?.map(Some)
                 } else {
@@ -2784,6 +2995,11 @@ fn native_fields<'a>(
             ),
             "approval.bypass.context" => whole(regex(&native.approval_bypass, text, budget)?),
             "tool.injection.shape" => whole(regex(&native.tool_injection, text, budget)?),
+            "credential.cloud_harvest" if field == "file_path" && view.parts.len() > 1 => {
+                let read = view.read_paths.iter();
+                selected.extend(read.map(|at| (field, &text[at.clone()], at.start, None)));
+                None
+            }
             // Shell parameters are path tokens too. A credential path handed to
             // a CLI that authenticates with it is not a read of the file.
             "credential.cloud_harvest" => whole(
@@ -2804,7 +3020,7 @@ fn native_fields<'a>(
             _ => whole(true),
         };
         if let Some(counted) = selection {
-            selected.push((field, text, 0, counted));
+            selected.push((field, text, offset, counted));
         }
     }
     Ok(selected)
@@ -3084,7 +3300,6 @@ pub(crate) fn evaluate(
 ) -> Result<(Vec<ActionFinding>, BTreeMap<String, usize>), ProcessingError> {
     let mut evaluated = ActionEvaluator::new(export, compiled, options, None)?.evaluate(
         observations,
-        None,
         budget,
         None,
     )?;
@@ -3116,6 +3331,7 @@ struct Matched<'a> {
 
 /// One modifier an action completes, with the observations that support it;
 /// none when the action alone does.
+#[derive(Clone)]
 struct Completed<'a> {
     modifier: &'a RuleV1CompatibilityModifier,
     score: u64,
@@ -3132,6 +3348,8 @@ struct Candidate<'a> {
     link: Option<(&'a RuleV1CompatibilityModifier, Range<usize>)>,
     /// See [`ActionFinding::repeated_chain_points`].
     repeated: u64,
+    /// See [`ActionFinding::remainder`].
+    remainder: Option<ActionRemainder>,
 }
 impl<'a> Action<'a> for Candidate<'a> {
     fn index(&self) -> usize {
@@ -3149,6 +3367,9 @@ impl<'a> Action<'a> for Candidate<'a> {
     fn repeated(&self) -> u64 {
         self.repeated
     }
+    fn remainder(&self) -> Option<&ActionRemainder> {
+        self.remainder.as_ref()
+    }
 }
 
 /// An action as selection and its record read it.
@@ -3163,6 +3384,8 @@ trait Action<'a> {
     fn executes_download(&self) -> bool;
     /// See [`ActionFinding::repeated_chain_points`].
     fn repeated(&self) -> u64;
+    /// See [`ActionFinding::remainder`].
+    fn remainder(&self) -> Option<&ActionRemainder>;
 }
 
 /// The rules of an action, then its modifiers, with what each contributes. `all`
@@ -3365,29 +3588,10 @@ pub(crate) struct SessionActions<'a> {
     findings: Vec<ActionFinding>,
     candidates: Vec<Candidate<'a>>,
     pub(crate) replay_counts: BTreeMap<String, usize>,
-    /// How many observations were read before the source ran out of work.
-    pub(crate) read: usize,
-}
-impl SessionActions<'_> {
-    /// Adds the actions among the observations read after this one's.
-    pub(crate) fn extend(&mut self, later: Self) {
-        let read = self.read;
-        self.candidates
-            .extend(later.candidates.into_iter().filter(|c| c.index >= read));
-        self.read = later.read;
-    }
-
-    /// How many of these observations are actions.
-    pub(crate) fn count_in(&self, observations: &BTreeSet<usize>) -> usize {
-        observations
-            .iter()
-            .filter(|at| {
-                self.candidates
-                    .binary_search_by_key(*at, |candidate| candidate.index)
-                    .is_ok()
-            })
-            .count()
-    }
+    /// The observations that cost more to read than their share.
+    pub(crate) unread: BTreeSet<usize>,
+    /// What each observation has left of its share, for its record.
+    shares: Vec<usize>,
 }
 
 /// A source's action records, by session.
@@ -3406,10 +3610,18 @@ pub(crate) struct Calls {
     finished: Option<Vec<Option<usize>>>,
 }
 
-/// The observations of a session to read again, and what is known of every one
-/// ([`ActionEvaluator::calls`]), which none of them pays for.
-#[derive(Clone, Copy)]
-pub(crate) struct Selected<'s>(pub(crate) &'s BTreeSet<usize>, pub(crate) &'s Calls);
+/// Whether a record has calls around it to show.
+fn has_context(options: &ContextOptions, index: usize, observations: usize) -> bool {
+    options.before.min(index) + options.after.min(observations - 1 - index) > 0
+}
+
+/// What a record shows beside what it says. Each gives way to the next.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum RecordDetail {
+    Whole,
+    WithoutContext,
+    Bare,
+}
 
 /// Evaluates the actions of one source's sessions.
 pub(crate) struct ActionEvaluator<'a> {
@@ -3456,34 +3668,62 @@ impl<'a> ActionEvaluator<'a> {
             });
         }
         let (observations, actions): (Vec<_>, Vec<_>) = sessions.into_iter().unzip();
-        let (findings, candidates): (Vec<_>, Vec<_>) = actions
-            .into_iter()
-            .map(|actions: SessionActions<'a>| (actions.findings, actions.candidates))
-            .unzip();
+        let (mut findings, mut candidates, mut shares) = (Vec::new(), Vec::new(), Vec::new());
+        for actions in actions {
+            findings.push(actions.findings);
+            candidates.push(actions.candidates);
+            shares.push(actions.shares);
+        }
         let mut texts = NeighborTexts::default();
         self.retain(
             &candidates,
             findings,
             budget,
-            |session, candidate, budget| {
+            |session, candidate, _, budget| {
                 let observations: &[&CanonicalObservationV2] = observations[session];
                 let observation = observations[candidate.index];
-                let view = view(observation, budget)?;
-                let identity = replay(observation, &view, budget)?;
+                let share = &mut shares[session][candidate.index];
+                let read = budget.own(share, |budget| {
+                    let view = view(observation, budget)?;
+                    let identity = replay(observation, &view, budget)?;
+                    Ok((view, identity))
+                })?;
+                let Some((view, identity)) = read else {
+                    return Ok(None);
+                };
                 let mut session = HeldSession {
                     observations,
                     texts: &mut texts,
                 };
                 let mut text = self.viewed(candidate, &view);
-                self.record(candidate, &mut session, &mut text, identity, budget)
-                    .map(Some)
+                let mut record = |detail, budget: &mut RetentionBudget| {
+                    let identity = identity.clone();
+                    self.record(candidate, &mut session, &mut text, identity, detail, budget)
+                };
+                let context = &self.options.context;
+                let context = has_context(context, candidate.index, observations.len());
+                // One record takes at most an eighth of what is left for these.
+                for detail in [RecordDetail::Whole, RecordDetail::WithoutContext] {
+                    let whole = detail == RecordDetail::Whole;
+                    if budget.keeps_detail()
+                        && (!whole || context && budget.keeps_context())
+                        && let Some(record) =
+                            budget.reporting(1, 8, |budget| record(detail, budget))?
+                    {
+                        return Ok(Some((record, whole || !context)));
+                    }
+                }
+                let bare = budget.own(share, |budget| record(RecordDetail::Bare, budget))?;
+                // Each action has an excerpt, of a rule or of the run of a download.
+                Ok(bare.map(|record| (record, false)))
             },
         )
     }
 
     /// The records of the actions chosen among all of a source's. `findings`
     /// holds those already built, of the first actions of each session; `record`
-    /// builds the others, or gives none for an action it cannot show.
+    /// builds the others, of which so many are left, and says whether it has all its
+    /// excerpts and context, or gives none for an action it cannot show.
     fn retain<A: Action<'a>>(
         &self,
         sessions: &[Vec<A>],
@@ -3492,8 +3732,9 @@ impl<'a> ActionEvaluator<'a> {
         mut record: impl FnMut(
             usize,
             &A,
+            usize,
             &mut RetentionBudget,
-        ) -> Result<Option<ActionFinding>, ProcessingError>,
+        ) -> Result<Option<(ActionFinding, bool)>, ProcessingError>,
     ) -> Result<RetainedActions, ProcessingError> {
         let mut retained = RetainedActions {
             sessions: Vec::with_capacity(sessions.len()),
@@ -3519,16 +3760,18 @@ impl<'a> ActionEvaluator<'a> {
         let mut built = BTreeMap::new();
         let left = unbuilt.len();
         for (done, (_, session, at)) in unbuilt.into_iter().enumerate() {
-            let detailed = budget.keeps_detail();
-            let record = budget.reporting(1, left - done, |budget| {
-                record(session, &sessions[session][at], budget)
-            })?;
-            match record.flatten() {
-                Some(record) => {
-                    retained.shortened += usize::from(!detailed);
+            let action = &sessions[session][at];
+            match budget.with_room(|budget| record(session, action, left - done, budget))? {
+                Some(Some((record, whole))) => {
+                    retained.shortened += usize::from(!whole);
                     built.insert((session, at), record);
                 }
-                None => retained.omitted += 1,
+                Some(None) => retained.omitted += 1,
+                // The source holds too much for all of them, and shows those built so far.
+                None => {
+                    retained.omitted += left - done;
+                    break;
+                }
             }
         }
         for (session, (findings, selected)) in findings.into_iter().zip(selected).enumerate() {
@@ -3560,46 +3803,35 @@ impl<'a> ActionEvaluator<'a> {
         })
     }
 
-    /// The actions of a session, or of those `selected` of its observations. A
-    /// source that runs out of work keeps the actions found until then.
+    /// The actions of a session. In a source that ran out of work each observation
+    /// is read within its own share.
     pub(crate) fn evaluate(
         &self,
         observations: &[&CanonicalObservationV2],
-        selected: Option<Selected<'_>>,
         budget: &mut RetentionBudget,
         tokens: Option<&super::tokenization::SourceTokens<'_>>,
     ) -> Result<SessionActions<'a>, ProcessingError> {
         let mut actions = SessionActions::default();
-        let whole = budget.within(usize::MAX, |budget| {
-            self.read(observations, selected, budget, tokens, &mut actions)
-        })?;
-        if whole.is_none() {
-            budget.limit_output();
-        }
-        Ok(actions)
-    }
-
-    fn read(
-        &self,
-        observations: &[&CanonicalObservationV2],
-        selected: Option<Selected<'_>>,
-        budget: &mut RetentionBudget,
-        tokens: Option<&super::tokenization::SourceTokens<'_>>,
-        actions: &mut SessionActions<'a>,
-    ) -> Result<(), ProcessingError> {
         // Calls past the bound on held views are read again when needed.
         let mut views = Vec::with_capacity(observations.len());
         let mut texts = NeighborTexts::default();
         let mut identities = Vec::with_capacity(observations.len());
         let mut work_bytes = 0usize;
-        let skips = |index: &usize| selected.is_some_and(|selected| !selected.0.contains(index));
+        actions.shares.reserve(observations.len());
         for (index, observation) in observations.iter().enumerate() {
-            if skips(&index) {
+            let mut share = budget.own_share(observation);
+            let read = budget.own(&mut share, |budget| {
+                let extracted = view(observation, budget)?;
+                let identity = replay(observation, &extracted, budget)?;
+                Ok((extracted, identity))
+            })?;
+            actions.shares.push(share);
+            let Some((extracted, identity)) = read else {
+                actions.unread.insert(index);
                 identities.push(None);
                 views.push(None);
                 continue;
-            }
-            let extracted = view(observation, budget)?;
+            };
             // The bound counts the call as it reads without its declaration.
             let counted = extracted
                 .replay_basis
@@ -3612,7 +3844,6 @@ impl<'a> ActionEvaluator<'a> {
             if !held && !budget.limits_output() {
                 return Err(ProcessingError::Bounds);
             }
-            let identity = replay(observation, &extracted, budget)?;
             if let Some(identity) = &identity {
                 *actions
                     .replay_counts
@@ -3622,38 +3853,35 @@ impl<'a> ActionEvaluator<'a> {
             identities.push(identity);
             views.push(held.then_some(extracted));
         }
-        let mut links = Links::new(self.export, &self.rules.bundled, self.options);
-        let counted;
-        let calls = match selected {
-            Some(Selected(_, calls)) => calls,
-            None => {
-                counted = match links.reads_calls() || self.options.chains_need_results {
-                    true => self.calls(observations, budget)?,
-                    false => Calls::default(),
-                };
-                &counted
-            }
+        let mut links = SessionLinks::new(self.export, &self.rules.bundled, self.options);
+        // Their IDs are a small part of what the calls hold, and no one call's cost.
+        let calls = match links.reads_calls() || self.options.chains_need_results {
+            true => budget.on(Account::Own, |budget| self.calls(observations, budget))?,
+            false => Calls::default(),
         };
         for (index, observation) in observations.iter().enumerate() {
-            if skips(&index) {
+            if actions.unread.contains(&index) {
                 continue;
             }
-            actions.read = index;
-            let read;
-            let view = match &views[index] {
-                Some(view) => view,
-                None => {
-                    read = view(observation, budget)?;
-                    &read
+            let read = budget.own(&mut actions.shares[index], |budget| {
+                let view = match views[index].take() {
+                    Some(view) => view,
+                    None => view(observation, budget)?,
+                };
+                let matched = self.matched(observation, &view, budget, tokens)?;
+                if let Some(time) = observation.occurred_at() {
+                    budget.charge(time.as_str().len())?;
                 }
+                Ok((view, matched))
+            })?;
+            let Some((view, matched)) = read else {
+                actions.unread.insert(index);
+                continue;
             };
-            let matched = self.matched(observation, view, budget, tokens)?;
+            let view = &view;
             // From where on a chain this call completes has used its first step up.
             let finished = calls.finished.as_ref();
             let used_from = finished.map_or(Some(index), |calls| calls[index]);
-            if let Some(time) = observation.occurred_at() {
-                budget.charge(time.as_str().len())?;
-            }
             let place = Place {
                 index,
                 call: calls.positions.get(index).copied().unwrap_or_default(),
@@ -3663,11 +3891,25 @@ impl<'a> ActionEvaluator<'a> {
                 scoped: observation.session_id().is_some(),
                 used_from,
             };
+            let linked = budget.own(&mut actions.shares[index], |budget| {
+                links.follow(
+                    place,
+                    (&matched.ids, &matched.categories),
+                    matched.hits.iter().map(|hit| hit.rule),
+                    view,
+                    budget,
+                )
+            })?;
+            let Some(linked) = linked else {
+                actions.unread.insert(index);
+                continue;
+            };
             let Linked {
                 completed,
                 execution,
                 repeated,
-            } = links.follow(place, &matched.ids, &matched.categories, view, budget)?;
+                remainder,
+            } = linked;
             let hits = matched.hits;
             let link = execution.map(|(modifier, execution)| {
                 let span = match execution {
@@ -3685,10 +3927,9 @@ impl<'a> ActionEvaluator<'a> {
                 completed,
                 link,
                 repeated,
+                remainder,
             };
             actions.candidates.push(candidate);
-            // Its record may still run out of work; the call is read by then.
-            actions.read = index + 1;
             // Past a bound the source builds only the records selected once every
             // session is evaluated.
             if !budget.is_limited()
@@ -3700,12 +3941,21 @@ impl<'a> ActionEvaluator<'a> {
                     texts: &mut texts,
                 };
                 let mut text = self.viewed(candidate, view);
-                let record = self.record(candidate, &mut session, &mut text, identity, budget)?;
-                actions.findings.push(record);
+                let record = budget.within(usize::MAX, |budget| {
+                    let detail = RecordDetail::Whole;
+                    self.record(candidate, &mut session, &mut text, identity, detail, budget)
+                })?;
+                match record {
+                    Some(record) => actions.findings.push(record),
+                    // It is built at the end, after those that contribute more.
+                    None => budget.limit_output(),
+                }
             }
         }
-        actions.read = observations.len();
-        Ok(())
+        if !actions.unread.is_empty() {
+            budget.limit_output();
+        }
+        Ok(actions)
     }
 
     fn viewed<'s>(
@@ -3737,20 +3987,23 @@ impl<'a> ActionEvaluator<'a> {
         // What a rule with `recorded_exclusion` scope also selects from, read once
         // for the observation. Native rules can use the same scope when their
         // field is the whole recorded command.
-        let quote_free = if compiled
+        let reads_quote_free = compiled
             .iter()
-            .any(|rule| rule.matcher.reads_quote_free_text())
-        {
-            view.quote_free_readings(budget)?
-        } else {
-            Vec::new()
-        };
-        let readings: Vec<telltale_rules::QuoteReading<'_>> = quote_free
+            .any(|rule| rule.matcher.reads_quote_free_text());
+        let mut quote_free = Vec::new();
+        for part in view.parts.iter().filter(|_| reads_quote_free) {
+            quote_free.push(view.quote_free_readings(part, budget)?);
+        }
+        let readings: Vec<Vec<telltale_rules::QuoteReading<'_>>> = view
+            .parts
             .iter()
-            .map(|(text, origin)| telltale_rules::QuoteReading {
-                raw: view.command_code(),
-                text,
-                origin,
+            .zip(&quote_free)
+            .map(|(part, readings)| {
+                let raw = &view.command_code()[part.range.clone()];
+                let readings = readings.iter();
+                readings
+                    .map(|(text, origin)| telltale_rules::QuoteReading { raw, text, origin })
+                    .collect()
             })
             .collect();
         for (rule, compiled) in export.rules().iter().zip(compiled) {
@@ -3762,19 +4015,34 @@ impl<'a> ActionEvaluator<'a> {
             let mut fields = if compiled.native {
                 native_fields(&rule.id, view, &action_rules.native, budget)?
             } else {
-                view.fields()
+                view.rule_fields()
                     .into_iter()
-                    .map(|(field, text)| (field, text, 0, None))
+                    .map(|(field, text, offset)| (field, text, offset, None))
                     .collect()
             };
-            let reads_whole_command = fields.iter().any(|(_, text, _, counted)| {
-                counted.is_none() && std::ptr::eq(*text, view.text("command"))
-            });
-            if reads_whole_command {
+            // The commands of which a field here is the whole.
+            let mut whole = Vec::new();
+            for (field, text, offset, counted) in &fields {
+                if *field == "command"
+                    && counted.is_none()
+                    && let Some(part) = view.part_at(*offset)
+                    && view.parts[part].range == (*offset..offset + text.len())
+                    && whole.last() != Some(&part)
+                {
+                    whole.push(part);
+                }
+            }
+            if !whole.is_empty() {
                 // Comments are blank here at their own offsets, so a hit keeps its
                 // place, and their text can neither veto the rule nor merge segments.
                 if !view.uncommented_command.is_empty() {
-                    fields.push(("command", &view.uncommented_command, 0, None));
+                    for part in &whole {
+                        let CommandPart { range, .. } = &view.parts[*part];
+                        let code = &view.uncommented_command[range.clone()];
+                        if view.parts.len() < 2 || code != &view.text("command")[range.clone()] {
+                            fields.push(("command", code, range.start, None));
+                        }
+                    }
                 }
                 // Quote removal would split on the separators a segment rule's
                 // quotes keep in one word, and drop the quotes an exclusion
@@ -3789,8 +4057,12 @@ impl<'a> ActionEvaluator<'a> {
                             | telltale_rules::MatchScope::RecordedExclusion
                     )
                 });
-                if !segmented && !view.unquoted_command.is_empty() {
-                    fields.push(("command", &view.unquoted_command, 0, None));
+                if !segmented {
+                    for CommandPart { range, unquoted } in whole.iter().map(|at| &view.parts[*at]) {
+                        if !unquoted.is_empty() {
+                            fields.push(("command", unquoted, range.start, None));
+                        }
+                    }
                 }
             }
             // Native profiles are canonical interpretation of bundled predicates;
@@ -3814,31 +4086,21 @@ impl<'a> ActionEvaluator<'a> {
             let mut candidate = None;
             // One field after the other: only the first that counts is used, and a
             // command can give one from each of its stages to its end.
-            for field in mapped.chunks(1) {
-                let matched =
-                    matcher.try_matching_spans_reading(field, &readings, &mut |bytes| {
-                        budget.charge(bytes)
-                    })?;
-                let Some((name, value, hit)) = matched.into_iter().next() else {
+            for (read, (field, text, offset, counted)) in mapped.chunks(1).zip(&fields) {
+                let (field, text, offset) = (*field, *text, *offset);
+                let part = view.part_at(offset).filter(|_| field == "command");
+                let readings = part.and_then(|part| readings.get(part));
+                let readings = readings.map_or(&[][..], Vec::as_slice);
+                let matched = matcher.try_matching_spans_reading(read, readings, &mut |bytes| {
+                    budget.charge(bytes)
+                })?;
+                let Some((name, _, hit)) = matched.into_iter().next() else {
                     continue;
                 };
-                let mut found = None;
-                for (field, text, offset, counted) in &fields {
-                    budget.charge(field.len() + name.len())?;
-                    if *field == name
-                        || (name == "tool_result"
-                            && matches!(*field, "authored_content" | "user_context"))
-                    {
-                        budget.charge(text.len() + value.len())?;
-                        if *text == value {
-                            found = Some((*field, *text, *offset, counted.clone()));
-                            break;
-                        }
-                    }
-                }
-                let Some((field, text, offset, counted)) = found else {
-                    continue;
-                };
+                // Once for a match, whatever stands before it: what a source at its
+                // allowance still reports goes by this.
+                budget.charge(field.len() + name.len())?;
+                budget.charge(2 * text.len())?;
                 let counted = if compiled.native && rule.id == "credential.api_key.pattern" {
                     let typed = tokens.is_some_and(|tokens| tokens.api_key_counted(observation));
                     let Some(token) = credential_token(
@@ -3852,7 +4114,7 @@ impl<'a> ActionEvaluator<'a> {
                     };
                     Some(token)
                 } else {
-                    counted
+                    counted.clone()
                 };
                 // The hit is the matcher's first match in the occurrence a
                 // native predicate counted, never one the predicate rejected.
@@ -3867,7 +4129,9 @@ impl<'a> ActionEvaluator<'a> {
                     }
                 };
                 // A hit in the unquoted reading has no position in the recorded text.
-                let hit = hit.filter(|_| !std::ptr::eq(text, view.unquoted_command.as_str()));
+                let part = view.part_at(offset).map(|part| &view.parts[part]);
+                let hit =
+                    hit.filter(|_| !part.is_some_and(|part| std::ptr::eq(text, &*part.unquoted)));
                 candidate = Some((field, hit.map(|hit| offset + hit.start..offset + hit.end)));
                 break;
             }
@@ -3898,11 +4162,12 @@ impl<'a> ActionEvaluator<'a> {
         session: &mut impl ReportedSession,
         text: &mut impl ActionText,
         identity: Option<String>,
+        detail: RecordDetail,
         budget: &mut RetentionBudget,
     ) -> Result<ActionFinding, ProcessingError> {
         let export = self.export;
         let index = action.index();
-        let detailed = budget.keeps_detail();
+        let detailed = detail != RecordDetail::Bare && budget.keeps_detail();
         let mut ids = BTreeSet::new();
         let mut categories = BTreeSet::new();
         let mut contributions = Vec::new();
@@ -3939,7 +4204,7 @@ impl<'a> ActionEvaluator<'a> {
         if action.executes_download() {
             categories.insert("execution".to_owned());
         }
-        let context = if detailed {
+        let context = if detailed && detail == RecordDetail::Whole {
             session.context(index, &self.options.context, budget)?
         } else {
             Vec::new()
@@ -4143,6 +4408,18 @@ impl<'a> ActionEvaluator<'a> {
                 .collect(),
             promotion_score: score,
             repeated_chain_points: action.repeated(),
+            remainder: action
+                .remainder()
+                .map(|remainder| {
+                    let left_out = remainder.left_out.iter();
+                    Ok(ActionRemainder {
+                        left_out: left_out
+                            .map(|id| safe_identifier("rule", id, budget))
+                            .collect::<Result<_, ProcessingError>>()?,
+                        ..*remainder
+                    })
+                })
+                .transpose()?,
             contributions: projected_contributions,
             evidence: evidence
                 .into_iter()
@@ -4262,6 +4539,7 @@ fn report_processes(
             categories: vec![safe_identifier("category", result.category(), budget)?],
             promotion_score: score,
             repeated_chain_points: if *repeated { score } else { 0 },
+            remainder: None,
             contributions,
             evidence: Vec::new(),
             context,

@@ -11,15 +11,30 @@ The app only reads Telltale's findings and state; just `telltale` itself writes
 them. While a session goes on, Telltale reports it again with everything found so
 far. The app shows the latest report and lists the earlier ones under its details.
 
+| Page | What it is for |
+| --- | --- |
+| Overview | Whether something is wrong now, and how new that answer is |
+| Findings | What happened, with the evidence, the agent's session and a way to suppress it |
+| Agents | Which agents are here, and what Telltale reads of them |
+| Rules | What Telltale looks for; turn a rule on or off, or change its score |
+| Hooks | Whether risky calls are only recorded or also stopped, and in which agents |
+| Settings | How scans run, where events go, your configuration files, and the app itself |
+
+A change is saved at once. If Telltale refuses it, the app says so where the setting
+is, or in a message once you have left that page. Quitting waits for a save, and
+stops once to show a value that was refused; quit again to leave without it.
+
 In the findings search, every word must match. `session:`, `rule:` and `tool:` look
 at one field, and quotes keep words together: `tool:bash "git push"`. Control and
 hidden characters from a session are written out, such as `\u{202e}`.
 
 The app changes configuration only in your own folder, never the machine-wide
 one, and only after `telltale` accepts the change. A linked file or folder is
-followed, so a configuration kept elsewhere is changed there. Secrets cannot be
-typed into the Commands page, because other programs can read a command line;
-an outputs file can name an environment variable instead.
+followed, so a configuration kept elsewhere is changed there. An outputs file can
+name an environment variable instead of holding a secret.
+
+The app does not offer everything `telltale` can do. `telltale commands` lists all
+of it, for use in a terminal.
 
 ## Get an archive
 
@@ -81,6 +96,9 @@ On Windows, run `python scripts/package-gui` for the archive.
 
 - A Linux archive needs the glibc of the system that built it, or newer. CI
   builds on GitHub's `ubuntu-latest`. It also needs
-  `libxkbcommon` and `libwayland-client` to open a window. Without a Vulkan
-  driver the app draws on the CPU.
+  `libxkbcommon` and `libwayland-client` to open a window, and a desktop portal
+  such as `xdg-desktop-portal-gtk` for file dialogs. Without a Vulkan driver the
+  app draws on the CPU.
 - There is no installer, updater, signature or notarization.
+- Shutting down Windows does not wait for a question about unsaved changes. On
+  macOS such a question stops the logout.

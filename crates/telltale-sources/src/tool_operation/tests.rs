@@ -1,6 +1,7 @@
 use super::*;
 
 mod hook_journal;
+mod other_tables;
 mod own_text;
 fn tool(name: &str, arguments: serde_json::Value) -> ToolObservation {
     ToolObservation::new()
@@ -265,22 +266,6 @@ fn text_rows(table: &[ToolSpec]) -> Vec<TextRow> {
 }
 
 #[test]
-fn claude_declares_its_authored_text_arguments() {
-    let expected: &[TextRow] = &[
-        ("Bash", &["command"], false, false),
-        ("PowerShell", &["command"], false, false),
-        ("Write", &["content"], false, false),
-        ("Edit", &["old_string", "new_string"], false, false),
-        ("NotebookEdit", &["new_source"], false, false),
-        ("Task", &["prompt"], false, false),
-        ("Agent", &["prompt"], false, false),
-        ("SendMessage", &["message"], false, false),
-        ("SubagentHandback", &["message"], false, false),
-    ];
-    assert_eq!(text_rows(claude::tools::TOOLS), expected);
-}
-
-#[test]
 fn opencode_declares_its_authored_text_arguments() {
     let expected: &[TextRow] = &[
         ("bash", &["command"], false, false),
@@ -376,10 +361,9 @@ fn qwen_declares_its_authored_text_arguments() {
     assert_eq!(text_rows(qwen::tools::TOOLS), expected);
 }
 
-/// A name's declaration joins every adapter's row of that name, wherever the
-/// name is read, including a hook journal read with a table that has no row
-/// for it. No name loses a key the one former shared list gave it. Only
-/// strictness is not shared.
+/// A name's keys join every adapter's row of that name, wherever it is read, also
+/// where no own row is. No name loses a key that the one former shared list gave it.
+/// Strictness is not shared; what else an unlisted name keeps is in [`other_tables`].
 #[test]
 fn every_formerly_shared_declaration_holds_for_every_table() {
     let expected: &[TextRow] = &[
@@ -446,12 +430,16 @@ fn every_formerly_shared_declaration_holds_for_every_table() {
             let declared = argument_text(own, Some(name), ValueBounds::Replace);
             let mut actual: Vec<&str> = declared.keys().iter().map(String::as_str).collect();
             let mut keys = keys.to_vec();
+            // Cursor's own row adds the key its transcripts use.
+            let own_key = (*client, *name) == (ClientId::Cursor, "Write");
+            keys.extend(own_key.then_some("contents"));
             actual.sort_unstable();
             keys.sort_unstable();
             let strict = *strict && *client == ClientId::OpenCode;
+            let whole = *whole || own.iter().all(|spec| !spec.is_named(name));
             assert_eq!(
                 (actual, declared.whole(), declared.strict()),
-                (keys, *whole, strict),
+                (keys, whole, strict),
                 "{client:?} {name}"
             );
         }

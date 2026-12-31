@@ -3,24 +3,27 @@
 
 use std::path::Path;
 
-use telltale_sources::discovery::{DiscoveryRoot, FixtureSign, fixture_sign};
+use telltale_schema::clients::ClientId;
+use telltale_sources::discovery::{
+    DiscoveryRoot, FixtureSign, fixture_sign, fixture_sign_for_clients,
+};
 
 /// Attention reason of a home that scans refuse to read.
 const REFUSED: &str = "scan_root_taken_for_fixtures";
 
 /// The profile is never read as fixtures, whatever it or the current directory
 /// holds.
-fn sign(root: &DiscoveryRoot) -> Option<FixtureSign> {
+fn sign(root: &DiscoveryRoot, clients: &[ClientId]) -> Option<FixtureSign> {
     match root {
-        DiscoveryRoot::Directory(path) => fixture_sign(path),
+        DiscoveryRoot::Directory(path) => fixture_sign_for_clients(path, clients),
         _ => None,
     }
 }
 
 /// Why nothing found below `root` may be written to a log, if it is a tree of
 /// test data.
-pub(super) fn refusal(root: &DiscoveryRoot) -> Option<String> {
-    let sign = sign(root).filter(|sign| !sign.beside_real_store)?;
+pub(super) fn refusal(root: &DiscoveryRoot, clients: &[ClientId]) -> Option<String> {
+    let sign = sign(root, clients).filter(|sign| !sign.beside_real_store)?;
     // The binary cuts an error at about 200 characters.
     Some(format!(
         "refusing to write fixture/demo data: the root holds {} and no harness store. {}",
@@ -31,13 +34,13 @@ pub(super) fn refusal(root: &DiscoveryRoot) -> Option<String> {
 
 /// Whether `root` holds what looks like test data beside real session stores, and
 /// it is not read.
-pub(super) fn is_passed_over(root: &DiscoveryRoot) -> bool {
-    sign(root).is_some_and(|sign| sign.beside_real_store)
+pub(super) fn is_passed_over(root: &DiscoveryRoot, clients: &[ClientId]) -> bool {
+    sign(root, clients).is_some_and(|sign| sign.beside_real_store)
 }
 
 /// Says that a marker has no effect: whoever put it there may expect one.
-pub(crate) fn warn_of_ignored_marker(root: &DiscoveryRoot) {
-    if let Some(sign) = sign(root)
+pub(crate) fn warn_of_ignored_marker(root: &DiscoveryRoot, clients: &[ClientId]) {
+    if let Some(sign) = sign(root, clients)
         && sign.beside_real_store
         && sign.is_marker()
     {

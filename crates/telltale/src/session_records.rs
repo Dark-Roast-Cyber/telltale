@@ -294,7 +294,8 @@ impl SessionRecordOptions {
 }
 
 telltale_schema::debug_for_logs!(SessionRecord {
-    ordinal, occurred_at, kind, tool_name, text, truncated, imported, injected, record_key,
+    ordinal, occurred_at, kind, tool_name, text, truncated, imported, injected,
+    output_in_user_message, record_key,
 } instead {
     session_id: telltale_schema::event::session_for_logs(session_id.as_deref()),
 });
@@ -312,6 +313,7 @@ pub struct SessionRecord {
     truncated: bool,
     imported: bool,
     injected: Option<SessionRecordInjection>,
+    output_in_user_message: bool,
     record_key: String,
 }
 
@@ -372,6 +374,17 @@ impl SessionRecord {
     /// [`Self::record_key`].
     pub fn injected(&self) -> Option<SessionRecordInjection> {
         self.injected
+    }
+
+    /// Whether this tool result is a user message in which the harness stored
+    /// command output. Words the user typed in that message are in
+    /// [`Self::text`] too and are not told apart from the output, so a caller
+    /// that must not pass prompts on holds back the whole record. False for
+    /// every other tool result and every other kind. False does not prove that
+    /// a result holds no typed words: a harness can write the user's answer or
+    /// refusal into a tool's result. Not part of [`Self::record_key`].
+    pub fn output_in_user_message(&self) -> bool {
+        self.output_in_user_message
     }
 
     /// `rec:v1:sha256:<hex>` over kind, tool name, the record's redacted text
@@ -641,6 +654,8 @@ pub fn read_session_records(
                         InjectedText::Marked => SessionRecordInjection::Marked,
                         InjectedText::TextForm => SessionRecordInjection::TextForm,
                     }),
+                output_in_user_message: entry.harness_output
+                    && kind == SessionRecordKind::ToolResult,
                 record_key,
             });
         }

@@ -7,6 +7,7 @@
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -32,7 +33,11 @@ fn is_ignored(name: &str, value: &OsStr) -> bool {
     }
     let mut told = TOLD.lock().unwrap_or_else(PoisonError::into_inner);
     if told.insert(name.to_owned()) {
-        eprintln!("telltale: {name} is not an absolute path and is ignored");
+        // A closed stderr must not end a hook, as `eprintln!` would.
+        let _ = writeln!(
+            std::io::stderr(),
+            "telltale: {name} is not an absolute path and is ignored"
+        );
     }
     true
 }

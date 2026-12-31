@@ -494,3 +494,177 @@ fn excluded_archive_names_are_not_sources_in_either_walk() {
         expected
     );
 }
+
+/// A file at one path in each child directory: not the same name elsewhere,
+/// not a neighbour, and not through a link at any level.
+#[test]
+fn nested_paths_are_found_only_where_the_pattern_says() {
+    use super::super::{
+        BoundedDiscoveryError, DiscoveryContext, SourcePattern, bounded_paths,
+        discover_matching_paths,
+    };
+    let home = tempfile::tempdir().unwrap();
+    let store = home.path().join("store");
+    let file = |path: &str| {
+        let path = store.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "{}\n").unwrap();
+        path
+    };
+    let found = [file("a/x/y/log.jsonl"), file("b/x/y/log.jsonl")];
+    for other in [
+        "log.jsonl",
+        "x/y/log.jsonl",
+        "a/log.jsonl",
+        "a/x/y/z/log.jsonl",
+        "a/x/y/other.jsonl",
+        "a/copy/x/y/log.jsonl",
+    ] {
+        file(other);
+    }
+    fs::create_dir_all(store.join("directory/x/y/log.jsonl")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(store.join("a"), store.join("link")).unwrap();
+        fs::create_dir_all(store.join("c")).unwrap();
+        symlink(store.join("a/x"), store.join("c/x")).unwrap();
+        fs::create_dir_all(store.join("d/x/y")).unwrap();
+        symlink(&found[0], store.join("d/x/y/log.jsonl")).unwrap();
+    }
+    let def = ClientSourceDef {
+        id: "synthetic.nested",
+        kind: SourceKind::Jsonl,
+        root: PathRoot::Home,
+        relative_path: "store",
+        fixture_relative_path: "synthetic",
+        pattern: SourcePattern::NestedPath("x/y/log.jsonl"),
+        recursive: true,
+        project_relative_path: None,
+        relocations: &[],
+    };
+    let context = DiscoveryContext {
+        root: home.path(),
+        source_id: def.id,
+    };
+    let listed =
+        discover_matching_paths(&store, def.pattern, true, &context, DiscoveryMode::Checked);
+    assert_eq!(listed.unwrap(), found);
+
+    let bounded = |mut remaining: usize| {
+        let mut sources = Vec::new();
+        let anchors = [home.path().to_path_buf()];
+        bounded_paths(
+            &store,
+            &anchors,
+            ClientId::Pi,
+            def,
+            &mut remaining,
+            0,
+            None,
+            &mut sources,
+        )
+        .map(|()| {
+            let mut paths: Vec<_> = sources.into_iter().map(|source| source.path).collect();
+            paths.sort_unstable();
+            paths
+        })
+    };
+    assert_eq!(bounded(1_000).unwrap(), found);
+    assert!(matches!(
+        bounded(3),
+        Err(BoundedDiscoveryError::LimitExceeded)
+    ));
+}
+
+/// Files at any depth, but only below the directories the pattern names: not
+/// below one of the same name deeper in the store, and not through a link.
+#[test]
+fn an_extension_is_found_only_below_the_directories_the_pattern_says() {
+    use super::super::{
+        BoundedDiscoveryError, DiscoveryContext, SourcePattern, bounded_paths,
+        discover_matching_paths,
+    };
+    let home = tempfile::tempdir().unwrap();
+    let store = home.path().join("store");
+    let file = |path: &str| {
+        let path = store.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "{}\n").unwrap();
+        path
+    };
+    let found = [
+        file("a/kept/log.jsonl"),
+        file("a/kept/x/y/log.jsonl"),
+        file("a/team/b/kept/log.jsonl"),
+    ];
+    for other in [
+        "log.jsonl",
+        "kept/log.jsonl",
+        "a/log.jsonl",
+        "a/kept/log.txt",
+        "a/files/kept/log.jsonl",
+        "a/files/b/kept/log.jsonl",
+        "a/team/b/files/kept/log.jsonl",
+        "a/team/b/files/a/kept/log.jsonl",
+    ] {
+        file(other);
+    }
+    file("b/kept");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(store.join("a"), store.join("link")).unwrap();
+        fs::create_dir_all(store.join("c")).unwrap();
+        symlink(store.join("a/kept"), store.join("c/kept")).unwrap();
+        fs::create_dir_all(store.join("d/kept")).unwrap();
+        symlink(store.join("a/kept/x"), store.join("d/kept/x")).unwrap();
+        symlink(&found[0], store.join("d/kept/log.jsonl")).unwrap();
+    }
+    let def = ClientSourceDef {
+        id: "synthetic.below",
+        kind: SourceKind::Jsonl,
+        root: PathRoot::Home,
+        relative_path: "store",
+        fixture_relative_path: "synthetic",
+        pattern: SourcePattern::ExtensionBelow {
+            directories: &["*/kept", "*/team/*/kept"],
+            extension: "jsonl",
+        },
+        recursive: true,
+        project_relative_path: None,
+        relocations: &[],
+    };
+    let context = DiscoveryContext {
+        root: home.path(),
+        source_id: def.id,
+    };
+    let listed =
+        discover_matching_paths(&store, def.pattern, true, &context, DiscoveryMode::Checked);
+    assert_eq!(listed.unwrap(), found);
+
+    let bounded = |mut remaining: usize| {
+        let mut sources = Vec::new();
+        let anchors = [home.path().to_path_buf()];
+        bounded_paths(
+            &store,
+            &anchors,
+            ClientId::Pi,
+            def,
+            &mut remaining,
+            32,
+            None,
+            &mut sources,
+        )
+        .map(|()| {
+            let mut paths: Vec<_> = sources.into_iter().map(|source| source.path).collect();
+            paths.sort_unstable();
+            paths
+        })
+    };
+    assert_eq!(bounded(1_000).unwrap(), found);
+    assert!(matches!(
+        bounded(3),
+        Err(BoundedDiscoveryError::LimitExceeded)
+    ));
+}

@@ -66,6 +66,7 @@ fn candidate<'a>(
             .collect(),
         link: None,
         repeated: 0,
+        remainder: None,
     }
 }
 
@@ -114,4 +115,21 @@ fn a_noisy_rule_displaces_no_other_rule_session_or_support() {
     assert_eq!(kept_indexes(&selected[1], &late), [8], "not the first one");
     let all = select(&[&busy, &quiet], 1_002);
     assert!(all.iter().flatten().all(|(_, kept)| *kept));
+}
+
+/// Records are built by level, so a chain's steps are built before it, and none goes for
+/// want of room while the chain stays.
+#[test]
+fn steps_have_the_level_of_what_they_support() {
+    let (noisy, chain, last) = (rule("synthetic.noisy"), modifier(), modifier());
+    let candidates = (0..100)
+        .map(|index| match index {
+            70 => candidate(index, &[&noisy], Some((&chain, 30))),
+            90 => candidate(index, &[&noisy], Some((&last, 70))),
+            _ => candidate(index, &[&noisy], None),
+        })
+        .collect::<Vec<_>>();
+    let selected = &select(&[&candidates], usize::MAX)[0];
+    assert!(selected[30].0 <= selected[70].0 && selected[70].0 <= selected[90].0);
+    assert!(selected[90].0 < selected[31].0);
 }

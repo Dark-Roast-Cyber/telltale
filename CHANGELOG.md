@@ -23,6 +23,156 @@ Second candidate for 0.9.0: corrections since 0.9.0-rc.1. Read the
 A known limit stays: a second chain of the same kind in one session may raise no new
 alert. The entry below says when.
 
+- **Changed, hooks: an enforcing hook no longer stops changes to a harness's own files by
+  default.** The new setting `hooks.harness_protection` decides about findings on a
+  harness's settings, hook files, directory and launch: `monitor` (default) records them,
+  `standard` returns those that deny and records those that only ask, `strict` returns all.
+  **If you run `hooks.mode: enforce`**, such calls were asked about or denied until now and
+  are allowed and recorded after the upgrade. This line under `hooks:` restores it:
+  `harness_protection: strict`. `hooks.tamper_prevention.enabled: true` means `strict`, and
+  a lower level is then invalid configuration. Telltale's own binary, state and
+  configuration stay protected at every level. A hook that only observes returns nothing,
+  as before, but its records can name other rules and, in a session with harness findings,
+  another verdict. A finding that is only recorded adds nothing to a score, a chain or a
+  count of denials that is acted on. Its record has the `tth.tamper.` rule and the whole
+  `action_score` beside `verdict: allow`. The schema of the records is the same; a strict
+  reader of an earlier release rejects two rare ones, [named in the
+  ADR](docs/hooks/adr/0011-harness-protection-is-opt-in.md#consequences). Seven rules that
+  covered both Telltale and a harness were split, and an override or policy that names one of them now
+  applies to its harness half only. **If a policy lists rules in `enabled_rules`, add the
+  seven new names before you upgrade**: `tth.tamper.own_files_write`,
+  `tth.tamper.own_files_redirect`, `tth.tamper.own_files_git_write`,
+  `tth.tamper.own_files_split`, `tth.tamper.own_files_split_reverse`,
+  `tth.tamper.own_files_reference` and `tth.tamper.hook_uninstall_failsafe`. Without them
+  the policy leaves these rules out, and with `hooks.tamper_prevention.enabled: true` the
+  configuration is invalid and an enforcing hook denies every call. See the
+  [migration guide](docs/migrations/0.9.0.md#hooks-changes-to-a-harnesss-own-files-are-recorded-not-stopped).
+- Fixed, Codex sources: session events read the words of a `shell` call that older versions
+  recorded as a list in JSON text as one command, as they read every other shell call. Rules
+  that need the command, such as those for wipes and uploads, missed such calls or found
+  them at a much higher cost. Action records and their delivery keys do not change; a
+  session event can name more rules and is then reported again. It is redacted like that
+  of any other shell call, so of a secret over several lines it can show what so far only
+  the action record of the call showed, such as the later lines of a bearer header.
+- Fixed, detection: in a source that ran out of evaluation work, calls were not read for
+  their actions when other calls had used that work up. Mostly the newest calls were
+  missing, and more often so with rules added to the bundled ones. Each call now has
+  work of its own for that and for its record, so it is read whatever the others cost.
+  In a file over 128 MiB, following chains has a bound that the calls of a session share;
+  calls past it have no record. Context is given up first, then excerpts, in such a file
+  both at once. A call that costs more than its own work, or is past that bound, is
+  counted in `omissions().unread_observations`. Such a source can take up to about three times as
+  long as its allowance, not two and a half, and longer with many added rules. See
+  [busy sources](docs/embedding.md#busy-sources), also for files over 128 MiB.
+  A source with so many actions that their records passed what it may hold showed
+  none of them; it now shows those that fit and counts the rest.
+- Added, embedding: `DetailedEvaluationOptions::set_apart` names rules a host records and
+  does not act on, and `ActionFinding::remainder` says what an action comes to without
+  them. A chain that such a rule completed is reported again for a later action that
+  completes it without the rule. An empty set, the default, changes nothing.
+- Changed, hooks: a detect-only hook that is kept waiting gives up after 10 s, not 20 s,
+  so it holds up a tool call for less time. The call runs, and a `hook_deadline` error
+  record now says that it was not evaluated; before there was no record. It waits 6 s at
+  most for the evaluator, so one that does not answer leaves 3 s to evaluate the call in
+  the hook itself; `hooks.evaluator.request_timeout_ms` can only make that shorter.
+- Fixed, hooks: a hook whose stderr the harness had closed could crash on its own
+  diagnostics, which Copilot CLI answers by blocking the call. A detect-only hook also
+  gives up on a harness that does not read its output.
+- Fixed, hooks, OpenCode and Pi plugins: with `mode: "enforce"`, a config root that is gone
+  or does not load now denies the call, where the call ran; with `onError: "noop"` it still
+  runs. The plugin waits 60 s for
+  Telltale when it enforces (`timeoutMs`, up to 120000), as it gave up before Telltale did.
+  A call over 1 MiB is now evaluated and recorded; it was not, and ran in `detect_only`.
+  In `detect_only` a call no longer waits for a free slot when no time to evaluate it
+  would be left: it runs, without a record.
+  Copy the new plugin file over the old one together with the binary.
+- Docs, hooks: what each harness does when the `telltale` binary is removed or moved while
+  its hook files still name it, and the order for upgrading and removing. Copilot CLI
+  blocks every tool call then, in detect-only mode too.
+- Docs, sources and hooks: how to scan the sessions of agents that run
+  [inside OpenShell](docs/session-sources.md#agents-inside-openshell-experimental) from a
+  downloaded copy, and what their hooks need there. Experimental: read from OpenShell
+  v0.1.7, not run against a live sandbox. There is no OpenShell client, and its policy log
+  is not read.
+- Added, scan and watch: experimental clients, which are read only on opt-in with
+  `--experimental-client <id>` or `scan.experimental_clients` in `settings.d`. Without it
+  nothing looks for their stores. The first is `claude_cowork`. See [experimental
+  clients](docs/install.md#experimental-clients).
+- Added, experimental: Claude Cowork sessions (`claude_cowork.projects`) on macOS and
+  Windows. Built from what the Claude desktop app's code says and tested with synthetic
+  stores: no transcript that Cowork wrote has been read yet. See [what is read and what is
+  not](docs/session-sources.md#claude-cowork-experimental).
+- Added, experimental: Cursor agent transcripts (`cursor.agent_transcripts`) and Cursor's
+  MCP configuration, with `--experimental-client cursor`. A transcript has no tool
+  results, times or call IDs, so no process chain is found. Built from the code of
+  `cursor-agent` 2026.08.04 and tested with synthetic transcripts. See [what is read and
+  what is not](docs/session-sources.md#cursor-experimental).
+- Fixed, hooks: Cursor also runs the hooks in Claude Code's settings, with its own
+  payloads. `telltale hooks claude-code hook` recorded such a call as Claude Code's,
+  did not evaluate it and let it run, and after a configuration that did not load gave
+  an answer that Cursor does not read as a deny. The call is now evaluated, answered and
+  recorded as Cursor's. Payloads of Claude Code and Copilot CLI are handled as before.
+- Added, hooks, experimental: `telltale hooks cursor` for the Cursor desktop app and the
+  `cursor-agent` CLI. It was written from the code of `cursor-agent` 2026.08.04 and never
+  run in a real Cursor. Cursor cannot ask, so an `ask` is returned as a deny. `settings
+  --fail-closed` makes Cursor block a call whose hook fails. Self-protection covers
+  `.cursor/hooks.json`, the managed hook files and the removal of `~/.cursor`. Cursor also
+  runs the hooks in Claude Code's settings: install one of the two. See the
+  [Cursor contract](docs/hooks/harnesses/cursor.md).
+- Added, hooks, experimental: `telltale hooks antigravity` for Google Antigravity. It
+  needs CLI 1.5.27 or later. Blocks are verified for CLI 1.5.30 in print mode on Linux
+  with a scripted model; the desktop app reads the same hook file and is unverified. A
+  hook that fails lets the call run, and an approval request is returned as a deny. See
+  the [contract](docs/hooks/harnesses/antigravity.md).
+- Added, experimental: Google Antigravity transcripts of the CLI and the desktop app
+  (`antigravity.cli_transcripts`, `antigravity.app_transcripts`), with
+  `--experimental-client antigravity`. Results have no call ID, so only the tool's name is
+  derived from their place. The format was read from CLI 1.5.26 and 1.5.30; of the app only
+  one conversation with shell calls was seen. See [what is read and what is
+  not](docs/session-sources.md#google-antigravity-experimental).
+- Added, MCP inventory: Google Antigravity's `~/.gemini/config/mcp_config.json`
+  (experimental), read only on opt-in. A file with comments or trailing commas is
+  reported as invalid.
+- Fixed, scan: a command over 4 KiB in a plugin's or an MCP server's tool was not
+  evaluated where another harness has a built-in tool of the same name, such as
+  `execute`, `wait` or `Monitor`. It is now read as in any other tool Telltale does not
+  know.
+- Fixed, scan: the shell commands that an OpenCode `execute` script writes out are
+  evaluated. Before, no rule saw them, as OpenCode stores only the script. A command that
+  a script puts together at run time, or calls under another name, is [still not
+  read](docs/opencode-live-ingestion.md#supported-text).
+- Fixed, scan: where a Codex or OpenCode call holds several commands, a rule on
+  `tool.command` is tried against [each of them by itself](docs/rule-format.md#fields).
+  Before, it saw none, and rules on `tool.arguments` saw Codex's only as they stand in
+  the script or the JSON. Actions, which read the commands of a Codex script as one text,
+  read each by itself too: decoding a file in one command and running a script in the
+  next is no `execution.encoded_payload` any more, and what a rule excludes in one command
+  does not hide a match in another. The bundled rules for credential files that are read
+  take only paths of a command that reads files. A download is still linked to the command
+  of the same call that runs it, and a custom rule on `tool.path` still sees the paths of
+  the whole call. The process-chain pack reads each command as well.
+- Fixed, scan: the calls that Codex's `multi_tool_use.parallel` holds are read as the
+  calls they are. Before, their commands were only read as part of one JSON text, so
+  download-and-run chains and the command of a long call were missed. The replay
+  identity of such a call covers the calls it holds.
+- Fixed, scan: the command of Claude Code's `Monitor` tool is read as a shell command.
+  Before, one over 4 KiB was not evaluated. Such a call now raises `execution.shell`
+  (low), as every `Bash` call does.
+- Embedding: the five changes above can give new findings for calls that were already
+  scanned, and do not change `semantic_identity`: the native action profile stays 22. A
+  host that scans old sessions again only when it changes, and already ran a build with
+  profile 22, does not pick them up there. See the
+  [migration guide](docs/migrations/0.9.0.md#calls-that-hold-other-commands).
+- Fixed, rules: a rule file whose condition is a very long row of `not` ended the process,
+  as the parser ran out of stack. `not` now counts toward the limit of 32 levels, and such
+  a file is refused like any other that is not valid.
+- Fixed, privacy: a secret in single quotes could stay readable where its whole command was
+  quoted once more as one word, as for `bash -c` or `ssh`, and in Codex sessions that
+  record a command as a list of arguments. The value of a password or token, as an
+  assignment or an option, could then be stored in events, action records, hooks records
+  and session records, from every client. It is now masked, also over several lines. Rules,
+  findings and scores do not change. An update does not clean what is already stored. Limits
+  remain: see the [privacy model](docs/privacy-model.md#2-redacted-excerpt).
 - Fixed, privacy: a secret could stay readable where its name stood directly behind a line
   break written as an escape (`\n`, `%0A`, `&#10;`) and a path, a URL, another secret or a
   package's name stood before that. The marker for what stood before took the name along,
@@ -37,6 +187,14 @@ alert. The entry below says when.
   names of the cookies and attributes such as `Path` and `Expires` stay. Evidence that
   changes by this can be reported once more. Cookies in other forms are not recognized:
   the [privacy model](docs/privacy-model.md#2-redacted-excerpt) lists the limits.
+- Changed, privacy: the password in `curl -u user:password` is masked, and so is that of
+  `--user`, `-U` and `--proxy-user`. The name of the user stays. What is masked is one word
+  behind the first colon, up to the first blank, quote or sign that a shell can act on. A
+  password with such a sign shows the part from there on, in quotes too. Only known
+  options without an argument can stand between `curl` and the option. Evidence that changes by
+  this can be reported once more. The
+  [privacy model](docs/privacy-model.md#2-redacted-excerpt) lists what stays readable, and
+  what can be masked beside a password.
 - Known limit, scan and watch: when a chain that was reported completes again in the same
   session, there may be no new alert. For a second script that is downloaded and run, only
   the download is reported. A second credential read and upload with `azcopy`, also to
@@ -47,11 +205,37 @@ alert. The entry below says when.
 - Docs, embedding: [a host's loop](docs/embedding.md#a-hosts-loop) gives the whole order
   of a cycle, with an example host that a test kills at each step, and says what that host
   leaves out.
+- Added, embedding: `SessionRecord::output_in_user_message()` tells which tool results
+  are user messages in which Claude Code or Codex stored command output. Words the user
+  typed in such a message are in the record too and are not told apart, so a host that
+  must not send prompts holds back the whole record. `telltale investigate transcript`
+  shows it as `output_in_user_message`. Kinds, text and record keys are unchanged. See
+  [session records](docs/embedding.md#session-records).
 - Added, embedding: `SourceScan::resume_token_to_store(now)` gives the resume token to
   store. A scan from it reads again what is dated up to ten minutes before `now`. A token
   of an unfinished backlog goes on without that overlap, so where it was near the clock or
   ahead of it, messages written after that scan could stay unread for good. See
   [positions and the clock](docs/embedding.md#positions-and-the-clock).
+- Added, embedding: `ResumeToken::from_earliest(&source)` gives a token from before the
+  first message of an OpenCode store, so that a host can evaluate all that the store holds.
+  A scan without a token begins with the newest 5,000 messages, and later scans never read
+  the older ones. The first pass reads the whole store in windows, the oldest messages
+  first, which can take minutes. The example host reads new stores this way, and all of a
+  store again after a change of rules. See [reading a store for the first
+  time](docs/embedding.md#reading-a-store-for-the-first-time).
+- Changed, embedding: a scan that goes on from the `ResumeToken` value of the scan before
+  begins with the window size that fitted there, as the CLI does. It searched for one again
+  for each window, which took most of the time where many messages match: a synthetic
+  backlog of 6,000 messages took 31 seconds instead of 323, in one run each. The text of a token is
+  unchanged and does not hold the size. Windows can end at other places than before.
+- Fixed, sources: once a window of an OpenCode backlog was made smaller, long text of tools
+  that Telltale does not know could be left out of the next ones although it had room in a
+  window of its own, in a scan by the CLI too. A match in it was missed, and only the list
+  of units with replaced values showed that. Now the window ends before such text.
+- Docs, embedding: the guide gave too little for the memory of a scan and of session
+  records. A 120 MiB session file of tiny tool calls took 8.9 GB in a scan and 12.4 GB in
+  `read_session_records`. The guide now has these numbers and says how a host can limit
+  memory. See [source size](docs/embedding.md#source-size).
 - Docs, embedding: after a change of rules or an upgrade, a resume token goes on where it
   was, so old OpenCode sessions are not read with the new rules. The guide now says how to
   read them, and how to tell known actions under their new keys. See

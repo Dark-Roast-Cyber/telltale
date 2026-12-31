@@ -14,17 +14,16 @@ use serde::Deserialize;
 use telltale_core::local_event_feed::{
     FeedLimits, FeedNoticeCode, LocalEventFeed, LocalEventFeedConfig, StartupMode,
 };
-use telltale_schema::event::{Event3Family, Event3Record, Event3Severity};
+use telltale_schema::event::{Event3Evidence, Event3Family, Event3Record, Event3Severity};
 use telltale_schema::scoring::{RiskContribution, RiskContributionType};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::app::App;
 use crate::cli::{Cancel, Output};
-use crate::harness::agent_name;
+use crate::config::Refusal;
 use crate::jobs::{Load, UiSender};
 
-use crate::inert::name;
 pub use crate::inert::{inert, inert_line};
 
 /// Most findings kept in memory; older ones stay in the journal.
@@ -137,6 +136,9 @@ pub struct Finding {
 /// The evidence field that names a session step.
 const STEP: &str = "canonical_observation_id";
 
+/// Evidence about Telltale's own record keeping, not about the activity.
+const BOOKKEEPING: [&str; 3] = [STEP, "allowlist", "tool_kind"];
+
 /// A piece of evidence, for the rule and the session step it belongs to.
 #[derive(PartialEq, Eq)]
 struct Cited<'a> {
@@ -213,18 +215,18 @@ impl Finding {
         }
     }
 
-    /// The line under a title: "Critical · Codex CLI · shell".
-    pub fn about(&self) -> String {
-        let standing = if self.suppressed {
-            "Suppressed"
-        } else {
-            self.severity.label()
-        };
-        let client = agent_name(&self.record.common().client);
-        match self.tool() {
-            Some(tool) => format!("{standing} \u{b7} {client} \u{b7} {}", name(tool)),
-            None => format!("{standing} \u{b7} {client}"),
-        }
+    /// The evidence without repeats, the most telling first: what the leading
+    /// rule matched, and commands before their raw form.
+    pub fn evidence(&self, rules: &Rules) -> Vec<&Event3Evidence> {
+        let lead = self.lead_rule(rules);
+        let mut known = HashSet::new();
+        let evidence = self.record.common().evidence.iter();
+        let mut evidence: Vec<_> = evidence
+            .filter(|at| !BOOKKEEPING.contains(&at.field.as_str()))
+            .filter(|at| known.insert((&at.field, &at.redacted_value)))
+            .collect();
+        evidence.sort_by_key(|at| (at.rule_id.as_deref() != lead, at.field != "command"));
+        evidence
     }
 
     /// Whether `id` is this finding's, or that of a report it replaced.
@@ -401,15 +403,42 @@ fn load_rules_within(app: &mut App, limit: Duration) {
     });
 }
 
+/// Asks Telltale about the whole configuration, which takes it a second or
+/// two: when the app starts, and after what can break or mend it. The last save
+/// that is under way asks when it ends.
+pub fn check_config(app: &mut App) {
+    if app.is_saving() {
+        return;
+    }
+    let Some(cli) = app.cli.clone() else { return };
+    let environment = app.environment.clone();
+    let cancel = Cancel::default();
+    std::mem::replace(&mut app.events.checking, cancel.clone()).cancel();
+    let ticket = app.events.config.begin();
+    app.spawn(
+        move || crate::config::check(&cli, &environment, &cancel),
+        move |app, result, _| app.events.config.finish(ticket, result),
+    );
+}
+
 /// The scanner's last report about itself.
 #[derive(Clone, Debug)]
 pub struct Health {
     pub at: OffsetDateTime,
     pub ok: bool,
     pub errors: u64,
-    pub rules: usize,
     /// Sessions read, by client.
     pub sources: BTreeMap<String, u32>,
+}
+
+impl Health {
+    pub fn has_errors(&self) -> bool {
+        !self.ok || self.errors > 0
+    }
+
+    pub fn sessions(&self) -> usize {
+        self.sources.values().sum::<u32>() as usize
+    }
 }
 
 #[derive(Default)]
@@ -421,12 +450,17 @@ pub struct Events {
     sessions: HashMap<u64, Vec<Arc<Finding>>>,
     pub rules: Load<Rules>,
     pub health: Option<Health>,
+    /// Why Telltale refuses the configuration, as of the last
+    /// [`check_config`]; the error is why it could not be asked.
+    pub config: Load<Option<Refusal>>,
+    /// Ends the check that runs.
+    pub checking: Cancel,
+    /// When a scan ended of which there is no report.
+    pub scanned: Option<OffsetDateTime>,
     /// History has been read; what follows is live.
     pub ready: bool,
     /// There is a journal, but this app cannot read it.
     pub blocked: bool,
-    /// Lines the feed could not read as events.
-    pub unreadable: u64,
     /// Changes with every update; a key for derived views.
     pub revision: u64,
 }
@@ -435,7 +469,6 @@ pub struct Batch {
     pub records: Vec<Event3Record>,
     pub caught_up: bool,
     pub blocked: bool,
-    pub unreadable: u64,
 }
 
 impl Events {
@@ -461,6 +494,27 @@ impl Events {
         self.findings.iter().find(|finding| finding.is(id))
     }
 
+    /// Why Telltale refuses the configuration, if it is known to.
+    pub fn refused(&self) -> Option<&str> {
+        Some(&self.config.current()?.as_ref()?.reason)
+    }
+
+    /// Takes the summary of a scan that ended just now. Telltale reports its
+    /// health only when something changed since the scan before.
+    pub fn scanned(&mut self, summary: &str) {
+        let now = OffsetDateTime::now_utc();
+        let Some(health) = &mut self.health else {
+            self.scanned = Some(now);
+            return;
+        };
+        health.at = now;
+        let summary = serde_json::from_str(summary).unwrap_or(serde_json::Value::Null);
+        let coverage = summary.pointer("/source_processing/selected_source_coverage");
+        if coverage.is_some_and(|coverage| coverage == "complete") {
+            (health.ok, health.errors) = (true, 0);
+        }
+    }
+
     /// Adds a batch and returns the findings that are news since history was
     /// read: not those that are only reported again.
     pub fn apply(&mut self, batch: Batch) -> Vec<Arc<Finding>> {
@@ -476,13 +530,12 @@ impl Events {
                         let client = source.split('.').next().unwrap_or(source);
                         *sources.entry(client.to_owned()).or_default() += count;
                     }
-                    // Other checks report no sources; keep the scan's.
-                    if !sources.is_empty() || self.health.is_none() {
+                    // Other checks say nothing about the last scan.
+                    if health.check_name == "source_discovery" {
                         self.health = Some(Health {
                             at,
                             ok: health.status == "ok",
                             errors: health.scanner_error_count,
-                            rules: health.rule_count,
                             sources,
                         });
                     }
@@ -512,7 +565,6 @@ impl Events {
         }
         self.ready |= batch.caught_up;
         self.blocked = batch.blocked;
-        self.unreadable += batch.unreadable;
         self.revision += 1;
         fresh
     }
@@ -629,16 +681,6 @@ pub fn follow(path: PathBuf, ui: UiSender, cancel: Cancel) {
         let mut last = (false, false);
         while !cancel.is_cancelled() {
             let Ok(polled) = feed.poll() else { return };
-            let unreadable = polled
-                .notices
-                .iter()
-                .filter(|notice| {
-                    use FeedNoticeCode::{EventIdCollision, OversizedFrame};
-                    matches!(notice.code, OversizedFrame | EventIdCollision)
-                        || notice.code.to_string().starts_with("parser_")
-                })
-                .map(|notice| notice.count)
-                .sum();
             let refused = polled.notices.iter().any(|notice| {
                 use FeedNoticeCode::{JournalUnavailable, UnsafeFile};
                 matches!(notice.code, JournalUnavailable | UnsafeFile)
@@ -651,13 +693,12 @@ pub fn follow(path: PathBuf, ui: UiSender, cancel: Cancel) {
             let idle = polled.records.is_empty() && polled.bytes_read == 0;
             let caught_up = polled.caught_up || (idle && !blocked);
             let now = (caught_up, blocked);
-            if !polled.records.is_empty() || unreadable > 0 || now != last {
+            if !polled.records.is_empty() || now != last {
                 last = now;
                 let batch = Batch {
                     records: polled.records,
                     caught_up,
                     blocked,
-                    unreadable,
                 };
                 // One batch at a time: a journal that grows faster than the
                 // window draws must not pile up in memory.
@@ -760,7 +801,6 @@ pub mod testing {
             records,
             caught_up: true,
             blocked: false,
-            unreadable: 0,
         }
     }
 }
@@ -803,6 +843,30 @@ mod tests {
             detection("four", "low", HOUR, bare),
         ]));
         assert_eq!(events.findings().len(), 4);
+    }
+
+    /// Telltale reports its health only when something changed.
+    #[test]
+    fn a_scan_without_a_report_of_its_own_still_counts() {
+        let old = OffsetDateTime::now_utc() - HOUR * 9;
+        let health = Health {
+            at: old,
+            ok: true,
+            errors: 2,
+            sources: BTreeMap::new(),
+        };
+        let mut events = Events {
+            health: Some(health),
+            ..Events::default()
+        };
+        let ended = |coverage: &str| {
+            json!({"source_processing": {"selected_source_coverage": coverage}}).to_string()
+        };
+        events.scanned(&ended("partial"));
+        let health = events.health.as_ref().unwrap();
+        assert!(health.at > old && health.errors == 2);
+        events.scanned(&ended("complete"));
+        assert!(!events.health.unwrap().has_errors());
     }
 
     #[cfg(unix)]

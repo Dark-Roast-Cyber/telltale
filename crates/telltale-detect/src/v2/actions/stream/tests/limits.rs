@@ -121,6 +121,16 @@ fn a_source_out_of_work_links_the_files_of_actions_it_does_not_read() {
         let reports = [false, true].map(|detailed| {
             let mut setup = Setup::new(detailed);
             setup.bounds.work = work;
+            // With work of their own all actions are read, the run of the download too.
+            let all = setup.streamed(&observations, HeldLimits::default());
+            assert_eq!(all.omissions.unread_observations, 0, "{work}");
+            assert_eq!(all.omissions.action_records, 0, "{work}");
+            let last = all.actions.last().map(|action| action.rule_ids().join(" "));
+            assert!(
+                !detailed || last.unwrap().contains("download_then"),
+                "{work}"
+            );
+            (setup.bounds.own_work, setup.bounds.own_pattern_work) = (0, 0);
             setup.streamed(&observations, HeldLimits::default())
         });
         unread += usize::from(reports[1].omissions.unread_observations > 0);

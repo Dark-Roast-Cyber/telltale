@@ -17,8 +17,8 @@ use crate::acquisition::{
     CanonicalError, Reading, RecordProjection, RecordProjector, SourceRoom, mapping, readable_text,
 };
 use crate::tool_operation::{
-    ToolSpec, ValueBounds, build_fitted, declare, joined_texts, table, with_joined_result,
-    with_saved_result, with_source_arguments,
+    ToolSpec, ValueBounds, build_fitted, declare, declare_hooked, joined_texts, table,
+    with_joined_result, with_saved_result, with_source_arguments,
 };
 use telltale_schema::observation::BoundedTarget;
 
@@ -106,7 +106,10 @@ pub(crate) fn project_claude_native_records(
 fn quarantine_code(error: &CanonicalError) -> Option<&'static str> {
     match error {
         CanonicalError::Mapping { code, .. }
-            if matches!(*code, "unknown_discriminator" | "unknown_content_block") =>
+            if matches!(
+                *code,
+                "unknown_discriminator" | "unknown_content_block" | "foreign_session_record"
+            ) =>
         {
             Some(code)
         }
@@ -141,6 +144,12 @@ fn project_record(
 ) -> Result<(), CanonicalError> {
     if record.is_bookkeeping {
         return Ok(());
+    }
+    if record.foreign {
+        return Err(mapping(
+            "foreign_session_record",
+            "record is a copy of another session's",
+        ));
     }
     if record
         .discriminator
@@ -580,6 +589,10 @@ fn tool_body(
                     .map(ToOwned::to_owned);
                 paths.push(("tool.arguments", FactProvenance::Reported));
             }
+            let declare = match options.value_bounds {
+                ValueBounds::Strict => declare_hooked,
+                _ => declare,
+            };
             Ok(ToolBody {
                 body: declare(options.tools, body),
                 facts: paths,

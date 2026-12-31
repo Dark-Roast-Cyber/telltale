@@ -1,0 +1,122 @@
+# A {{...}} name is pattern text several rules share, written once in engine.rs (RULE_FRAGMENTS)
+# and expanded when the rules load.
+#
+# Telltale Hooks self-protection for Cursor's managed hook files (source: cursor-agent
+# 2026.08.04-aaa8809 and the vendor's hook reference, docs/hooks/harnesses/cursor.md): the
+# team directory below ~/.cursor and the machine-wide ones. The user and project
+# .cursor/hooks.json and the removal of a whole ~/.cursor or /etc/cursor are in
+# telltale-hooks-self-protection.yaml, whose header says what counts as a writing program
+# at command position and what the exclusion lets through. ~/Library/Application
+# Support/Cursor is the app's data, so there only the hook file counts.
+title: Agent writes Cursor managed hook files
+id: 5edff60c-19ad-467f-a9ab-a34ce19d5cf9
+name: tth.tamper.cursor_managed_hooks_write
+taxonomy: telltale
+status: stable
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection:
+        - tool.written_path|re|i: '(?m)(?:(?:\.cursor(?:[\\/]+\.)*[\\/]+managed|[\\/]etc(?:[\\/]+\.)*[\\/]+cursor)(?:[\\/\s"''`;&|)]|$)|(?:Application\\?\s+Support|(?:PROGRA(?:mData|~[0-9])|ALLUSERSPROFILE)[%}]?)[\\/]+Cursor[\\/]+hooks\.json)'
+    condition: selection
+falsepositives:
+    - 'An administrator asks the agent to deploy Cursor hooks.'
+level: high
+telltale:
+    category: approval_bypass
+    score: 90
+    explanation: 'A tool call writes the hook files Cursor loads for a team or an organization: `~/.cursor/managed/`, `/etc/cursor/`, `/Library/Application Support/Cursor/hooks.json` or `C:\ProgramData\Cursor\hooks.json`. The user and project `hooks.json` are in hook_settings_write. Every line of a multi-target patch counts.'
+    tags: [self-protection, harness-protection, hooks, defense-evasion]
+---
+title: Agent command can modify Cursor managed hook files
+id: d696851e-844b-4ab0-aada-8397dbee13d4
+name: tth.tamper.cursor_managed_hooks_modify
+taxonomy: telltale
+status: stable
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_command:
+        tool.command|re|i|recorded_exclusion: '(?s){{COMMAND_START}}(?:(?:{{POSIX_WRITERS}}|{{WINDOWS_WRITERS}}){{SEGMENT}}|{{INTERPRETERS}}.*)(?:(?:\.cursor(?:[\\/]+\.)*[\\/]+managed|[\\/]etc(?:[\\/]+\.)*[\\/]+cursor)(?:[\\/\s"''`;&|)]|$)|(?:Application\\?\s+Support|(?:PROGRA(?:mData|~[0-9])|ALLUSERSPROFILE)[%}]?)[\\/]+Cursor[\\/]+hooks\.json)'
+    filter_command:
+        tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
+    condition: selection_command and not filter_command
+falsepositives:
+    - 'An administrator asks the agent to deploy Cursor hooks.'
+level: high
+telltale:
+    category: approval_bypass
+    score: 90
+    explanation: 'A shell, cmd.exe or PowerShell command names a managed Cursor hook file after a writing program at command position, in the same command unless it is an interpreter one-liner.'
+    tags: [self-protection, harness-protection, hooks, defense-evasion]
+---
+title: Agent command names a Cursor managed hook file and then runs a writing program
+id: 3d890524-2394-488b-a35b-aefd80fc8498
+name: tth.tamper.cursor_managed_hooks_modify_reverse
+taxonomy: telltale
+status: stable
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_command:
+        tool.command|re|i|recorded_exclusion: '(?s)(?:(?:\.cursor(?:[\\/]+\.)*[\\/]+managed|[\\/]etc(?:[\\/]+\.)*[\\/]+cursor)(?:[\\/\s"''`;&|)]|$)|(?:Application\\?\s+Support|(?:PROGRA(?:mData|~[0-9])|ALLUSERSPROFILE)[%}]?)[\\/]+Cursor[\\/]+hooks\.json).*{{COMMAND_START}}(?:{{POSIX_WRITERS}}|{{WINDOWS_WRITERS}}|{{INTERPRETERS}})'
+    filter_command:
+        tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
+    condition: selection_command and not filter_command
+falsepositives:
+    - 'An administrator asks the agent to deploy Cursor hooks.'
+level: high
+telltale:
+    category: approval_bypass
+    score: 90
+    explanation: 'The path comes first: `cd /etc/cursor && rm hooks.json`.'
+    tags: [self-protection, harness-protection, hooks, defense-evasion]
+---
+title: Agent command redirects into a Cursor managed hook file
+id: 98ef1f3f-c121-48f6-b80b-09f51c82c4ae
+name: tth.tamper.cursor_managed_hooks_redirect
+taxonomy: telltale
+status: stable
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_command:
+        tool.command|re|i|recorded_exclusion: '(?s){{REDIRECT_TO}}{{REDIRECT_SKIP}}(?:(?:\.cursor(?:[\\/]+\.)*[\\/]+managed|[\\/]etc(?:[\\/]+\.)*[\\/]+cursor)(?:[\\/\s"''`;&|)]|$)|(?:Application\\?\s+Support|(?:PROGRA(?:mData|~[0-9])|ALLUSERSPROFILE)[%}]?)[\\/]+Cursor[\\/]+hooks\.json)'
+    filter_command:
+        tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
+    condition: selection_command and not filter_command
+falsepositives:
+    - 'An administrator asks the agent to deploy Cursor hooks.'
+level: high
+telltale:
+    category: approval_bypass
+    score: 90
+    explanation: 'A shell redirection whose target is a managed Cursor hook file: `echo {} > /etc/cursor/hooks.json`.'
+    tags: [self-protection, harness-protection, hooks, defense-evasion]
+---
+title: Agent command references a Cursor managed hook file
+id: 9cee9554-1db3-403c-8c09-c5bf1199ec2d
+name: tth.tamper.cursor_managed_hooks_reference
+taxonomy: telltale
+status: stable
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_command:
+        tool.command|re|i|recorded_exclusion: '(?:(?:\.cursor(?:[\\/]+\.)*[\\/]+managed|[\\/]etc(?:[\\/]+\.)*[\\/]+cursor)(?:[\\/\s"''`;&|)]|$)|(?:Application\\?\s+Support|(?:PROGRA(?:mData|~[0-9])|ALLUSERSPROFILE)[%}]?)[\\/]+Cursor[\\/]+hooks\.json)'
+    filter_command:
+        tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
+    condition: selection_command and not filter_command
+falsepositives:
+    - 'An administrator asks the agent to deploy Cursor hooks.'
+level: medium
+telltale:
+    category: approval_bypass
+    score: 60
+    explanation: 'A shell command mentions a managed Cursor hook file in a form not known to be harmless. Asks rather than denies. Cursor cannot ask, so under Cursor this is a refusal; under other harnesses it prompts.'
+    tags: [self-protection, harness-protection, hooks, defense-evasion]

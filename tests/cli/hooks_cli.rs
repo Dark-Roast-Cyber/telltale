@@ -878,7 +878,7 @@ fn a_policy_that_would_turn_off_a_self_protection_rule_is_invalid_configuration(
 #[test]
 fn by_default_an_operator_tunes_the_self_protection_rules() {
     const CALL: &str = "rm -f ~/.claude/settings.json";
-    let enforce = "hooks:\n  mode: enforce\n";
+    let enforce = "hooks:\n  mode: enforce\n  harness_protection: strict\n";
     let check = |config: &std::path::Path, state: &std::path::Path| {
         let out = isolated()
             .arg("check")
@@ -964,6 +964,77 @@ fn tamper_prevention_without_the_self_protection_rules_is_invalid_configuration(
     );
 }
 
+/// `hooks.harness_protection`: what the hook returns, what `check`, `status` and
+/// `config show` say, and that the lock is `strict` and refuses less.
+#[test]
+fn harness_protection_is_a_level_that_the_lock_sets_to_strict() {
+    const HARNESS_FILE: &str = "rm ~/.codex/hooks.json";
+    let run = |command: &mut Command| {
+        let out = command.output().unwrap();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (out.status.code(), text(&out.stdout), text(&out.stderr))
+    };
+    let lock = "  tamper_prevention:\n    enabled: true\n";
+    for (body, level, decision) in [
+        ("", "monitor", None),
+        ("  harness_protection: monitor\n", "monitor", None),
+        ("  harness_protection: standard\n", "standard", Some("deny")),
+        ("  harness_protection: strict\n", "strict", Some("deny")),
+        (lock, "strict", Some("deny")),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let body = format!("hooks:\n  mode: enforce\n{body}");
+        let config = common::config_root(dir.path(), &body);
+        assert_eq!(
+            hook_decision(&config, HARNESS_FILE).as_deref(),
+            decision,
+            "{body}"
+        );
+        assert_eq!(
+            hook_decision(&config, "rm -rf ~/.config/telltale").as_deref(),
+            Some("deny")
+        );
+
+        let state = |command: &mut Command| {
+            run(command
+                .arg("--config-dir")
+                .arg(&config)
+                .env("TELLTALE_HOOKS_STATE_DIR", dir.path()))
+        };
+        let (code, stdout, stderr) = state(isolated().arg("check"));
+        assert_eq!(code, Some(0), "{stderr}");
+        let line = format!("harness protection: {level} (hooks.harness_protection): ");
+        assert!(stdout.contains(&line), "{stdout}");
+        assert!(!stdout.contains("no effect while"), "{stdout}");
+        let (_, stdout, stderr) = state(isolated().args(["status", "--json"]));
+        let status: Value = serde_json::from_str(&stdout).expect(&stderr);
+        assert_eq!(status["configuration"]["harness_protection"], level);
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    for level in ["monitor", "standard"] {
+        let body = format!("hooks:\n  harness_protection: {level}\n{lock}");
+        let config = common::config_root(dir.path(), &body);
+        let (code, _, stderr) = run(isolated().args(["check", "--config-dir"]).arg(&config));
+        assert_eq!(code, Some(1), "{stderr}");
+        assert!(
+            stderr.contains("hooks.tamper_prevention.enabled needs hooks.harness_protection"),
+            "{stderr}"
+        );
+    }
+    // It decides nothing while the hook only observes.
+    let config = common::config_root(dir.path(), "hooks:\n  harness_protection: strict\n");
+    assert_eq!(hook_decision(&config, HARNESS_FILE), None);
+    let (_, stdout, _) = run(isolated()
+        .args(["check", "--config-dir"])
+        .arg(&config)
+        .env("TELLTALE_HOOKS_STATE_DIR", dir.path()));
+    assert!(
+        stdout.contains("no effect while hooks.mode is not enforce"),
+        "{stdout}"
+    );
+}
+
 /// Grants need the self-protection rules: asking for them with those rules
 /// off is invalid configuration.
 #[test]
@@ -1020,7 +1091,8 @@ fn check_rules_lists_every_rule_as_it_takes_effect() {
     ] {
         assert!(plain.contains(line), "{line:?}\n{plain}");
     }
-    for harness in ["claude-code", "copilot-cli", "codex-cli", "opencode", "pi"] {
+    for harness in telltale_core::hooks::harness::Harness::ALL {
+        let harness = harness.name();
         assert!(plain.contains(&format!("\n  {harness}: ")), "{plain}");
     }
     // A changed score leaves every self-protection rule running.
@@ -1211,7 +1283,10 @@ fn an_override_for_a_self_protection_rule_is_left_out_where_the_rule_is_not_load
     // An entry for any other rule that is not loaded is left out by both,
     // which keep their rules.
     let dir = tempfile::tempdir().unwrap();
-    let config = common::config_root(dir.path(), "hooks:\n  mode: enforce\n");
+    let config = common::config_root(
+        dir.path(),
+        "hooks:\n  mode: enforce\n  harness_protection: strict\n",
+    );
     write_override(&config, "synthetic.no_such_rule", "enabled: false");
     let (code, stdout, stderr) = check(&config, dir.path());
     assert_eq!(code, Some(0), "{stderr}");
@@ -1297,7 +1372,7 @@ fn check_names_the_cause_of_a_rule_build_failure() {
 #[test]
 fn a_policy_that_leaves_the_self_protection_rules_alone_changes_the_hook_and_the_scanner() {
     const CALL: &str = "cat ~/.aws/credentials";
-    let enforce = "hooks:\n  mode: enforce\n";
+    let enforce = "hooks:\n  mode: enforce\n  harness_protection: strict\n";
     let dir = tempfile::tempdir().unwrap();
     let config = common::config_root(dir.path(), enforce);
     write_policy(

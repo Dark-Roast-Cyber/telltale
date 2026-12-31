@@ -15,7 +15,7 @@ use telltale_sources::acquisition::{
     AcquisitionError, AcquisitionOptions, BoundedReadError, DirectReadLimits,
     acquire_source_bounded,
 };
-use telltale_sources::clients::supported_clients;
+use telltale_sources::clients::client_def;
 use telltale_sources::discovery::{BoundedDiscoveryError, discover_sources_bounded};
 
 #[derive(Debug, Clone)]
@@ -313,15 +313,16 @@ impl SessionInvestigator {
                 NotLocallyResolvableReason::MissingCorrelation,
             );
         };
-        let Some(client) = supported_clients()
-            .iter()
-            .find(|def| def.id.as_str() == event.common().client)
-            .map(|def| def.id)
+        // An event of an experimental client is there because it was opted in.
+        let Some(definition) =
+            telltale_schema::clients::ClientId::from_name(&event.common().client)
+                .and_then(client_def)
         else {
             return InvestigationResult::NotLocallyResolvable(
                 NotLocallyResolvableReason::UnsupportedClient,
             );
         };
+        let client = definition.id;
         // Native OpenCode export initializes/checkpoints/migrates its store.
         // No read-only provider is available; do not discover, read, or spawn.
         if client == telltale_schema::clients::ClientId::OpenCode {
@@ -373,10 +374,9 @@ impl SessionInvestigator {
                 NotLocallyResolvableReason::AmbiguousSource
             });
         };
-        let valid = supported_clients()
+        let valid = definition
+            .sources
             .iter()
-            .filter(|def| def.id == client)
-            .flat_map(|def| def.sources)
             .any(|def| def.id == source.source_id && def.kind == source.kind);
         if !valid
             || !matches!(

@@ -2,8 +2,11 @@
 //!
 //! Filesystem discovery is implemented once in `telltale-discover`. Broad tool
 //! inventory is intentionally never passed as a supported-source registry.
+//!
+//! A function that takes clients also finds the experimental ones it is given;
+//! an empty selection, or a function that takes none, covers the supported ones.
 
-use crate::clients::{ClientSourceDef, supported_clients};
+use crate::clients::{ClientSourceDef, experimental_clients, selected_registry, supported_clients};
 use crate::projects::ProjectDef;
 use std::path::{Path, PathBuf};
 use telltale_discover::discovery as shared;
@@ -14,10 +17,12 @@ pub use shared::{
     ProfileRoots, StoreFileWatch, is_store_file_source,
 };
 
-/// Every setting profile discovery of the supported sources can read; see
-/// [`ProfileRoots::setting_names`].
+/// Every setting profile discovery of the supported and experimental sources
+/// can read; see [`ProfileRoots::setting_names`].
 pub fn profile_setting_names() -> std::collections::BTreeSet<&'static str> {
-    ProfileRoots::setting_names(supported_clients())
+    let mut names = ProfileRoots::setting_names(supported_clients());
+    names.extend(ProfileRoots::setting_names(experimental_clients()));
+    names
 }
 
 #[cfg(test)]
@@ -35,7 +40,7 @@ pub fn discover_sources_bounded(
     client: ClientId,
     max_entries: usize,
 ) -> Result<Vec<Source>, BoundedDiscoveryError> {
-    shared::discover_sources_bounded(root, client, max_entries, supported_clients())
+    shared::discover_sources_bounded(root, client, max_entries, &selected_registry(&[client]))
 }
 
 /// Discovers every supported source under `root`, skipping what cannot be
@@ -67,7 +72,7 @@ pub fn discover_watch_roots_for_clients(
     root: impl Into<DiscoveryRoot>,
     clients: &[ClientId],
 ) -> Vec<PathBuf> {
-    shared::discover_watch_roots_for_clients(root, clients, supported_clients())
+    shared::discover_watch_roots_for_clients(root, clients, &selected_registry(clients))
 }
 
 pub fn discover_watch_roots_with_projects(
@@ -75,7 +80,7 @@ pub fn discover_watch_roots_with_projects(
     clients: &[ClientId],
     projects: &[ProjectDef],
 ) -> Vec<PathBuf> {
-    shared::discover_watch_roots_with_projects(root, clients, projects, supported_clients())
+    shared::discover_watch_roots_with_projects(root, clients, projects, &selected_registry(clients))
 }
 
 pub fn source_search_root(root: impl Into<DiscoveryRoot>, source_def: ClientSourceDef) -> PathBuf {
@@ -85,6 +90,11 @@ pub fn source_search_root(root: impl Into<DiscoveryRoot>, source_def: ClientSour
 /// What makes `root` look like a tree of test data. See the shared function.
 pub fn fixture_sign(root: &Path) -> Option<FixtureSign> {
     shared::fixture_sign(root, supported_clients())
+}
+
+/// [`fixture_sign`] for a selection of clients.
+pub fn fixture_sign_for_clients(root: &Path, clients: &[ClientId]) -> Option<FixtureSign> {
+    shared::fixture_sign(root, &selected_registry(clients))
 }
 
 pub fn is_fixture_root(root: &Path) -> bool {
@@ -106,7 +116,7 @@ pub fn store_file_watch(
     root: impl Into<DiscoveryRoot>,
     clients: &[ClientId],
 ) -> Result<StoreFileWatch, InvalidStoreOverride> {
-    shared::store_file_watch(root, clients, supported_clients())
+    shared::store_file_watch(root, clients, &selected_registry(clients))
 }
 
 /// The selected clients' store-file override. See the shared function.
@@ -114,7 +124,7 @@ pub fn store_file_override_for_clients(
     root: impl Into<DiscoveryRoot>,
     clients: &[ClientId],
 ) -> Result<Option<PathBuf>, InvalidStoreOverride> {
-    shared::store_file_override_for_clients(root, clients, supported_clients())
+    shared::store_file_override_for_clients(root, clients, &selected_registry(clients))
 }
 
 /// Whether `env` sets a variable only environment-resolved discovery reads
@@ -123,5 +133,5 @@ pub fn environment_configures_sources(
     clients: &[ClientId],
     env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
 ) -> bool {
-    shared::environment_configures_sources(supported_clients(), clients, env)
+    shared::environment_configures_sources(&selected_registry(clients), clients, env)
 }

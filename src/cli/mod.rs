@@ -22,7 +22,7 @@ use telltale_schema::event::{
     terminal_rule_identifier, terminal_session_id,
 };
 use telltale_schema::source::Source;
-use telltale_sources::clients::supported_clients;
+use telltale_sources::clients::{ClientDef, experimental_clients, supported_clients};
 
 mod commands;
 mod coverage;
@@ -371,8 +371,12 @@ struct ScanExecutionArgs {
     baseline_deviation_scoring: bool,
 
     /// Limit discovery to one supported client. Repeat to include multiple clients.
+    /// An experimental client also needs --experimental-client.
     #[arg(long = "client", value_parser = parse_client_id)]
     clients: Vec<ClientId>,
+
+    #[command(flatten)]
+    experimental: ExperimentalClientArgs,
 
     /// Project config YAML file listing project roots. Repeat for multiple files.
     #[arg(long = "project-config", value_hint = ValueHint::FilePath)]
@@ -410,6 +414,14 @@ struct ScanExecutionArgs {
     /// 0 turns it off without creating or updating the heartbeat marker.
     #[arg(long)]
     health_heartbeat_interval_seconds: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, ClapArgs)]
+struct ExperimentalClientArgs {
+    /// Also read this client, whose support is experimental. Repeat for
+    /// multiple clients. Replaces scan.experimental_clients in settings.d.
+    #[arg(long = "experimental-client", value_name = "CLIENT", value_parser = parse_experimental_client_id)]
+    experimental_clients: Vec<ClientId>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -687,8 +699,10 @@ impl ScanExecutionArgs {
             emit_activity: self.emit_activity,
             emit_session_risk_summary: self.emit_session_risk_summary,
             baseline_deviation_scoring: self.baseline_deviation_scoring,
+            experimental_clients: self.experimental.experimental_clients,
             ..cli
         })?;
+        let clients = select_clients(self.clients, &settings.experimental_clients())?;
         let process_chain = scan::load_process_chain_pack(settings.process_chain.value)?;
         let rotation = settings.rotation();
         let project_config_paths = if self.project_config_paths.is_empty() {
@@ -751,7 +765,7 @@ impl ScanExecutionArgs {
             summary: self.summary,
             allow_fixtures: self.allow_fixtures,
             resolved_config,
-            clients: self.clients,
+            clients,
             project_config_paths,
             effective_configuration,
             settings,
@@ -763,7 +777,7 @@ impl ScanExecutionArgs {
 impl PreparedScanExecution {
     fn activate(&mut self, runtime: &serde_json::Value) -> Result<(), Box<dyn std::error::Error>> {
         scan::validate_scan_execution(self.config(runtime))?;
-        scan::fixture_root::warn_of_ignored_marker(&self.discovery_root);
+        scan::fixture_root::warn_of_ignored_marker(&self.discovery_root, &self.clients);
         if !self.dry_run {
             self.sink_set.activate_persistent_replay()?;
             self.effective_configuration["outputs"]["delivery"]["durable_queue_health"] =
@@ -1408,19 +1422,51 @@ fn effective_configuration_base(
     })
 }
 
+fn client_in(registry: &[ClientDef], value: &str) -> Option<ClientId> {
+    let named = registry.iter().find(|client| client.id.as_str() == value);
+    named.map(|client| client.id)
+}
+
+fn client_names(registry: &[ClientDef]) -> String {
+    let names = registry.iter().map(|client| client.id.as_str());
+    names.collect::<Vec<_>>().join(", ")
+}
+
+/// Accepts an experimental client too: whether it is opted in is known once
+/// settings are read ([`select_clients`]).
 fn parse_client_id(value: &str) -> Result<ClientId, String> {
-    supported_clients()
-        .iter()
-        .find(|client| client.id.as_str() == value)
-        .map(|client| client.id)
+    client_in(supported_clients(), value)
+        .or_else(|| client_in(experimental_clients(), value))
         .ok_or_else(|| {
-            let expected = supported_clients()
-                .iter()
-                .map(|client| client.id.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
+            let expected = client_names(supported_clients());
             format!("unsupported client '{value}'; expected one of: {expected}")
         })
+}
+
+pub(crate) fn parse_experimental_client_id(value: &str) -> Result<ClientId, String> {
+    client_in(experimental_clients(), value).ok_or_else(|| {
+        let expected = client_names(experimental_clients());
+        format!("unknown experimental client '{value}'; expected one of: {expected}")
+    })
+}
+
+/// The clients to read: those `--client` names, or without it every supported
+/// client and the opted-in experimental ones. Empty stands for every supported
+/// client, so a scan without an opt-in selects as it always did.
+fn select_clients(named: Vec<ClientId>, opted_in: &[ClientId]) -> Result<Vec<ClientId>, String> {
+    if let Some(client) = named.iter().find(|client| {
+        client_in(experimental_clients(), client.as_str()).is_some() && !opted_in.contains(client)
+    }) {
+        let name = client.as_str();
+        return Err(format!(
+            "client '{name}' is experimental; add --experimental-client {name} to read it"
+        ));
+    }
+    if !named.is_empty() || opted_in.is_empty() {
+        return Ok(named);
+    }
+    let supported = supported_clients().iter().map(|client| client.id);
+    Ok(supported.chain(opted_in.iter().copied()).collect())
 }
 
 fn rule_load_mode(no_default_rules: bool) -> RuleLoadMode {

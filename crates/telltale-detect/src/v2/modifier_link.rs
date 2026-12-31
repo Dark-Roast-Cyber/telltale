@@ -14,7 +14,7 @@ use time::{Duration, OffsetDateTime};
 pub(super) type Key = (usize, usize);
 
 /// Matched observations, found by what they matched.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Steps {
     times: BTreeMap<Key, Option<OffsetDateTime>>,
     ids: BTreeMap<String, BTreeSet<Key>>,
@@ -96,6 +96,7 @@ fn add(named: &mut BTreeMap<String, BTreeSet<Key>>, name: &str, key: Key) {
 
 /// The steps a search for links looks at. The first million of a session are
 /// free, as they always were; those past it are charged to the source.
+#[derive(Clone)]
 pub(super) struct SearchWork(usize);
 
 impl Default for SearchWork {
@@ -130,6 +131,7 @@ fn requirements(modifier: &RuleV1CompatibilityModifier) -> Vec<(bool, &str)> {
 /// The timed steps of a modifier without a declared link: its requirements in
 /// order, each a later observation than the one before, all within `window`.
 /// Observations come in time order.
+#[derive(Clone)]
 pub(super) struct Sequence<'a> {
     requirements: Vec<(bool, &'a str)>,
     window: Duration,
@@ -166,7 +168,7 @@ impl<'a> Sequence<'a> {
             meets_last = if *category { categories } else { ids }.contains(*name);
             if meets_last {
                 work.step(budget)?;
-                leave_window(steps, time - self.window, work, budget)?;
+                leave_window(steps, time - self.window);
                 steps.insert(index, time);
             }
         }
@@ -177,7 +179,7 @@ impl<'a> Sequence<'a> {
         let before_last = self.requirements.len() - 1;
         for steps in self.steps[..before_last].iter_mut().rev() {
             work.step(budget)?;
-            leave_window(steps, time - self.window, work, budget)?;
+            leave_window(steps, time - self.window);
             let before = support[support.len() - 1];
             let Some((step, _)) = steps.range(..before).next_back() else {
                 return Ok(None);
@@ -207,18 +209,12 @@ impl<'a> Sequence<'a> {
     }
 }
 
-/// Drops the steps before `start`.
-fn leave_window(
-    steps: &mut BTreeMap<usize, OffsetDateTime>,
-    start: OffsetDateTime,
-    work: &mut SearchWork,
-    budget: &mut RetentionBudget,
-) -> Result<(), ProcessingError> {
+/// Drops the steps before `start`. Each is dropped once, which the step that added it
+/// paid for: the observation that finds it too old does not pay for others.
+fn leave_window(steps: &mut BTreeMap<usize, OffsetDateTime>, start: OffsetDateTime) {
     while let Some(first) = steps.first_entry().filter(|step| *step.get() < start) {
-        work.step(budget)?;
         first.remove();
     }
-    Ok(())
 }
 
 /// What an observation is among a session's tool calls.

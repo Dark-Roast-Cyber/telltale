@@ -163,6 +163,7 @@ fn a_refusal_from_an_evaluator_that_closed_first_is_reported() {
             Harness::ClaudeCode,
             "fp",
             b"{}",
+            Gate::Enforce,
             Duration::from_secs(1)
         ),
         ClientOutcome::NotDelivered("evaluator_busy")
@@ -209,6 +210,7 @@ fn each_reply_status_maps_to_what_the_client_does() {
             Harness::ClaudeCode,
             "fp",
             b"{}",
+            Gate::Enforce,
             Duration::from_secs(1),
         );
         assert_eq!(without_id(got), outcome, "{status}");
@@ -221,6 +223,7 @@ fn each_reply_status_maps_to_what_the_client_does() {
         Harness::ClaudeCode,
         "fp",
         b"{}",
+        Gate::Enforce,
         Duration::from_secs(1),
     );
     assert_eq!(

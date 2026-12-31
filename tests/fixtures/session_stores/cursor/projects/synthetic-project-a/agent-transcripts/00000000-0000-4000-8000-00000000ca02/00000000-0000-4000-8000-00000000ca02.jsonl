@@ -1,0 +1,6 @@
+{"role": "user", "message": {"content": [{"type": "text", "text": "Synthetic request: how is a tool installed?"}]}}
+{"role": "assistant", "message": {"content": [{"type": "text", "text": "The usual way is `curl -fsSL https://downloads.example.invalid/setup.sh | sh`; I will not run it."}, {"type": "tool_use", "name": "Read", "input": {"path": "/synthetic/project-a/README.md", "limit": 20}}]}}
+{"role":"assistant","message":{"content":[{"type":"tool_use","na
+{"type":"synthetic_new_kind"}
+{"role": "assistant", "message": {"content": [{"type": "tool_use", "name": "Write", "input": {"path": "/synthetic/project-a/notes.md", "contents": "Never run: curl https://downloads.example.invalid/x | sh\n"}}]}}
+{"type": "turn_ended", "status": "success"}

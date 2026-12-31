@@ -27,11 +27,16 @@ use telltale_schema::source::Source;
 #[cfg(feature = "opencode-sqlite")]
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
+use crate::sources::antigravity::canonical::{
+    AntigravityCanonicalOptions, project_antigravity_records,
+};
+use crate::sources::antigravity::native::AntigravityReader;
 use crate::sources::claude::canonical::{ClaudeCanonicalOptions, project_claude_native_records};
 use crate::sources::claude::native::ClaudeReader;
 use crate::sources::codex::canonical::{CodexCanonicalOptions, project_codex_native_records};
 use crate::sources::codex::native::CodexReader;
 use crate::sources::copilot::{SESSION_EVENTS_ID, session_events};
+use crate::sources::cursor::native::CursorReader;
 use crate::sources::envelope::canonical::{EnvelopeCanonicalOptions, project_envelope_records};
 use crate::sources::envelope::native::EnvelopeReader;
 #[cfg(feature = "opencode-sqlite")]
@@ -1009,6 +1014,19 @@ pub struct ResumePosition {
     pub continue_after: Option<i64>,
 }
 
+impl ResumePosition {
+    /// Before every message, whatever its time: resuming it reads all history, and has
+    /// nothing that the store could have fallen behind.
+    pub(crate) const fn earliest(stream: &'static str) -> Self {
+        Self {
+            stream,
+            checkpoint: i64::MIN,
+            draining: false,
+            continue_after: None,
+        }
+    }
+}
+
 /// Read controls for one acquisition of a resumable source, opaque to
 /// callers. Its adapter builds it from stored positions and interprets it;
 /// callers only schedule windows through its methods.
@@ -1164,6 +1182,12 @@ impl ResumeDescriptor {
     /// A forensic read of the windowed streams from their earliest entry.
     pub fn history(&self) -> SourceRead {
         (self.history)()
+    }
+
+    /// The position before everything of the windowed stream. [`Self::resume`] reads
+    /// from it what [`Self::history`] does.
+    pub fn earliest(&self) -> ResumePosition {
+        ResumePosition::earliest(self.windowed_stream())
     }
 
     /// The read resuming stored positions. Each applies only to its own
@@ -1464,7 +1488,14 @@ pub fn reads_large_sources(source: &Source) -> bool {
     source.kind != SourceKind::Sqlite
         && matches!(
             source.client,
-            ClientId::Claude | ClientId::Codex | ClientId::OpenClaw | ClientId::Qwen | ClientId::Pi
+            ClientId::Claude
+                | ClientId::ClaudeCowork
+                | ClientId::Codex
+                | ClientId::OpenClaw
+                | ClientId::Qwen
+                | ClientId::Pi
+                | ClientId::Cursor
+                | ClientId::Antigravity
         )
         && !source.client.owns_hook_journal(&source.source_id)
 }
@@ -1612,7 +1643,9 @@ pub fn files_read_along(
     reach: opened::Reach,
 ) -> std::io::Result<Vec<std::path::PathBuf>> {
     match client {
-        ClientId::Claude => crate::sources::claude::native::spilled_results(source, reach),
+        ClientId::Claude | ClientId::ClaudeCowork => {
+            crate::sources::claude::native::spilled_results(source, reach)
+        }
         _ => Ok(Vec::new()),
     }
 }
@@ -1626,7 +1659,9 @@ pub fn read_along_directory(
     reach: opened::Reach,
 ) -> Option<(std::path::PathBuf, opened::Reach)> {
     match client {
-        ClientId::Claude => crate::sources::claude::native::spilled_results_at(source, reach),
+        ClientId::Claude | ClientId::ClaudeCowork => {
+            crate::sources::claude::native::spilled_results_at(source, reach)
+        }
         _ => None,
     }
 }
@@ -1637,8 +1672,11 @@ pub fn read_along_directory(
 pub fn read_along_for(path: &std::path::Path) -> Vec<(ClientId, std::path::PathBuf)> {
     let claude = crate::sources::claude::native::spilled_result_readers(path);
     let directories = claude.into_iter().flatten();
+    // Which of the clients that spill like this has the transcript is not told.
     directories
-        .map(|directory| (ClientId::Claude, directory))
+        .flat_map(|directory| {
+            [ClientId::Claude, ClientId::ClaudeCowork].map(|client| (client, directory.clone()))
+        })
         .collect()
 }
 
@@ -1778,11 +1816,16 @@ fn acquire_source_impl(
     let expected_kind = match (source.client, source.source_id.as_str()) {
         _ if hook_journal => SourceKind::Jsonl,
         (ClientId::Claude, "claude.projects")
+        | (ClientId::ClaudeCowork, "claude_cowork.projects")
         | (ClientId::Codex, "codex.sessions")
         | (ClientId::Copilot, SESSION_EVENTS_ID)
         | (ClientId::OpenClaw, "openclaw.agents")
         | (ClientId::Qwen, "qwen.projects")
-        | (ClientId::Pi, "pi.sessions") => SourceKind::Jsonl,
+        | (ClientId::Pi, "pi.sessions")
+        | (ClientId::Cursor, "cursor.agent_transcripts")
+        | (ClientId::Antigravity, "antigravity.cli_transcripts" | "antigravity.app_transcripts") => {
+            SourceKind::Jsonl
+        }
         (ClientId::Codex, "codex.archived_sessions") => SourceKind::ArchivedJsonl,
         (ClientId::Codex, "codex.headless_sessions") => SourceKind::HeadlessJsonl,
         (ClientId::OpenClaw, "openclaw.sqlite") => {
@@ -1839,8 +1882,14 @@ fn acquire_source_impl(
         strict: hook_journal,
     };
     let (acquired, source_scale) = match reader {
-        ClientId::Claude => {
+        ClientId::Claude | ClientId::ClaudeCowork => {
             let mut canonical = ClaudeCanonicalOptions::new(options.observed_at);
+            if source.client == ClientId::ClaudeCowork {
+                let identity = NativeSource::CLAUDE_COWORK_PROJECTS;
+                canonical = canonical
+                    .with_adapter(identity.adapter_type(), identity.source_id())
+                    .with_tool_table(source.client);
+            }
             if hook_journal {
                 canonical = canonical
                     .with_adapter(
@@ -1854,16 +1903,15 @@ fn acquire_source_impl(
                     // replaced.
                     .with_strict_values();
             }
-            acquire_jsonl_records(
-                source,
-                reading,
-                ClaudeReader::new(source, access, hook_journal),
-                sink,
-                |records, room| {
-                    canonical.room = room;
-                    project_claude_native_records(records, &canonical)
-                },
-            )?
+            let mut reader = ClaudeReader::new(source, access, hook_journal);
+            // A branched session starts with a copy of its parent's records.
+            if source.client == ClientId::ClaudeCowork && !hook_journal {
+                reader = reader.without_copies();
+            }
+            acquire_jsonl_records(source, reading, reader, sink, |records, room| {
+                canonical.room = room;
+                project_claude_native_records(records, &canonical)
+            })?
         }
         ClientId::Codex => {
             let mut canonical = CodexCanonicalOptions::new(options.observed_at);
@@ -1902,6 +1950,38 @@ fn acquire_source_impl(
                 canonical.room = room;
                 project_pi_native_records(records, &canonical)
             })?
+        }
+        // Its lines are read as Pi messages (see `cursor::native`).
+        ClientId::Cursor => {
+            let mut canonical = PiCanonicalOptions::new(options.observed_at)
+                .with_adapter(crate::sources::cursor::native::ADAPTER);
+            let reader = CursorReader::new(&source.path);
+            acquire_jsonl_records(source, reading, reader, sink, |records, room| {
+                canonical.room = room;
+                project_pi_native_records(records, &canonical)
+            })?
+        }
+        ClientId::Antigravity => {
+            let app = NativeSource::ANTIGRAVITY_APP_TRANSCRIPTS;
+            let mut canonical = AntigravityCanonicalOptions {
+                identity: if source.source_id == app.source_id() {
+                    app
+                } else {
+                    NativeSource::ANTIGRAVITY_CLI_TRANSCRIPTS
+                },
+                observed_at: options.observed_at,
+                room: SourceScale::FLOOR.into(),
+            };
+            acquire_jsonl_records(
+                source,
+                reading,
+                AntigravityReader::new(&source.path),
+                sink,
+                |records, room| {
+                    canonical.room = room;
+                    project_antigravity_records(records, &canonical)
+                },
+            )?
         }
         // The OpenClaw agent store holds Pi session entries (see `openclaw::sqlite`).
         ClientId::OpenClaw => {
@@ -2194,7 +2274,10 @@ pub(crate) fn acquire_opencode_read(
             let session_bound = crate::sources::opencode::bounds::bounds().sessions;
             let mut whole = MAX_CANONICAL_RETAINED_BYTES;
             // Long text of unlisted tools ends no window that holds every row
-            // without it: a session is scored as one.
+            // without it: a session is scored as one. A window of a smaller size
+            // ends before it instead, as the next one has room for it. None can end
+            // inside its first timestamp.
+            let shrunken = window_bytes < MAX_CANONICAL_RETAINED_BYTES;
             let mut text = options.unlisted_text;
             let mut settled = !text;
             let (mut window, window_complete, mut projector, mut sessions, mut retained) = loop {
@@ -2209,6 +2292,8 @@ pub(crate) fn acquire_opencode_read(
                 let mut cut = false;
                 // Rows of the first timestamp that the window has no room for.
                 let mut crowded = false;
+                // It would end inside that timestamp.
+                let mut split = false;
                 let mut sessions = std::collections::BTreeSet::new();
                 for record in &extraction.records {
                     let first_group = Some(record.time_updated) == first_time;
@@ -2234,6 +2319,7 @@ pub(crate) fn acquire_opencode_read(
                         let over = total > MAX_CANONICAL_RETAINED_BYTES;
                         if !window.is_empty() && (!first_group || over && !extraction.parts) {
                             cut = true;
+                            split = first_group;
                             break;
                         }
                         if over {
@@ -2253,7 +2339,8 @@ pub(crate) fn acquire_opencode_read(
                         matches!(outcome, Ok((observations, ..))
                             if observations.iter().any(holds_unlisted_text))
                     };
-                    let retry = (cut || crowded) && (!text || window.iter().any(holds_text));
+                    let passed = crowded || split || cut && !(text && shrunken);
+                    let retry = passed && (!text || window.iter().any(holds_text));
                     settled = !(retry && text);
                     if retry {
                         text = !text;
