@@ -55,7 +55,11 @@
           }
         },
         "tamper_prevention": { "type": ["boolean", "null"] },
-        "self_protection_rules": { "type": ["boolean", "null"] }
+        "self_protection_rules": { "type": ["boolean", "null"] },
+        "harness_protection": {
+          "enum": ["monitor", "standard", "strict", null],
+          "description": "The level of `hooks.harness_protection` in effect. It decides something only while `mode` is `enforce`. Absent from earlier versions. Added 2026-12."
+        }
       },
       "if": { "properties": { "valid": { "const": true } } },
       "then": { "properties": { "error_code": { "type": "null" }, "semantic_identity": { "type": "string" } } },

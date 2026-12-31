@@ -12,6 +12,11 @@ pub(crate) const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("PowerShell", Shell)
         .commands(&["command"])
         .text(&["command"]),
+    // Watches the output of a command, or a socket (`ws`) and then has no command.
+    ToolSpec::new("Monitor", Shell)
+        .commands(&["command"])
+        .session_text(&["command"])
+        .optional(),
     ToolSpec::new("Read", FileRead).read(&["file_path"]),
     ToolSpec::new("NotebookRead", FileRead).read(&["notebook_path"]),
     // The search root is optional: a search names none to search the working
@@ -51,7 +56,6 @@ pub(crate) const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("ListAgents", Other),
     ToolSpec::new("ListMcpResourcesTool", Other),
     ToolSpec::new("LSP", Other),
-    ToolSpec::new("Monitor", Other),
     ToolSpec::new("PushNotification", Other),
     ToolSpec::new("ReadMcpResourceTool", Other),
     ToolSpec::new("RemoteTrigger", Other),

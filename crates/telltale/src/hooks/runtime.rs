@@ -394,7 +394,8 @@ pub const STATE_LOCK_TIMEOUT: &str = "state_lock_timeout";
 /// The evaluator finished after its client stopped waiting; nothing was recorded.
 pub const ANSWER_TOO_LATE: &str = "evaluator_answer_too_late";
 /// The call had no time left before its evaluation started; it is not evaluated
-/// and no decision is recorded.
+/// and no decision is recorded. Also the record of a detect-only hook that gave
+/// up at [`crate::hooks::gate::DETECT_ONLY_DEADLINE`], which names no call.
 pub const HOOK_DEADLINE_PASSED: &str = "hook_deadline";
 
 /// The most time that a call waits for the comparison of evidence with the text that its
@@ -484,6 +485,9 @@ struct RequestDecision {
     /// the call is recorded at too.
     risk_second: i64,
     rule_ids: Vec<String>,
+    /// The part of `rule_ids` the verdict is reached on: all of them but those only
+    /// recorded. The reason names them, and a grant covers them.
+    counting_rules: Vec<String>,
     categories: Vec<String>,
     telltale: Vec<TelltaleAction>,
     session_before: u64,
@@ -493,6 +497,8 @@ struct RequestDecision {
     action_score: u64,
     /// The promotion score the call was decided on.
     promotion_score: u64,
+    /// Its promotion score with the rules that are only recorded.
+    recorded_score: u64,
     /// What the session's thresholds count, whatever the lifetime score has
     /// reached.
     counted: policy::Counted,
@@ -560,9 +566,9 @@ impl RequestDecision {
                     | Basis::Window(_)
                     | Basis::RepeatedDenials
             )
-            && !self.rule_ids.is_empty()
+            && !self.counting_rules.is_empty()
             && !self
-                .rule_ids
+                .counting_rules
                 .iter()
                 .any(|id| id.starts_with(HOST_RULE_ID_PREFIX))
             && verdict_covered
@@ -597,7 +603,7 @@ fn apply_decision(
         return;
     }
     session.state.cumulative_score = decision.outcome.session_score_after;
-    let repeated = decision.promotion_score - decision.counted.action;
+    let repeated = decision.recorded_score - decision.counted.action;
     session.state.repeated_score = session.state.repeated_score.saturating_add(repeated);
     session.state.risk.request(
         decision.risk_second,
@@ -717,14 +723,15 @@ const REASON_RULE_IDS: usize = 8;
 
 /// What the rules behind `records` are about, as words for a reason: the
 /// categories of the rules that matched (a chain's category only when no
-/// rule's is known), highest points first, at most [`REASON_CONCERNS`]. A
+/// rule's is known) and that count, highest points first, at most [`REASON_CONCERNS`]. A
 /// category is rule content, so only its letters and digits are kept
 /// (`credential_harvesting` reads `credential harvesting`), cut to
 /// [`REASON_CONCERN_CHARS`]. Never a pattern, an explanation or matched text.
-fn concerns(actions: &[TelltaleAction]) -> Vec<String> {
+fn concerns(actions: &[TelltaleAction], recorded_only: &[String]) -> Vec<String> {
     let mut findings: Vec<_> = actions
         .iter()
         .flat_map(|action| action.record.canonical_findings().iter())
+        .filter(|finding| !recorded_only.contains(&finding.detector_id))
         .collect();
     if findings
         .iter()
@@ -772,7 +779,7 @@ const RUN_DOWNLOAD_NOTE: &str =
 /// Whether running a download is all the call was stopped for.
 fn only_runs_a_download(decision: &RequestDecision) -> bool {
     const CHAIN: &str = "chain.download_then_execute";
-    let rules = &decision.rule_ids;
+    let rules = &decision.counting_rules;
     let known = [CHAIN, "execution.shell", "network.download"];
     rules.iter().any(|id| id == CHAIN) && rules.iter().all(|id| known.contains(&id.as_str()))
 }
@@ -919,12 +926,7 @@ impl Runtime {
     /// Build the Telltale pipeline on first use only: lifecycle events never pay for it.
     fn engine(&mut self) -> Result<&Engine, &'static str> {
         if self.engine.is_none() && self.engine_error.is_none() {
-            match Engine::new(
-                &self.config.rules,
-                &self.config.grants,
-                &self.config.protected_paths(),
-                &self.config.environment,
-            ) {
+            match Engine::for_config(&self.config) {
                 Ok(engine) => self.engine = Some(engine),
                 Err(error) => self.engine_error = Some(error.code()),
             }
@@ -1107,9 +1109,9 @@ impl Runtime {
     /// harness gets what telemetry says. Otherwise the call is evaluated here,
     /// as when the evaluator is busy. With the default waits a stalled
     /// evaluator costs time, not the call's verdict: the evaluator wait, the
-    /// lock wait and the piece limit fit in the hook's deadline. With
-    /// `request_timeout_ms` raised so far that the evaluator wait and the lock
-    /// wait use up the deadline, the call is not evaluated here and gets the
+    /// lock wait and the piece limit fit in the hook's deadline, and the host
+    /// cuts a longer evaluator wait to leave the piece limit. Where the lock
+    /// wait then uses up the deadline, the call is not evaluated here and gets the
     /// stricter of `on_error` and `on_unevaluable` instead (`hook_deadline`).
     /// Only the decision on this very request is its answer: another call can have
     /// the same correlation id, and an equal one may have been decided on less.
@@ -1778,7 +1780,7 @@ impl Runtime {
             && decision.grantable(&self.config, whole)
             && let Some(grant) = session
                 .state
-                .use_grant(&call.tool_name, &digest, &decision.rule_ids)
+                .use_grant(&call.tool_name, &digest, &decision.counting_rules)
                 .map(|(scope, granted_by)| (scope.as_str(), granted_by))
                 .or_else(|| {
                     crate::hooks::grants::covering(
@@ -1786,7 +1788,7 @@ impl Runtime {
                         ctx.harness,
                         &call.tool_name,
                         ctx.cwd.as_deref(),
-                        &decision.rule_ids,
+                        &decision.counting_rules,
                     )
                     .map(|grant| (grant.scope.as_str(), grant.id.clone()))
                 })
@@ -1797,14 +1799,14 @@ impl Runtime {
         // stopped call that cannot be granted withdraws the offer.
         let offered = decision.returned()
             && ctx.can_grant
-            && decision.rule_ids.len() <= HOOKS_RECORD_MAX_ARRAY_ITEMS
+            && decision.counting_rules.len() <= HOOKS_RECORD_MAX_ARRAY_ITEMS
             && decision.grantable(&self.config, whole);
         if decision.returned() {
             session.state.offer = offered.then(|| GrantOffer {
                 record_id: id.record_id.clone(),
                 tool_name: call.tool_name.clone(),
                 input_sha256: digest.clone(),
-                rule_ids: decision.rule_ids.clone(),
+                rule_ids: decision.counting_rules.clone(),
             });
         }
         apply_decision(&mut session, &decision, &id.record_id, &self.config);
@@ -2139,6 +2141,8 @@ impl Runtime {
             session: session_before.saturating_sub(session.state.repeated_score),
         };
         let mut denied_for_repeat = false;
+        let mut recorded_only = Vec::new();
+        let mut enforced_score = None;
         let (mut outcome, rule_ids, categories, telltale) = match result {
             Ok(evaluation) if evaluation.status != EvalStatus::NotEvaluated => {
                 let rule_ids = evaluation.rule_ids();
@@ -2171,8 +2175,24 @@ impl Runtime {
                         name_malformed,
                     )
                 };
-                let action_score = evaluation.action_score();
-                let outcome = decide(action_score);
+                // A rule that is only recorded has no part in what is returned.
+                // Detect-only, the verdict is the one all rules reach.
+                let whole = evaluation.action_score();
+                let action_score = if self.config.mode == Mode::Enforce {
+                    recorded_only = evaluation.recorded_only.clone();
+                    enforced_score = Some(evaluation.enforced_score);
+                    evaluation.enforced_score
+                } else {
+                    whole
+                };
+                let mut outcome = decide(action_score);
+                if outcome.basis == Basis::NoFinding && whole > 0 {
+                    outcome.basis = Basis::BelowThreshold;
+                }
+                // The lifetime score reports every finding.
+                if !test_signature {
+                    outcome.session_score_after = session_before.saturating_add(whole);
+                }
                 denied_for_repeat = outcome.verdict == Verdict::Deny
                     && counted.action < action_score
                     && decide(counted.action).verdict != Verdict::Deny;
@@ -2221,7 +2241,10 @@ impl Runtime {
         } else {
             outcome.session_score_after - session_before
         };
-        let promotion_score = highest_promotion_score(&telltale);
+        let recorded_score = highest_promotion_score(&telltale);
+        let promotion_score = enforced_score.unwrap_or(recorded_score);
+        let mut counting_rules = rule_ids.clone();
+        counting_rules.retain(|id| !recorded_only.contains(id));
         let delivery = if self.config.mode == Mode::Enforce && outcome.verdict != Verdict::Allow {
             Delivery::Returned(returned_verdict(self.prompts_human(ctx), outcome.verdict))
         } else {
@@ -2229,15 +2252,17 @@ impl Runtime {
         };
         RequestDecision {
             risk_second,
-            concerns: concerns(&telltale),
+            concerns: concerns(&telltale, &recorded_only),
             outcome,
             rule_ids,
+            counting_rules,
             categories,
             telltale,
             session_before,
             denied_before,
             action_score,
             promotion_score,
+            recorded_score,
             counted,
             denied_for_repeat,
             delivery,
@@ -2399,7 +2424,7 @@ impl Runtime {
         if self.config.reason_detail == ReasonDetail::Minimal {
             return minimal_reason(verdict, record_id);
         }
-        let rule_ids = &decision.rule_ids;
+        let rule_ids = &decision.counting_rules;
         let denied_before = decision.denied_before;
         // The score the call was decided on; the record reports what the
         // lifetime score gained, which stops at saturation.
@@ -2682,7 +2707,7 @@ impl Runtime {
             grant: None,
         });
         record.telltale = evaluation.focus_records.clone();
-        let response = self.flagged_result_context(call, evaluation, score, &record.record_id);
+        let response = self.flagged_result_context(call, evaluation, &record.record_id);
         (record, response)
     }
 
@@ -2692,14 +2717,17 @@ impl Runtime {
         &self,
         call: &ToolCall,
         evaluation: &Evaluation,
-        score: u64,
         record_id: &str,
     ) -> Response {
+        let score = evaluation.enforced_score;
         if self.config.mode == Mode::Enforce && score >= self.config.thresholds.action_ask {
             let detail = if self.config.reason_detail == ReasonDetail::Minimal {
                 String::new()
             } else {
-                format!(" (score {score}; {})", evaluation.rule_ids().join(", "))
+                format!(
+                    " (score {score}; {})",
+                    evaluation.counting_rules().join(", ")
+                )
             };
             return Response::AdditionalContext(format!(
                 "Telltale Hooks flagged the result of this {} call{detail}. \

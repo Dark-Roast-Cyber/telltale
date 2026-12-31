@@ -30,10 +30,11 @@
   "claude-code": {
     "evidence": "documentation",
     "complete": true,
-    "scope": "Tools listed in the published tools reference, read on 2026-11-17. The reference is not tied to the pinned release: it can list tools newer than the pin, and operand keys are those of the published hook input reference. The source is not published.",
+    "scope": "Tools listed in the published tools reference, read on 2026-11-17. The reference is not tied to the pinned release: it can list tools newer than the pin, and operand keys are those of the published hook input reference, and for `Monitor` of the Agent SDK reference, read on 2026-12-30. The source is not published.",
     "references": [
       "https://code.claude.com/docs/en/tools-reference",
-      "https://code.claude.com/docs/en/hooks#pretooluse-input"
+      "https://code.claude.com/docs/en/hooks#pretooluse-input",
+      "https://code.claude.com/docs/en/agent-sdk/typescript"
     ],
     "tools": [
       {
@@ -195,8 +196,12 @@
       },
       {
         "name": "Monitor",
-        "kind": "other",
-        "reason": "operand keys are not published"
+        "kind": "shell",
+        "operands": {
+          "command": [
+            "command"
+          ]
+        }
       },
       {
         "name": "PushNotification",
@@ -506,7 +511,7 @@
         "name": "exec",
         "upstream": "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/code-mode-protocol/src/lib.rs#L54",
         "kind": "other",
-        "reason": "runs a script that calls other tools; no operand is declared for it"
+        "reason": "runs a script that calls other tools; the commands of its shell calls and its patches are read from the script"
       },
       {
         "name": "wait",
@@ -959,7 +964,7 @@
         "name": "execute",
         "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/codemode/tool.ts#L1075",
         "kind": "other",
-        "reason": "runs a script that calls other tools; no operand is declared for it"
+        "reason": "runs a script that calls other tools; the commands of its shell calls are read from the script"
       }
     ],
     "older_names": [

@@ -495,6 +495,9 @@ mod source_declaration;
 
 mod tool_kind;
 
+#[cfg(test)]
+mod wrapped_commands;
+
 pub(super) mod written_path;
 
 mod capability_and_provenance;

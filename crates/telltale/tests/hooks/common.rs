@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use telltale_core::hooks::config::{Config, Mode};
+use telltale_core::hooks::config::{Config, HarnessProtection, Mode};
 use telltale_core::hooks::engine::Limits;
 use telltale_core::hooks::harnesses::claude_code;
 use telltale_core::hooks::runtime::Runtime;
@@ -134,6 +134,9 @@ impl Harness {
             telemetry_path: Some(dir.path().join("telemetry.jsonl")),
             ..Config::default()
         };
+        // Most suites use a harness rule as the rule that denies. What the levels below
+        // `strict` change is tested in harness_protection.rs.
+        config.rules.harness_protection = Some(HarnessProtection::Strict);
         edit(&mut config);
         Self {
             dir,

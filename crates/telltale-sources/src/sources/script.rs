@@ -1,14 +1,102 @@
-//! The calls that a code-mode script writes out. Codex runs the script, which is
-//! JavaScript; nothing of it is run or evaluated here. It is split into tokens, so
+//! The calls that a code-mode script writes out. The harness runs the script, which
+//! is JavaScript; nothing of it is run or evaluated here. It is split into tokens, so
 //! that strings, comments and nested values are told from calls, and a value is
-//! taken only where it is one literal.
+//! taken only where it is one literal. Which tools a script can call, and under what
+//! key they take a command, is for the table of its harness to say.
 
-use telltale_schema::observation::ToolKind;
+use std::collections::{BTreeMap, BTreeSet};
 
-use super::tools::TOOLS;
+use telltale_schema::observation::{ToolKind, ToolOperation};
+
+use crate::tool_operation::ToolSpec;
+
+/// The texts that stand in a script outside its code, by their name in the global
+/// `inputs`.
+pub(crate) type Inputs = BTreeMap<String, String>;
+
+/// The calls a code-mode script names: the command of each shell tool of `tools` it
+/// calls and the patch of each `tools.apply_patch(…)`, where they are written out.
+/// They stand in place of the script, which is JavaScript and never shell input;
+/// nothing is executed or evaluated, so a command or patch built at run time is
+/// not read.
+///
+/// `None` for a script that names no tool, and for one that cannot be read
+/// ([`literal_calls`]).
+pub(crate) fn script_calls(
+    script: &str,
+    tools: &[ToolSpec],
+    inputs: &Inputs,
+) -> Option<ToolOperation> {
+    if !names_a_tool(script) {
+        return None;
+    }
+    let mut operation = ToolOperation::new(ToolKind::Other).with_replaces_command();
+    let mut written = Vec::new();
+    for call in literal_calls(script, tools, inputs)? {
+        match call {
+            ScriptCall::Command(command) => operation = operation.with_command(command),
+            ScriptCall::Patch(patch) => {
+                let (paths, added) = patch_contents(&patch);
+                operation = paths
+                    .into_iter()
+                    .fold(operation, ToolOperation::with_written_path);
+                written.extend(added.into_iter().map(str::to_owned));
+            }
+        }
+    }
+    Some(operation.with_authored_content(written.join("\n")))
+}
+
+/// Whether `script` can call a tool at all. Shell text can hold the word too, so any
+/// form but `tools.` has to be a call.
+pub(crate) fn names_a_tool(script: &str) -> bool {
+    let named = script.match_indices("tools").any(|(at, word)| {
+        let after = &script[at + word.len()..];
+        let is_word = !script[..at].bytes().next_back().is_some_and(is_name);
+        after.starts_with('.') || is_word && calls_a_member(after.trim_start())
+    });
+    named || script.contains("tools") && calls_past_a_comment(script)
+}
+
+/// Whether `script` calls a tool of which a comment parts the name from `tools`. One
+/// that cannot be read may do so.
+fn calls_past_a_comment(script: &str) -> bool {
+    Lexer::read(script, &mut Work::for_script(script))
+        .is_none_or(|tokens| (0..tokens.len()).any(|at| called_tool(&tokens, at).is_some()))
+}
+
+/// Whether `after`, what follows an object, calls a member of it.
+fn calls_a_member(after: &str) -> bool {
+    let dotted = after.strip_prefix("?.").or_else(|| after.strip_prefix('.'));
+    let member = dotted.unwrap_or(after).trim_start();
+    if let Some(name) = member.strip_prefix('[') {
+        return name.trim_start().starts_with(['"', '\'', '`']);
+    }
+    let len = member.bytes().take_while(|byte| is_name(*byte)).count();
+    let call = member[len..].trim_start();
+    dotted.is_some() && len > 0 && (call.starts_with('(') || call.starts_with("?."))
+}
+
+/// The files a patch names and the lines it adds.
+pub(crate) fn patch_contents(patch: &str) -> (Vec<&str>, Vec<&str>) {
+    let (mut paths, mut added) = (Vec::new(), Vec::new());
+    for line in patch.lines() {
+        if let Some(path) = ["*** Add File: ", "*** Update File: ", "*** Delete File: "]
+            .iter()
+            .find_map(|prefix| line.strip_prefix(prefix))
+        {
+            paths.push(path);
+        } else if !line.starts_with("+++")
+            && let Some(line) = line.strip_prefix('+')
+        {
+            added.push(line);
+        }
+    }
+    (paths, added)
+}
 
 /// What a script calls, in its order.
-pub(super) enum ScriptCall {
+enum ScriptCall {
     /// The command of a shell tool.
     Command(String),
     /// The text that `apply_patch` starts with. An interpolated template has the
@@ -16,12 +104,13 @@ pub(super) enum ScriptCall {
     Patch(String),
 }
 
-/// The calls of `script` that state a literal. `None` if it cannot be read: its
-/// brackets do not match, or it takes more reading than [`Work`] allows.
-pub(super) fn literal_calls(script: &str) -> Option<Vec<ScriptCall>> {
+/// The calls of `script` that state a literal, or name one of `inputs`. `None` if it
+/// cannot be read: its brackets do not match, or it takes more reading than [`Work`]
+/// allows.
+fn literal_calls(script: &str, tools: &[ToolSpec], inputs: &Inputs) -> Option<Vec<ScriptCall>> {
     let mut work = Work::for_script(script);
     let tokens = Lexer::read(script, &mut work)?;
-    let mut calls = Vec::new();
+    let (mut calls, mut commands) = (Vec::new(), BTreeSet::new());
     for at in 0..tokens.len() {
         let Some(name) = called_tool(&tokens, at) else {
             continue;
@@ -32,15 +121,15 @@ pub(super) fn literal_calls(script: &str) -> Option<Vec<ScriptCall>> {
             }
             continue;
         }
-        let shell = TOOLS
+        let shell = tools
             .iter()
             .find(|spec| spec.name() == name && spec.kind() == ToolKind::Shell);
-        let keys = shell.map(|spec| spec.operand_keys());
-        let keys = keys.iter().flatten().find(|(role, _)| *role == "command");
-        if let Some((_, [key])) = keys
-            && let Some(command) = literal_member(&tokens, at + 1, key, &mut work)?
+        if let Some([key]) = shell.map(ToolSpec::command_keys)
+            && let Some(command) = literal_member(&tokens, at + 1, key, inputs, &mut work)?
+            // A script can name one long input many times.
+            && commands.insert(command)
         {
-            calls.push(ScriptCall::Command(command));
+            calls.push(ScriptCall::Command(command.to_owned()));
         }
     }
     Some(calls)
@@ -77,19 +166,39 @@ enum Token<'s> {
     Other(u8),
 }
 
-/// The name of the tool that is called with the bracket at `at`. The tools are members
-/// of the global `tools`, not of what another object holds under that name.
-fn called_tool<'s>(tokens: &[Token<'s>], at: usize) -> Option<&'s str> {
-    let tools = at.checked_sub(3)?;
-    match tokens.get(tools..=at)? {
+/// The name of the tool that is called with the bracket at `at`, as a member of
+/// `tools` by its name or by a string, optional or not. The tools are members of the
+/// global `tools`, not of what another object holds under that name.
+fn called_tool<'t>(tokens: &'t [Token<'_>], at: usize) -> Option<&'t str> {
+    let Some(Token::Open(b'(', _)) = tokens.get(at) else {
+        return None;
+    };
+    let (object, name) = match without_optional(&tokens[..at]) {
+        [object @ .., Token::Other(b'.'), Token::Word(name)] => {
+            let object = object.strip_suffix(&[Token::Other(b'?')]).unwrap_or(object);
+            (object, *name)
+        }
         [
-            Token::Word("tools"),
-            Token::Other(b'.'),
-            Token::Word(name),
-            Token::Open(b'(', _),
-        ] if is_global(&tokens[..tools]) => Some(name),
+            object @ ..,
+            Token::Open(b'[', _),
+            Token::Text {
+                value,
+                interpolated: false,
+            },
+            Token::Close,
+        ] => (without_optional(object), value.as_str()),
+        _ => return None,
+    };
+    match object {
+        [before @ .., Token::Word("tools")] if is_global(before) => Some(name),
         _ => None,
     }
+}
+
+/// `tokens` without the `?.` that they end with.
+fn without_optional<'t, 's>(tokens: &'t [Token<'s>]) -> &'t [Token<'s>] {
+    let optional = [Token::Other(b'?'), Token::Other(b'.')];
+    tokens.strip_suffix(&optional).unwrap_or(tokens)
 }
 
 /// Whether a name after `before` is global: a member of no object, or of the global
@@ -129,14 +238,15 @@ fn is_global(before: &[Token<'_>]) -> bool {
     !is_member(before)
 }
 
-/// The value of the object's own member `key`, if that is one literal and no other
-/// member can replace it. The outer `None` is spent [`Work`].
-fn literal_member(
-    tokens: &[Token<'_>],
+/// The value of the object's own member `key`, if that is one literal or one of
+/// `inputs`, and no other member can replace it. The outer `None` is spent [`Work`].
+fn literal_member<'t>(
+    tokens: &'t [Token<'_>],
     object: usize,
     key: &str,
+    inputs: &'t Inputs,
     work: &mut Work,
-) -> Option<Option<String>> {
+) -> Option<Option<&'t str>> {
     let Some(&Token::Open(b'{', Some(end))) = tokens.get(object) else {
         return Some(None);
     };
@@ -160,11 +270,20 @@ fn literal_member(
         let has_value = tokens[at + 1] == Token::Other(b':');
         if name == Some(key) {
             stated += 1;
-            found = match tokens.get(at + 2) {
-                Some(Token::Text {
-                    value,
-                    interpolated: false,
-                }) if has_value && ends(at + 3) => Some(value),
+            found = match tokens.get(at + 2..end).unwrap_or_default() {
+                [
+                    Token::Text {
+                        value,
+                        interpolated: false,
+                    },
+                    ..,
+                ] if has_value && ends(at + 3) => Some(value),
+                [
+                    Token::Word("inputs"),
+                    Token::Other(b'.'),
+                    Token::Word(name),
+                    ..,
+                ] if has_value && ends(at + 5) => inputs.get(*name),
                 _ => None,
             };
         } else if name.is_none() || !has_value && !ends(at + 1) {
@@ -180,7 +299,7 @@ fn literal_member(
         }
         at += 1;
     }
-    Some(found.filter(|_| stated == 1).cloned())
+    Some(found.filter(|_| stated == 1).map(String::as_str))
 }
 
 /// What is open where the lexer stands.

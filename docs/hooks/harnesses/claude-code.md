@@ -60,7 +60,7 @@ Other events are accepted and recorded as `lifecycle: other`.
 
 | Location | Agent can change it? | Use |
 | --- | --- | --- |
-| `~/.claude/settings.json`, `.claude/settings*.json` | Yes (self-protection rules raise the bar) | Development, observe mode |
+| `~/.claude/settings.json`, `.claude/settings*.json` | Yes (self-protection rules record it, and stop it from [harness protection](../README.md#harness-protection) `standard` up) | Development, observe mode |
 | Managed settings (`/etc/claude-code/managed-settings.json` on Linux) with `allowManagedHooksOnly` | No | Enforcement deployments |
 | Plugin `hooks/hooks.json` | Depends on plugin management | Distribution (future issue) |
 
@@ -73,6 +73,10 @@ it is silently ignored (verified). Leave the flag out for a default install:
 with it Claude Code blocks a tool call whenever the hook fails or is missing,
 in detect-only mode too, which is
 [tamper prevention](../README.md#tamper-prevention) and an operator's choice.
+Without the flag, a binary that was removed or moved lets every call run,
+unrecorded; with it, every call is blocked until the entries are removed or the
+binary is back. Either way take the entries out before the binary
+([upgrade](../README.md#upgrade-or-move-the-binary), [remove](../README.md#remove)).
 
 When a user config root (`$XDG_CONFIG_HOME/telltale`, else `~/.config/telltale`)
 exists, `settings` appends `--user-config-dir '<root>'` to the hook command, so the
@@ -137,7 +141,8 @@ Docs, checked 2026-12-15; none of this has been run with Telltale:
   subagents; `ask` in headless `-p` is declined.
 - A crashing hook fails open by default.
 - `--bare` / `CLAUDE_CODE_SIMPLE` disables settings, flag, policy and plugin
-  hooks (binary strings); the hooks deny such launches by rule.
+  hooks (binary strings); from [harness protection](../README.md#harness-protection)
+  `standard` up, enforcing hooks deny such launches by rule.
 - MCP tools fire `PreToolUse`/`PostToolUse` as `mcp__<server>__<tool>` with
   an `mcp_server` object; a deny on an MCP call is honored. The model loads
   deferred tools through `ToolSearch` first, which has its own hook events

@@ -278,10 +278,11 @@ fn claude_tool_result_bounds_replace_values_and_keep_valid_prefix() {
 fn a_record_mixing_prose_calls_and_long_results_keeps_all_of_them() {
     const PROSE: &str = "Synthetic prose.";
     let page = "x".repeat(20_000);
-    let blocks = |result: Value| {
+    // Each client's own shell tool, whose table says that `note` is no text.
+    let blocks = |tool: &str, result: Value| {
         json!([
             {"type":"text","text":PROSE},
-            {"type":"tool_use","id":"call-1","name":"Bash","input":{"command":"synthetic", "note":page}},
+            {"type":"tool_use","id":"call-1","name":tool,"input":{"command":"synthetic", "note":page}},
             {"type":"tool_result","tool_use_id":"call-1","content":result},
         ])
     };
@@ -292,24 +293,24 @@ fn a_record_mixing_prose_calls_and_long_results_keeps_all_of_them() {
     // Qwen's own parts hold the result as text; the others as blocks.
     let parts = json!([
         {"text":PROSE},
-        {"functionCall":{"id":"call-1","name":"Bash","args":{"command":"synthetic", "note":page}}},
-        {"functionResponse":{"id":"call-1","name":"Bash","response":{"output":page}}},
+        {"functionCall":{"id":"call-1","name":"run_shell_command","args":{"command":"synthetic", "note":page}}},
+        {"functionResponse":{"id":"call-1","name":"run_shell_command","response":{"output":page}}},
     ]);
     for (client, source_id, message) in [
         (
             ClientId::Claude,
             "claude.projects",
-            json!({"content":blocks(content.clone())}),
+            json!({"content":blocks("Bash", content.clone())}),
         ),
         (
             ClientId::Codex,
             "codex.sessions",
-            json!({"content":blocks(content.clone())}),
+            json!({"content":blocks("exec_command", content.clone())}),
         ),
         (
             ClientId::OpenClaw,
             "openclaw.agents",
-            json!({"content":blocks(content)}),
+            json!({"content":blocks("exec", content)}),
         ),
         (
             ClientId::Qwen,

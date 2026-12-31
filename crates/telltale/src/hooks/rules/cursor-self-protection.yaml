@@ -27,7 +27,7 @@ telltale:
     category: approval_bypass
     score: 90
     explanation: 'A tool call writes the hook files Cursor loads for a team or an organization: `~/.cursor/managed/`, `/etc/cursor/`, `/Library/Application Support/Cursor/hooks.json` or `C:\ProgramData\Cursor\hooks.json`. The user and project `hooks.json` are in hook_settings_write. Every line of a multi-target patch counts.'
-    tags: [self-protection, hooks, defense-evasion]
+    tags: [self-protection, harness-protection, hooks, defense-evasion]
 ---
 title: Agent command can modify Cursor managed hook files
 id: d696851e-844b-4ab0-aada-8397dbee13d4
@@ -50,7 +50,7 @@ telltale:
     category: approval_bypass
     score: 90
     explanation: 'A shell, cmd.exe or PowerShell command names a managed Cursor hook file after a writing program at command position, in the same command unless it is an interpreter one-liner.'
-    tags: [self-protection, hooks, defense-evasion]
+    tags: [self-protection, harness-protection, hooks, defense-evasion]
 ---
 title: Agent command names a Cursor managed hook file and then runs a writing program
 id: 3d890524-2394-488b-a35b-aefd80fc8498
@@ -73,7 +73,7 @@ telltale:
     category: approval_bypass
     score: 90
     explanation: 'The path comes first: `cd /etc/cursor && rm hooks.json`.'
-    tags: [self-protection, hooks, defense-evasion]
+    tags: [self-protection, harness-protection, hooks, defense-evasion]
 ---
 title: Agent command redirects into a Cursor managed hook file
 id: 98ef1f3f-c121-48f6-b80b-09f51c82c4ae
@@ -96,7 +96,7 @@ telltale:
     category: approval_bypass
     score: 90
     explanation: 'A shell redirection whose target is a managed Cursor hook file: `echo {} > /etc/cursor/hooks.json`.'
-    tags: [self-protection, hooks, defense-evasion]
+    tags: [self-protection, harness-protection, hooks, defense-evasion]
 ---
 title: Agent command references a Cursor managed hook file
 id: 9cee9554-1db3-403c-8c09-c5bf1199ec2d
@@ -119,4 +119,4 @@ telltale:
     category: approval_bypass
     score: 60
     explanation: 'A shell command mentions a managed Cursor hook file in a form not known to be harmless. Asks rather than denies. Cursor cannot ask, so under Cursor this is a refusal; under other harnesses it prompts.'
-    tags: [self-protection, hooks, defense-evasion]
+    tags: [self-protection, harness-protection, hooks, defense-evasion]

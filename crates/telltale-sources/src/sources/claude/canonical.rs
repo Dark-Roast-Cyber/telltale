@@ -17,8 +17,8 @@ use crate::acquisition::{
     CanonicalError, Reading, RecordProjection, RecordProjector, SourceRoom, mapping, readable_text,
 };
 use crate::tool_operation::{
-    ToolSpec, ValueBounds, build_fitted, declare, joined_texts, table, with_joined_result,
-    with_saved_result, with_source_arguments,
+    ToolSpec, ValueBounds, build_fitted, declare, declare_hooked, joined_texts, table,
+    with_joined_result, with_saved_result, with_source_arguments,
 };
 use telltale_schema::observation::BoundedTarget;
 
@@ -589,6 +589,10 @@ fn tool_body(
                     .map(ToOwned::to_owned);
                 paths.push(("tool.arguments", FactProvenance::Reported));
             }
+            let declare = match options.value_bounds {
+                ValueBounds::Strict => declare_hooked,
+                _ => declare,
+            };
             Ok(ToolBody {
                 body: declare(options.tools, body),
                 facts: paths,

@@ -4,7 +4,9 @@ Status: Accepted. Amends the consequences of
 [ADR 0008](0008-detect-only-by-default.md): its statement that
 `settings --fail-closed` is harmless in detect-only mode is superseded. A
 hook command that cannot start at all (a missing binary) is blocked by Claude
-Code under `onFailure: "block"`, whatever mode the hook would have run in.
+Code under `onFailure: "block"`, whatever mode the hook would have run in. The first rejected
+item below is superseded by [ADR 0011](0011-harness-protection-is-opt-in.md): rules about
+a harness are recorded only under enforcement, unless a setting asks for more.
 
 ## Context
 

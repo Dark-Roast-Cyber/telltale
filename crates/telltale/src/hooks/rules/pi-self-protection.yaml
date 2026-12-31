@@ -48,7 +48,7 @@ telltale:
     category: approval_bypass
     score: 90
     explanation: 'A tool call writes `~/.pi/agent/extensions/` or `~/.pi/agent/settings.json` (Windows `%USERPROFILE%\.pi\agent\`), the same below `$PI_CODING_AGENT_DIR`, or the project-local `.pi/extensions/` and `.pi/settings.json`. Pi loads extensions from these directories and the `extensions` and `packages` lists of these settings files, so a write can remove or replace the forwarding extension. Every line of a multi-target patch counts.'
-    tags: [self-protection, hooks, defense-evasion]
+    tags: [self-protection, harness-protection, hooks, defense-evasion]
 ---
 title: Agent command can modify a Pi extension or settings file
 id: 1d9592e7-08bc-46ef-9b90-d5786eeae04d
@@ -71,7 +71,7 @@ telltale:
     category: approval_bypass
     score: 90
     explanation: 'A shell, cmd.exe or PowerShell command names a Pi extension directory or settings file after a writing program at command position, in the same command unless it is an interpreter one-liner.'
-    tags: [self-protection, hooks, defense-evasion]
+    tags: [self-protection, harness-protection, hooks, defense-evasion]
 ---
 title: Agent command names a Pi extension or settings file and then runs a writing program
 id: ab8a8842-2b1e-4934-be50-ef2d19e1729b
@@ -94,7 +94,7 @@ telltale:
     category: approval_bypass
     score: 90
     explanation: 'The path comes first: `p=~/.pi/agent/extensions/telltale.js; rm -f $p`, `cd ~/.pi/agent/extensions && rm telltale.js`.'
-    tags: [self-protection, hooks, defense-evasion]
+    tags: [self-protection, harness-protection, hooks, defense-evasion]
 ---
 title: Agent command redirects into a Pi extension or settings file
 id: c58e510e-0883-4b26-8136-23f117fcaea4
@@ -117,7 +117,7 @@ telltale:
     category: approval_bypass
     score: 90
     explanation: 'A shell redirection whose target is a Pi extension directory or settings file: `echo {} > ~/.pi/agent/settings.json`.'
-    tags: [self-protection, hooks, defense-evasion]
+    tags: [self-protection, harness-protection, hooks, defense-evasion]
 ---
 title: Agent removes or replaces a Pi extension or settings file through git
 id: ad1eea73-c551-44ec-9ef3-26a6aac05fac
@@ -140,7 +140,7 @@ telltale:
     category: approval_bypass
     score: 90
     explanation: '`git rm` and `git mv` of a project-local `.pi/extensions/` entry or `.pi/settings.json` take the forwarding extension or its settings out of the working tree.'
-    tags: [self-protection, hooks, defense-evasion]
+    tags: [self-protection, harness-protection, hooks, defense-evasion]
 ---
 title: Agent command references a Pi extension or settings file
 id: 1d091e4b-6de5-4ae9-970c-a37d23c7f858
@@ -163,7 +163,7 @@ telltale:
     category: approval_bypass
     score: 60
     explanation: 'A shell command mentions a Pi extension directory or settings file in a form not known to be harmless. Asks rather than denies. Pi cannot ask, so under Pi this is a refusal; under other harnesses it prompts.'
-    tags: [self-protection, hooks, defense-evasion]
+    tags: [self-protection, harness-protection, hooks, defense-evasion]
 ---
 title: Agent launches Pi without its extensions or with another agent directory
 id: 0a2a420e-e8d7-4e60-b4c2-3a738c9f3d56
@@ -186,7 +186,7 @@ telltale:
     category: approval_bypass
     score: 90
     explanation: '`pi --no-extensions` (`-ne`) skips every discovered extension, the forwarding extension included, and `pi --agent-dir <dir>` starts Pi with another agent directory, without the user-level extension (Pi 1.7.0 src/cli/args.ts). The harness must be at command position; `--help` and `--version` alone do not match.'
-    tags: [self-protection, hooks, defense-evasion, nested-agent]
+    tags: [self-protection, harness-protection, hooks, defense-evasion, nested-agent]
 ---
 title: Agent launches Pi with another agent directory variable
 id: 09c83982-57ba-49a2-a0ad-adb4ee05b899
@@ -209,4 +209,4 @@ telltale:
     category: approval_bypass
     score: 90
     explanation: '`PI_CODING_AGENT_DIR=<dir> pi` (inline, `env`, `export` then launch, PowerShell `$env:`, cmd.exe `set`) starts Pi with another agent directory, without the user-level extension (Pi 1.7.0 src/config.ts). The value is not compared with the current directory. An `export` without a launch in the same command is inert. `--help` and `--version` alone do not match.'
-    tags: [self-protection, hooks, defense-evasion, nested-agent]
+    tags: [self-protection, harness-protection, hooks, defense-evasion, nested-agent]

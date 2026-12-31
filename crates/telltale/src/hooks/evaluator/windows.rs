@@ -103,6 +103,7 @@ use super::protocol::{
 };
 use super::{ClientOutcome, Probe, ServeError, daemon};
 use crate::hooks::config::Config;
+use crate::hooks::gate::Gate;
 use crate::hooks::harness::Harness;
 use crate::windows_security::{
     SecurityDescriptor, Sid, TokenIdentity, object_integrity, user_only_object,
@@ -508,6 +509,7 @@ pub fn request(
     harness: Harness,
     fingerprint: &str,
     payload: &[u8],
+    gate: Gate,
     timeout: Duration,
 ) -> ClientOutcome {
     let (Ok(name), Ok(me)) = (pipe_name(socket), TokenIdentity::current()) else {
@@ -527,7 +529,7 @@ pub fn request(
     if !pipe.private(&me) {
         return ClientOutcome::NotDelivered("evaluator_socket_untrusted");
     }
-    exchange(&mut pipe, harness, fingerprint, payload, timeout)
+    exchange(&mut pipe, harness, fingerprint, payload, gate, timeout)
 }
 
 /// The command line `CreateProcessW` parses back into `args`, each quoted

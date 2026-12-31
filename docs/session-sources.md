@@ -774,14 +774,20 @@ Codex adapter notes:
 - A completed item's record holds the ID of the rollout's root session
   (`session.root_id`). Where a rollout holds more than is kept of it, a record
   without room for all of its values goes without that ID.
-- A code-mode script (`exec`, `multi_tool_use.parallel`) is JavaScript, not shell
-  input, and is never run or evaluated. Read of it are the commands of the shell
-  tools and the patches of `apply_patch` that it calls as `tools.<name>(…)`, where
-  each is written out as one string. A command that the script puts together, takes
-  from a variable or a template with values, or calls under another name is not
-  read. The command of a script that writes out exactly one is evaluated as a
-  direct call's is; the script tool still counts as no shell. A script whose
-  brackets or strings do not close is evaluated as command text.
+- `multi_tool_use.parallel` holds a list of calls as JSON. Each is read as the call of
+  the tool it names: its command, patch, paths and URL. Of a tool that Telltale does not
+  know, such as an MCP server's, a `cmd` or `command` is read. The call itself counts as
+  one call and no shell.
+- A code-mode script (`exec`) is JavaScript, not shell input, and is never run or
+  evaluated. Read of it are the commands of the shell tools and the patches of
+  `apply_patch` that it calls as members of `tools` (`tools.<name>(…)`, also with
+  `tools?.` or `tools["<name>"]`), where each is written out as one string. Not read is
+  a command that the script puts together, takes from a variable or a template with
+  values, or writes in brackets, one in an object that something is spread into after
+  it, and a call under another name, as of a tool taken out of `tools`. The command of a
+  script that writes out exactly one is evaluated as a direct call's is; of several,
+  each is evaluated by itself. The script tool still counts as no shell. A script whose
+  brackets or strings do not close is evaluated as text.
 - Completed `McpToolCall` maps to a reported Tool result whose call id is
   the item id. It is named `mcp__<server>__<tool>`, the name Codex gives MCP
   tools in hooks, and is never read as a built-in tool. It carries the
@@ -910,6 +916,8 @@ OpenCode adapter notes:
   and not read. Any other database without both tables fails as
   `unsupported_source_schema` instead of scanning empty; see
   [OpenCode live ingestion](opencode-live-ingestion.md#native-schemas).
+- Of an `execute` script only the `shell` commands that it writes out are read, as of a
+  Codex code-mode script: see [supported text](opencode-live-ingestion.md#supported-text).
 - SQLite sources open with a 5-second `busy_timeout` so scans fail fast when OpenCode holds a write lock, surfacing a bounded `SourceReadError::Locked` failure instead of hanging indefinitely.
 - Per-source acquisition reads are sequential; a single slow or contended source blocks the current scan (known limitation).
 - OpenCode per-message model attribution reflects the model that generated each message, which may differ from the session's primary model when sub-agents are used.
@@ -998,10 +1006,18 @@ Claude Code adapter notes:
 - A message's `tool_use`/`tool_result` part keeps only its call id, name and
   error state. Arguments and results are carried once, on the linked Tool
   observation. A record that holds a call and a result counts only the call's
-  own text in activity. `Bash`/`PowerShell` `command`, `Write` `content`, `Edit`
-  `old_string`/`new_string`, `NotebookEdit` `new_source` and `Task`/`Agent`
+  own text in activity. `Bash`/`PowerShell`/`Monitor` `command`, `Write` `content`,
+  `Edit` `old_string`/`new_string`, `NotebookEdit` `new_source` and `Task`/`Agent`
   `prompt` get the authored-text budget, and an all-text result array is
   joined into one direct string.
+- `Monitor` watches the output of a shell command, and is read as a shell call. A
+  watch of a socket (`ws`) runs no command and is none. The input keys are from the
+  [Agent SDK reference](https://code.claude.com/docs/en/agent-sdk/typescript).
+- The script of a `Workflow` is not read. It
+  [has no shell or file access](https://code.claude.com/docs/en/workflows): the agents
+  that it starts run the commands. Those are evaluated where an agent's transcript is
+  under `<session>/subagents/`. Where Claude Code keeps the transcripts of a
+  workflow's agents is not published and has not been checked.
 - Claude Code moves a tool result over its inline limit to
   `<session>/tool-results/<name>` and leaves only a `<persisted-output>`
   notice with a short preview in the transcript. When a result is exactly one

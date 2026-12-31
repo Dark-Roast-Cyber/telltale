@@ -9,6 +9,7 @@
 //! docs/embedding.md prescribes for synthetic sources. Findings for the
 //! pending call are the action findings anchored at its unique source time.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -21,7 +22,9 @@ use crate::{
 use telltale_rules::{DefinitionKind, LoadedDefinition, LoadedRules};
 
 use crate::ClientId;
-use crate::hooks::config::{Grants, HOST_RULE_CATEGORY, HOST_RULE_ID_PREFIX, RuleContent};
+use crate::hooks::config::{
+    Config, Grants, HOST_RULE_CATEGORY, HOST_RULE_ID_PREFIX, HarnessProtection, RuleContent,
+};
 use crate::hooks::harness::{Harness, HostRules};
 use crate::hooks::journal::Line;
 use crate::hooks::telemetry::TelltaleAction;
@@ -81,6 +84,10 @@ fn host_rule_templates() -> Vec<(&'static str, &'static str)> {
         });
     std::iter::once(SHARED_RULE_TEMPLATE).chain(own).collect()
 }
+
+/// The tag of a self-protection rule about a harness: its files, its directory or how it
+/// is launched. The others are about Telltale's own binary, state and configuration.
+const HARNESS_PROTECTION_TAG: &str = "harness-protection";
 
 /// The bundled host rule documents (name, content), with every placeholder expanded.
 pub fn host_rule_documents() -> &'static [(&'static str, String)] {
@@ -205,6 +212,8 @@ pub struct Engine {
     /// The names of the enforcement test signatures, when they are loaded
     /// ([`test_signature_document`]); empty otherwise.
     test_signatures: Vec<String>,
+    /// The self-protection rules about a harness, by ID, with the score in effect.
+    harness_rules: BTreeMap<String, u64>,
     pub build_ms: u64,
 }
 
@@ -251,6 +260,12 @@ pub struct Evaluation {
     /// the focus without the points of a chain that an earlier call completed from
     /// the same first step ([`crate::ActionFinding::repeated_chain_points`]).
     pub counted_score: u64,
+    /// The highest score at the focus of what may be returned: without the rules that
+    /// are only recorded ([`crate::hooks::config::HarnessProtection`]) and the chains that
+    /// need one.
+    pub enforced_score: u64,
+    /// The rules and chains at the focus that `enforced_score` leaves out, sorted.
+    pub recorded_only: Vec<String>,
     /// Action records anchored elsewhere in the window (already reported earlier).
     pub other_record_count: usize,
     /// Focus lines Telltale excluded (quarantined), out of `focus_count`. All
@@ -288,6 +303,8 @@ impl Evaluation {
             failure_code: None,
             focus_records: Vec::new(),
             counted_score: 0,
+            enforced_score: 0,
+            recorded_only: Vec::new(),
             other_record_count: 0,
             unevaluated_focus: focus_count,
             focus_count,
@@ -296,6 +313,28 @@ impl Evaluation {
             capacity_failed: false,
             history_kept: 0,
         }
+    }
+
+    /// Take over the findings of `scan`, another scan of the same focus.
+    fn add_findings(&mut self, scan: Evaluation) {
+        self.recorded_only.extend(scan.recorded_only);
+        self.recorded_only.sort();
+        self.recorded_only.dedup();
+        self.focus_records.extend(scan.focus_records);
+        self.counted_score = self.counted_score.max(scan.counted_score);
+        self.enforced_score = self.enforced_score.max(scan.enforced_score);
+        for limit in scan.visibility_limits {
+            if !self.visibility_limits.contains(&limit) {
+                self.visibility_limits.push(limit);
+            }
+        }
+    }
+
+    /// The matched rules and chains except those only recorded.
+    pub fn counting_rules(&self) -> Vec<String> {
+        let mut ids = self.rule_ids();
+        ids.retain(|id| !self.recorded_only.contains(id));
+        ids
     }
 
     /// Highest promotion score among actions anchored at the focus.
@@ -327,6 +366,35 @@ impl Evaluation {
 }
 
 impl Engine {
+    /// The engine `config` asks for: [`Self::new`], with the rules set apart that its
+    /// harness protection only records.
+    pub fn for_config(config: &Config) -> Result<Self, EngineError> {
+        let mut engine = Self::new(
+            &config.rules,
+            &config.grants,
+            &config.protected_paths(),
+            &config.environment,
+        )?;
+        let level = config.rules.harness_protection();
+        let deny = config.thresholds.action_deny;
+        let rules = std::mem::take(&mut engine.harness_rules).into_iter();
+        engine.options.set_apart = rules
+            .filter(|(_, score)| match level {
+                HarnessProtection::Monitor => true,
+                HarnessProtection::Standard => *score < deny,
+                HarnessProtection::Strict => false,
+            })
+            .map(|(id, _)| id)
+            .collect();
+        engine.semantic_identity = semantic_identity(&engine.pipeline, &engine.options)?;
+        Ok(engine)
+    }
+
+    /// The rules that are only recorded at the level of harness protection, by ID.
+    pub fn recorded_only_rules(&self) -> &BTreeSet<String> {
+        &self.options.set_apart
+    }
+
     /// `protected_paths` are this installation's own state, telemetry, config
     /// and socket paths; with self-protection on, writes to them are detected
     /// even when they are outside the default locations the static rules know.
@@ -408,6 +476,13 @@ impl Engine {
                 "the policy removes the self-protection rule {id}"
             ))));
         }
+        // By ID, so a rule that replaces one of them stays in its group.
+        let harness_rules = host_rules
+            .iter()
+            .filter(|rule| rule.tags().iter().any(|tag| tag == HARNESS_PROTECTION_TAG))
+            .filter_map(|rule| resolution.content.get(rule.id()))
+            .map(|rule| (rule.id().to_owned(), rule.score()))
+            .collect();
         // Verdicts read action findings, never Event 3 severity bands.
         let pipeline = resolution
             .into_pipeline(crate::RiskThresholds::default())
@@ -417,11 +492,7 @@ impl Engine {
         // The journal holds calls that were stopped, and a result only for one
         // the harness reports as finished.
         options.chains_need_results = true;
-        let semantic_identity = pipeline
-            .semantic_provenance(&options)
-            .map_err(EngineError::Provenance)?
-            .identity()
-            .to_owned();
+        let semantic_identity = semantic_identity(&pipeline, &options)?;
         Ok(Self {
             pipeline,
             options,
@@ -429,6 +500,7 @@ impl Engine {
             generated,
             skipped_overrides,
             test_signatures,
+            harness_rules,
             build_ms: started.elapsed().as_millis() as u64,
         })
     }
@@ -709,13 +781,7 @@ impl Engine {
         }
         best.status = EvalStatus::VisibilityLimited;
         best.coverage = Some("partial");
-        best.focus_records.extend(scan.focus_records);
-        best.counted_score = best.counted_score.max(scan.counted_score);
-        for limit in scan.visibility_limits {
-            if !best.visibility_limits.contains(&limit) {
-                best.visibility_limits.push(limit);
-            }
-        }
+        best.add_findings(scan);
         Ok(true)
     }
 
@@ -762,13 +828,7 @@ impl Engine {
             }
             merged.status = EvalStatus::VisibilityLimited;
             merged.coverage = Some("partial");
-            merged.focus_records.extend(scan.focus_records);
-            merged.counted_score = merged.counted_score.max(scan.counted_score);
-            for limit in scan.visibility_limits {
-                if !merged.visibility_limits.contains(&limit) {
-                    merged.visibility_limits.push(limit);
-                }
-            }
+            merged.add_findings(scan);
         }
         Ok(merged)
     }
@@ -891,6 +951,25 @@ impl Engine {
     }
 }
 
+fn semantic_identity(
+    pipeline: &Pipeline,
+    options: &DetailedEvaluationOptions,
+) -> Result<String, EngineError> {
+    let provenance = pipeline.semantic_provenance(options);
+    let provenance = provenance.map_err(EngineError::Provenance)?;
+    Ok(provenance.identity().to_owned())
+}
+
+/// The points of one action finding that an evaluation goes by.
+struct Counts {
+    /// [`Evaluation::enforced_score`] of this finding alone.
+    enforced: u64,
+    /// [`Evaluation::counted_score`] of this finding alone.
+    counted: u64,
+    /// Its rules and chains that are only recorded.
+    left_out: Vec<String>,
+}
+
 /// What a scan that ran says about its focus lines: their findings, and how much
 /// of them was evaluated.
 fn evaluation_of(scan: &SourceScan, focus: &[Focus], scan_ms: u64) -> Evaluation {
@@ -927,9 +1006,20 @@ fn evaluation_of(scan: &SourceScan, focus: &[Focus], scan_ms: u64) -> Evaluation
         .into_iter()
         .zip(&scan.action_findings)
         .map(|(record, finding)| {
-            let counted = finding.promotion_score() - finding.repeated_chain_points();
+            let counts = match finding.remainder() {
+                Some(rest) => Counts {
+                    enforced: rest.score,
+                    counted: rest.score - rest.repeated_chain_points,
+                    left_out: rest.left_out.clone(),
+                },
+                None => Counts {
+                    enforced: finding.promotion_score(),
+                    counted: finding.promotion_score() - finding.repeated_chain_points(),
+                    left_out: Vec::new(),
+                },
+            };
             let destinations = finding.destination_facts().cloned();
-            (TelltaleAction::new(record, destinations), counted)
+            (TelltaleAction::new(record, destinations), counts)
         });
     let (at_focus, others): (Vec<_>, Vec<_>) = actions.partition(|(action, _)| {
         focus.iter().any(|f| {
@@ -940,7 +1030,12 @@ fn evaluation_of(scan: &SourceScan, focus: &[Focus], scan_ms: u64) -> Evaluation
                     .is_some_and(|at| same_instant(at, &f.occurred_at))
         })
     });
-    let counted_score = at_focus.iter().map(|(_, counted)| *counted).max();
+    let counted_score = at_focus.iter().map(|(_, counts)| counts.counted).max();
+    let enforced_score = at_focus.iter().map(|(_, counts)| counts.enforced).max();
+    let recorded_only: BTreeSet<String> = at_focus
+        .iter()
+        .flat_map(|(_, counts)| counts.left_out.iter().cloned())
+        .collect();
     let focus_records = at_focus.into_iter().map(|(action, _)| action).collect();
     let status = if quarantined.len() == focus.len() {
         EvalStatus::NotEvaluated
@@ -961,6 +1056,8 @@ fn evaluation_of(scan: &SourceScan, focus: &[Focus], scan_ms: u64) -> Evaluation
         failure_code: focus_quarantine,
         focus_records,
         counted_score: counted_score.unwrap_or(0),
+        enforced_score: enforced_score.unwrap_or(0),
+        recorded_only: recorded_only.into_iter().collect(),
         other_record_count: others.len(),
         unevaluated_focus: quarantined.len(),
         focus_count: focus.len(),
@@ -1424,6 +1521,8 @@ struct Family {
     /// with `_2`, `_3`, ... on the rules past the first chunk of paths.
     prefix: &'static str,
     subject: &'static str,
+    /// About a harness rather than Telltale: its rules get [`HARNESS_PROTECTION_TAG`].
+    harness: bool,
     fragments: Vec<String>,
     /// A path followed by a writer counts. Not for a directory whose name alone
     /// says nothing about what a later command does, nor for a program someone
@@ -1551,6 +1650,7 @@ fn own_state_family(
     coverage.paths += roots.len();
     Family {
         prefix: "own_state",
+        harness: false,
         subject: "this installation's state, telemetry, configuration, socket or rule files",
         fragments: roots
             .iter()
@@ -1596,6 +1696,7 @@ fn harness_home_families(
     [
         Family {
             prefix: "harness_home",
+            harness: true,
             subject: "a hook file in this session's custom harness home",
             fragments: files,
             reversible: true,
@@ -1605,6 +1706,7 @@ fn harness_home_families(
         },
         Family {
             prefix: "harness_home_dir",
+            harness: true,
             subject: "this session's custom harness home",
             fragments: dirs,
             reversible: false,
@@ -1628,6 +1730,7 @@ fn installed_binary_family(
         .collect();
     Family {
         prefix: "installed_binary_path",
+        harness: false,
         subject: "the telltale binary that is running",
         failsafe: fragments.clone(),
         fragments,
@@ -1681,7 +1784,7 @@ fn family_document_with_case(
     coverage.rules += rules.len();
     let documents = rules
         .iter()
-        .map(|rule| rule.to_yaml(case_insensitive))
+        .map(|rule| rule.to_yaml(family.harness, case_insensitive))
         .collect::<Vec<_>>();
     Some(documents.join("---\n"))
 }
@@ -1712,7 +1815,7 @@ impl GeneratedRule {
     }
 
     /// The rule as one Rule v2 document.
-    fn to_yaml(&self, case_insensitive: bool) -> String {
+    fn to_yaml(&self, harness: bool, case_insensitive: bool) -> String {
         let Self {
             id, title, score, ..
         } = self;
@@ -1733,6 +1836,11 @@ impl GeneratedRule {
             ),
         };
         let severity = if *score >= 90 { "high" } else { "medium" };
+        let group = if harness {
+            format!("{HARNESS_PROTECTION_TAG}, ")
+        } else {
+            String::new()
+        };
         let name = format!("{HOST_RULE_ID_PREFIX}{id}");
         let uuid = generated_rule_uuid(&name);
         format!(
@@ -1740,7 +1848,7 @@ impl GeneratedRule {
              logsource:\n    product: ai_agent\n    category: tool_activity\n\
              detection:\n{detection}level: {severity}\ntelltale:\n    \
              category: {HOST_RULE_CATEGORY}\n    score: {score}\n    explanation: {title}.\n    \
-             tags: [self-protection, hooks, defense-evasion]\n"
+             tags: [self-protection, {group}hooks, defense-evasion]\n"
         )
     }
 }

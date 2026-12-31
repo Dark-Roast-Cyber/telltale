@@ -16,7 +16,7 @@ fn command(lead: usize) -> String {
 
 /// The rule ids a scan of `lines` stored for `client` detects, and the scan's
 /// source accounting.
-fn scan(client: &str, relative: &str, lines: &[Value]) -> (BTreeSet<String>, Value) {
+pub(super) fn scan(client: &str, relative: &str, lines: &[Value]) -> (BTreeSet<String>, Value) {
     let temp = tempdir().unwrap();
     let store = temp.path().join("stores").join(relative);
     fs::create_dir_all(store.parent().unwrap()).unwrap();
@@ -179,6 +179,51 @@ fn a_download_at_the_end_of_a_long_command_is_detected() {
                 "{label}: {processing}"
             );
         }
+    }
+}
+
+/// A plugin's or an MCP server's tool can have a name that only another harness
+/// lists. That says nothing of its arguments, so it reads as any unlisted tool.
+#[test]
+fn a_name_only_another_harness_lists_hides_no_long_command() {
+    let named = |name: &str| {
+        let rename = |line: Value| -> Value {
+            let own = [
+                "shell_command",
+                "exec_command",
+                "exec",
+                "bash",
+                "run_shell_command",
+            ];
+            let text = own.iter().fold(line.to_string(), |text, own| {
+                text.replace(
+                    &format!(r#""name":"{own}""#),
+                    &format!(r#""name":"{name}""#),
+                )
+            });
+            serde_json::from_str(&text).unwrap()
+        };
+        let scan_store = |store: Store| {
+            let lines: Vec<_> = store.lines.into_iter().map(rename).collect();
+            let named = lines.iter().any(|line| line.to_string().contains(name));
+            assert!(named, "{}", store.label);
+            (store.label, scan(store.client, store.relative, &lines).0)
+        };
+        stores(&command(400))
+            .into_iter()
+            .map(scan_store)
+            .collect::<Vec<_>>()
+    };
+    let unlisted = named("deploy");
+    for (label, rules) in &unlisted {
+        assert!(
+            rules.contains("chain.download_then_execute"),
+            "{label}: {rules:?}"
+        );
+    }
+    // OpenCode's and Claude Code's; no store here is of either.
+    for name in ["execute", "Monitor"] {
+        assert_eq!(named(name), unlisted, "{name}");
     }
 }
 

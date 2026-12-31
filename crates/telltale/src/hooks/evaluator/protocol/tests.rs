@@ -57,6 +57,7 @@ fn ask(stream: &mut impl Channel) -> ClientOutcome {
         Harness::ClaudeCode,
         "fp",
         b"{}",
+        Gate::Enforce,
         Duration::from_secs(1),
     )
 }
@@ -122,4 +123,48 @@ fn a_silent_evaluator_holds_a_failed_write_only_as_long_as_a_refusal_takes() {
         "{:?}",
         start.elapsed()
     );
+}
+
+/// Takes the request and hangs up.
+struct Taken(Vec<u8>);
+
+impl Channel for Taken {
+    fn peer_is_this_user(&mut self, _deadline: Instant) -> bool {
+        true
+    }
+
+    fn read_by(&mut self, _buf: &mut [u8], _deadline: Instant) -> io::Result<usize> {
+        Ok(0)
+    }
+
+    fn write_all_by(&mut self, bytes: &[u8], _deadline: Instant) -> io::Result<()> {
+        self.0.extend_from_slice(bytes);
+        Ok(())
+    }
+}
+
+/// How long the evaluator may leave a call in its queue, by the request: by
+/// default as long for a detect-only call as for an enforcing one, less when
+/// `request_timeout_ms` is lower, and at least half a second.
+#[test]
+fn a_request_may_queue_for_what_its_wait_leaves_beside_the_margin() {
+    let default = Duration::from_millis(crate::hooks::config::DEFAULT_REQUEST_TIMEOUT_MS);
+    for (gate, configured, queue_ms) in [
+        (Gate::Enforce, default, 4000),
+        (Gate::DetectOnly, default, 4000),
+        (Gate::DetectOnly, Duration::from_secs(3), 1000),
+        (Gate::DetectOnly, Duration::ZERO, 500),
+        (Gate::Enforce, Duration::ZERO, 500),
+    ] {
+        let mut stream = Taken(Vec::new());
+        let before = now_ms();
+        let timeout = configured.min(gate.evaluator_wait());
+        exchange(&mut stream, Harness::ClaudeCode, "fp", b"{}", gate, timeout);
+        let request: Request = serde_json::from_slice(&stream.0[4..]).unwrap();
+        let latest = now_ms() + queue_ms;
+        assert!(
+            (before + queue_ms..=latest).contains(&request.deadline_ms),
+            "{gate:?}, {configured:?}"
+        );
+    }
 }
