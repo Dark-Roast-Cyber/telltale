@@ -14,14 +14,22 @@ Second candidate for 0.9.0: corrections and experimental clients since 0.9.0-rc.
   Local logs, the hooks `telemetry.jsonl` and the stores that events were sent to can
   still hold such values: check them before you share them, and replace what is exposed.
 - **If you run `hooks.mode: enforce`**, changes to a harness's own files are now recorded
-  and no longer stopped, unless you set `hooks.harness_protection`. See the first entry
+  and no longer stopped, unless you set `hooks.harness_protection`. A policy that lists
+  rules in `enabled_rules` needs seven new names before the upgrade. See the first entry
   below.
+- **Check your configuration when you upgrade.** Some files that loaded before are now
+  refused, which stops scans and makes an enforcing hook deny every call. With OpenCode or Pi hooks,
+  replace the plugin file too. See the [migration
+  guide](docs/migrations/0.9.0.md#configuration-that-is-now-refused-or-ignored).
 - Attacks in long tool results, chains in an OpenCode backlog, and calls in very busy
   sessions are found that were missed before.
 - New and experimental: Google Antigravity, Cursor and Claude Cowork sessions, read only
   on opt-in, and hooks for Antigravity and Cursor.
 - A repeated `telltale scan` skips sessions that have not changed. The first scan after
-  the update reads everything once, and can report some findings again.
+  the update reads all session files once, and can report some findings again. OpenCode
+  stores go on from where they were.
+- Embedding hosts: every `delivery_key` of an action changes once, so a host can be given
+  actions again that it already handled.
 - Durable delivery to Splunk HEC and Elasticsearch no longer stops or leaves out events
   in several cases of log rotation, full disks and broken connections.
 
@@ -66,8 +74,9 @@ alert. The entry below says when.
   In a file over 128 MiB, following chains has a bound that the calls of a session share;
   calls past it have no record. Context is given up first, then excerpts, in such a file
   both at once. A call that costs more than its own work, or is past that bound, is
-  counted in `omissions().unread_observations`. Such a source can take up to about three times as
-  long as its allowance, not two and a half, and longer with many added rules. See
+  counted in `omissions().unread_observations`. In files made to be costly, such a source took
+  about three times its allowance, not two and a half. A very dense one, or one with many
+  added rules, can take longer. See
   [busy sources](docs/embedding.md#busy-sources), also for files over 128 MiB.
   A source with so many actions that their records passed what it may hold showed
   none of them; it now shows those that fit and counts the rest.
@@ -121,7 +130,8 @@ alert. The entry below says when.
   `cursor-agent` CLI. It was written from the code of `cursor-agent` 2026.08.04 and never
   run in a real Cursor. Cursor cannot ask, so an `ask` is returned as a deny. `settings
   --fail-closed` makes Cursor block a call whose hook fails. Self-protection covers
-  `.cursor/hooks.json`, the managed hook files and the removal of `~/.cursor`. Cursor also
+  `.cursor/hooks.json`, the managed hook files and the removal of `~/.cursor`; by default
+  it only records, see `hooks.harness_protection`. Cursor also
   runs the hooks in Claude Code's settings: install one of the two. See the
   [Cursor contract](docs/hooks/harnesses/cursor.md).
 - Added, hooks, experimental: `telltale hooks antigravity` for Google Antigravity. It
@@ -202,8 +212,8 @@ alert. The entry below says when.
   what can be masked beside a password.
 - Known limit, scan and watch: when a chain that was reported completes again in the same
   session, there may be no new alert. For a second script that is downloaded and run, only
-  the download is reported. A second credential read and upload with `azcopy`, also to
-  another target, is not reported at all. The first chain of each kind in a session is.
+  the download is reported, and some second uploads of credentials are not reported at
+  all. The first chain of each kind in a session is.
   Action findings of the library have every chain. See [a second chain in one
   session](docs/rule-format.md#a-second-chain-in-one-session) for what is still reported
   and what helps.
