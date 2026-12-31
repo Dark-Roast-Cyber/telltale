@@ -202,16 +202,17 @@ impl<'a, F: Name> Links<'a, F> {
                 break;
             }
             for used in first.remove() {
-                self.take(&used, budget)?;
+                self.take(&used);
             }
         }
         let own = place.used_from.and_then(|from| self.waiting.remove(&from));
         let mut used = own.unwrap_or_default();
         let mut taken = Vec::with_capacity(used.len());
         for used in &used {
-            taken.push(self.take(used, budget)?);
+            taken.push(self.take(used));
         }
-        let linked = self.link(place, ids, categories, commands, &mut used, budget)?;
+        // Also after an error, which the next call does not have.
+        let linked = self.link(place, ids, categories, commands, &mut used, budget);
         // What another call used up meanwhile stays so.
         for (used, _) in used.iter().zip(taken).filter(|(_, taken)| *taken) {
             match used {
@@ -220,18 +221,20 @@ impl<'a, F: Name> Links<'a, F> {
             }
         }
         if let Some(from) = place.used_from.filter(|_| !used.is_empty()) {
+            let steps = used.len();
             self.waiting.insert(from, used);
+            // Whichever observation takes them later does not pay for this one.
+            budget.charge(steps)?;
         }
-        Ok(linked)
+        linked
     }
 
     /// Uses a first step up, and says whether it was still there.
-    fn take(&mut self, used: &Used, budget: &mut RetentionBudget) -> Result<bool, ProcessingError> {
-        budget.charge(1)?;
-        Ok(match used {
+    fn take(&mut self, used: &Used) -> bool {
+        match used {
             Used::Step(at, step, _) => self.sequences[*at].1.take(*step),
             Used::Download(executed) => self.downloads.take(executed),
-        })
+        }
     }
 
     fn link(
@@ -506,3 +509,6 @@ fn remainder<'a>(
             .collect(),
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -935,7 +935,7 @@ impl SourceScan {
     /// What this scan matched but does not show, because the source passed its
     /// bounds, and how many observations it did not read for actions
     /// ([`OutputOmissions::unread_observations`]). Rules, scores and chains come
-    /// from every match, also from those not shown. What the rules themselves did
+    /// from every match found, also from those not shown. What the rules themselves did
     /// not read is not here but in [`Self::quarantined`], with the code
     /// `evaluation_capacity_exceeded`. Evidence alone leaves completion
     /// `Complete`; omitted action records make it `VisibilityLimited`

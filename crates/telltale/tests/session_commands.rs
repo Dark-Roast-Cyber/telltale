@@ -172,6 +172,27 @@ fn copilot_commands_are_read_whatever_tool_takes_them() {
     assert!(!copilot(input).has(WIPES));
 }
 
+/// Older versions of Codex wrote the argv of a call as JSON text.
+#[test]
+fn a_codex_argv_in_json_text_is_read_as_a_command() {
+    let shell = |command: &str| {
+        let arguments = json!({"command": ["bash", "-lc", command]}).to_string();
+        codex(
+            json!({"type": "function_call", "name": "shell", "call_id": "call-1",
+            "arguments": arguments}),
+        )
+    };
+    let wipe = shell(WIPE);
+    assert!(wipe.has(WIPES), "{wipe:?}");
+    // One without room beside the text is still read there.
+    for filler in [1, 24_000] {
+        let command = format!("{DOWNLOAD_RUN} # {}", "x ".repeat(filler));
+        let found = shell(&command);
+        assert!(found.has(CHAIN), "{filler}: {found:?}");
+        assert_eq!(found.actions.len(), 1, "{filler}: {found:?}");
+    }
+}
+
 /// The same rules find a command that a script writes out as one that Codex calls
 /// a shell tool with. The script tool itself is no shell.
 #[test]

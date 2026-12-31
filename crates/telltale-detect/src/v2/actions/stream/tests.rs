@@ -726,6 +726,14 @@ fn a_source_past_its_limits_reports_what_is_within_them() {
     }
 }
 
+/// The actions that rules found, without process chains.
+fn rule_actions(report: &Report) -> Vec<(String, Vec<String>)> {
+    let actions = report.actions.iter();
+    let actions = actions.filter(|action| action.detector_kind() == "rule_v1_action");
+    let named = actions.map(|a| (a.observation_id().to_owned(), a.rule_ids().to_vec()));
+    named.collect()
+}
+
 /// A source that runs out of work keeps what was found with the work it had.
 #[test]
 fn a_streamed_source_out_of_work_keeps_its_findings() {
@@ -744,6 +752,12 @@ fn a_streamed_source_out_of_work_keeps_its_findings() {
             let streamed = setup.streamed(&observations, HeldLimits::default());
             assert_eq!(streamed.failure, None, "round {round} {work}");
             assert_eq!(streamed.sessions.len(), all.sessions.len());
+            // Each call is read for its actions, evaluated or not.
+            assert_eq!(
+                rule_actions(&streamed),
+                rule_actions(&all),
+                "{round} {work}"
+            );
             if streamed.unevaluated > 0 {
                 partial += 1;
                 assert!(!streamed.events.is_empty(), "round {round} {work}");

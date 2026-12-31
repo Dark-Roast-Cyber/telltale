@@ -30,6 +30,25 @@
   the policy leaves these rules out, and with `hooks.tamper_prevention.enabled: true` the
   configuration is invalid and an enforcing hook denies every call. See the
   [migration guide](docs/migrations/0.9.0.md#hooks-changes-to-a-harnesss-own-files-are-recorded-not-stopped).
+- Fixed, Codex sources: session events read the words of a `shell` call that older versions
+  recorded as a list in JSON text as one command, as they read every other shell call. Rules
+  that need the command, such as those for wipes and uploads, missed such calls or found
+  them at a much higher cost. Action records and their delivery keys do not change; a
+  session event can name more rules and is then reported again. It is redacted like that
+  of any other shell call, so of a secret over several lines it can show what so far only
+  the action record of the call showed, such as the later lines of a bearer header.
+- Fixed, detection: in a source that ran out of evaluation work, calls were not read for
+  their actions when other calls had used that work up. Mostly the newest calls were
+  missing, and more often so with rules added to the bundled ones. Each call now has
+  work of its own for that and for its record, so it is read whatever the others cost.
+  In a file over 128 MiB, following chains has a bound that the calls of a session share;
+  calls past it have no record. Context is given up first, then excerpts, in such a file
+  both at once. A call that costs more than its own work, or is past that bound, is
+  counted in `omissions().unread_observations`. Such a source can take up to about three times as
+  long as its allowance, not two and a half, and longer with many added rules. See
+  [busy sources](docs/embedding.md#busy-sources), also for files over 128 MiB.
+  A source with so many actions that their records passed what it may hold showed
+  none of them; it now shows those that fit and counts the rest.
 - Added, embedding: `DetailedEvaluationOptions::set_apart` names rules a host records and
   does not act on, and `ActionFinding::remainder` says what an action comes to without
   them. A chain that such a rule completed is reported again for a later action that

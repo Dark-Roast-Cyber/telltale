@@ -727,8 +727,8 @@ What differs from a smaller file:
   [charges](#busy-sources) per MiB read, so that its last records are evaluated
   like its first. The other bounds stay at those of 64 MiB. Actions take from this
   work while the file is read, so if it runs out, the rules read fewer calls than in
-  a smaller file with the same records. The calls not read are
-  reported.
+  a smaller file with the same records. The calls not read are reported, and are
+  still [read for their actions](#busy-sources) within bounds of their own.
 - What was read is evaluated also when the rest of the file was not. `quarantined()`
   then ends with `source_ceiling_exceeded` (everything from this position on was not
   read) or `source_read_interrupted` (reading failed at this position). That entry is
@@ -786,7 +786,10 @@ What differs from a smaller file:
   there are calls that were not read for process chains. The last file is the
   slowest known, not an upper limit. On a busy machine the same file took up to 1.7
   times as long. Allow 2 GiB for the default limit. Nothing checks how much memory
-  is free.
+  is free. The table is from before calls had [work of their own](#busy-sources) for
+  their actions. For six other files, of 200 MiB and dense enough to use up their work,
+  that changed CPU time by between 5% less and 29% more, and peak memory hardly. These
+  were one run each.
 - Evidence and context are kept while the file is read only where they may be
   shown. Once more than 65,536 calls or messages match, a match in the middle of
   the file can turn out to be a step of a chain only after its text was let go.
@@ -798,7 +801,8 @@ What differs from a smaller file:
 A source can match more often than its retained items and compatibility text
 hold, such as a session of a few hundred downloads. Passing those bounds limits
 only what it shows: rules, scores, chains and which actions matched still come
-from every observation. A source within them is unchanged.
+from every observation. A source within them is unchanged. Evaluation work is a
+bound of its own: past it, scores and chains can lack observations, as told below.
 
 - Evidence: 1,024 matched fields per MiB read (at most 65,536) keep their
   evidence and timeline anchor. A match counts every field it matched in, two
@@ -815,8 +819,11 @@ from every observation. A source within them is unchanged.
   `evidence_omitted`, which counts evidence items;
   `omissions().evidence_matches` counts matches. `completion` stays `Complete`.
 - Actions: up to 65,536 keep their record, chosen the same way, and a kept
-  action keeps the records of the actions that support it.
-  `omissions().action_records` counts the others, and
+  action keeps the records of the actions that support it. Where all of them and
+  what the source holds take too much memory together, those that contribute least
+  are left out. A supporting action can be without its record where that costs more
+  than the action's own work, or where a [large file](#large-files) kept no text of it.
+  `omissions().action_records` counts all that are left out, and
   `VisibilityLimit::ActionRecordsOmitted` (`action_records_omitted`) marks the
   scan. Once excerpts and context reach 64 MiB, or 4 MiB per MiB read if that is
   more, further records have neither and count as
@@ -837,15 +844,28 @@ from every observation. A source within them is unchanged.
   read, further calls are reported as not evaluated.
 - Evaluation work: every step of an evaluation is charged for the text it reads,
   and a source has an allowance of 256 MiB of such charges per MiB read. Past it,
-  scoring goes on with as much again. Excerpts, context and actions are given up
-  first: actions are then read only for the calls chosen as above, the ones that
-  contribute most first, on a quarter of the allowance that is kept for
-  reporting. The others that a rule matched are counted as omitted records.
-  `omissions().unread_observations` counts every observation whose actions were
-  not read, matched or not, and makes `coverage()` `Partial`: an action that no
-  session rule matches, or a chain of actions through them, can be missing
-  without another count. No finding keeps a replay identity, because a call that
-  was not read could repeat it.
+  scoring goes on with as much again. Reading an observation for its actions and
+  building its record then has work of its own, by its size and by how many patterns
+  the rules have and what those can read of it. So what other calls cost does not
+  decide whether a call is read, nor, in a source of up to 128 MiB, whether a chain of
+  actions finds its steps. Records first give up their context, then their excerpts,
+  in a larger file both at once. These share a quarter of the allowance that is kept
+  for reporting; `omissions().shortened_action_records` counts those that lost
+  something by it. An observation that costs more than its own work is not read.
+  Measured were nested, quoted and commented commands and scripts of many, with the
+  bundled rules, with 100 rules on commands and with a single one: none needed more
+  than about two thirds of it.
+  `omissions().unread_observations` counts every observation that was not read,
+  matched or not, and makes `coverage()` `Partial`: an action that no session
+  rule matches, or a chain of actions through it, can be missing without another count.
+  No finding keeps a replay identity then, because a call that was not read could
+  repeat it.
+- Files over 128 MiB: each call has work of its own for its actions there too, and
+  what [is held of such a file](#source-size) bounds its records as before. Following
+  chains from call to call has a bound that all calls of a session share. Calls past it
+  count as not read and have no record. The session rules have half the allowance per
+  byte that a file of up to 64 MiB has, so of dense content they read fewer calls. Those
+  are listed in `quarantined()`, and are still read for their actions.
 - Observations not evaluated: when scoring needs still more, the source is
   partial instead of lost. What was scored is reported, a score can then be lower
   than the whole session would give, and linked chains may be missing. Each
@@ -878,8 +898,19 @@ from every observation. A source within them is unchanged.
 - An OpenCode window that is too dense is first read in smaller windows, which
   show everything. Only the smallest one is limited this way.
 
-A source that runs out can take up to about two and a half times the processor
-time of its allowance. Telltale Hooks does not use the second allowance, and takes no
+What a source that runs out can cost is bounded: twice its allowance for scoring, a
+quarter for reporting, and the work that observations have of their own. That grows
+with the bytes they hold, counting 64 more for each observation, and with the number of
+rule patterns, where one on commands counts three times and one with an exclusion twice
+as much. A file over 128 MiB counts 64 more for each observation once again, for its
+chains, and for each record. With the bundled rules this work is about 2.5 times the
+allowance of as many bytes read. In a source of up to 64 MiB the densest file measured
+may so use about 7.6 times its allowance in all. The allowance of a larger one grows
+less than its size, to half as much per byte from 128 MiB on, so the same work is a
+larger multiple of it. Files made to be costly, all under 64 MiB, used about three times
+their allowance, and four times with 50 rules more. What session
+rules read of a command beside its text is not charged, and grows with its length alone.
+Telltale Hooks does not use the second allowance, and takes no
 verdict from a window that leaves out process chains or action records: such a
 call is retried with less history and then in pieces, as before.
 

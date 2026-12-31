@@ -493,15 +493,23 @@ impl CompiledMatcher {
         for reading in readings {
             let same = std::ptr::eq(reading.raw, value) || reading.raw == value;
             if same && let Some(found) = self.first_in_reading(reading, charge)? {
+                // The text the exclusion is judged on is the same for every reading, so it
+                // is read once, however many there are.
+                if let Some(exclusion) = &self.exclusion_regex {
+                    charge(value.len())?;
+                    if exclusion.is_match(value) {
+                        return Ok(None);
+                    }
+                }
                 return Ok(Some(found));
             }
         }
         Ok(None)
     }
 
-    /// The span in `reading.raw` of the first match in `reading.text`, unless the
-    /// recorded text matches the exclusion. A match that cannot be placed counts
-    /// as one that spans the whole text.
+    /// The span in `reading.raw` of the first match in `reading.text`, whether or not
+    /// the exclusion counts it. A match that cannot be placed counts as one that spans
+    /// the whole text.
     fn first_in_reading<E>(
         &self,
         reading: &QuoteReading<'_>,
@@ -512,12 +520,6 @@ impl CompiledMatcher {
         let Some(found) = self.regex.find(text) else {
             return Ok(None);
         };
-        if let Some(exclusion) = &self.exclusion_regex {
-            charge(raw.len())?;
-            if exclusion.is_match(raw) {
-                return Ok(None);
-            }
-        }
         let placed = (origin.len() == text.len() && !found.is_empty())
             .then(|| Some(*origin.get(found.start())?..*origin.get(found.end() - 1)? + 1))
             .flatten()
