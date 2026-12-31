@@ -819,6 +819,8 @@ mod many_sessions;
 mod migration;
 #[path = "cli/unread_sources.rs"]
 mod unread_sources;
+#[path = "cli/wrapped_commands.rs"]
+mod wrapped_commands;
 
 #[path = "cli/opencode_large_output.rs"]
 mod opencode_large_output;

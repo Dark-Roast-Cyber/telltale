@@ -52,6 +52,12 @@ relative paths and diffs.
 
 v2 fires `execute.before` even for tools that do not exist; the call then fails.
 
+Telltale does not read an `execute` script for commands at the hook. The hook gets each
+call that the script makes, with the arguments it has at run time, and decides there; to
+read the script too would count a command twice. At v2.6.6 (Src) a script can call
+`shell` only with the `full_codemode` setting, and the hook gets that call as any other
+inner call. The inner call was captured for an MCP tool, not for `shell`.
+
 ## Verified behaviors
 
 | Question | v1 1.19.5 | v2 2.2.5 | Evidence |

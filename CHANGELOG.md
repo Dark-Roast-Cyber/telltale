@@ -97,6 +97,36 @@
 - Added, MCP inventory: Google Antigravity's `~/.gemini/config/mcp_config.json`
   (experimental), read only on opt-in. A file with comments or trailing commas is
   reported as invalid.
+- Fixed, scan: a command over 4 KiB in a plugin's or an MCP server's tool was not
+  evaluated where another harness has a built-in tool of the same name, such as
+  `execute`, `wait` or `Monitor`. It is now read as in any other tool Telltale does not
+  know.
+- Fixed, scan: the shell commands that an OpenCode `execute` script writes out are
+  evaluated. Before, no rule saw them, as OpenCode stores only the script. A command that
+  a script puts together at run time, or calls under another name, is [still not
+  read](docs/opencode-live-ingestion.md#supported-text).
+- Fixed, scan: where a Codex or OpenCode call holds several commands, a rule on
+  `tool.command` is tried against [each of them by itself](docs/rule-format.md#fields).
+  Before, it saw none, and rules on `tool.arguments` saw Codex's only as they stand in
+  the script or the JSON. Actions, which read the commands of a Codex script as one text,
+  read each by itself too: decoding a file in one command and running a script in the
+  next is no `execution.encoded_payload` any more, and what a rule excludes in one command
+  does not hide a match in another. The bundled rules for credential files that are read
+  take only paths of a command that reads files. A download is still linked to the command
+  of the same call that runs it, and a custom rule on `tool.path` still sees the paths of
+  the whole call. The process-chain pack reads each command as well.
+- Fixed, scan: the calls that Codex's `multi_tool_use.parallel` holds are read as the
+  calls they are. Before, their commands were only read as part of one JSON text, so
+  download-and-run chains and the command of a long call were missed. The replay
+  identity of such a call covers the calls it holds.
+- Fixed, scan: the command of Claude Code's `Monitor` tool is read as a shell command.
+  Before, one over 4 KiB was not evaluated. Such a call now raises `execution.shell`
+  (low), as every `Bash` call does.
+- Embedding: the five changes above can give new findings for calls that were already
+  scanned, and do not change `semantic_identity`: the native action profile stays 22. A
+  host that scans old sessions again only when it changes, and already ran a build with
+  profile 22, does not pick them up there. See the
+  [migration guide](docs/migrations/0.9.0.md#calls-that-hold-other-commands).
 - Fixed, rules: a rule file whose condition is a very long row of `not` ended the process,
   as the parser ran out of stack. `not` now counts toward the limit of 32 levels, and such
   a file is refused like any other that is not valid.

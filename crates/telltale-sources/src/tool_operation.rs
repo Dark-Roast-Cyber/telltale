@@ -21,11 +21,12 @@
 //! A row also declares which argument keys hold authored text (commands, file
 //! bodies, patches, prompts, messages) and so keep the direct-text budget
 //! instead of the structured string bound when the call is converted
-//! ([`argument_text`]). A supported client's text declaration of a tool name
-//! holds wherever that exact name is read, as the one shared list it replaces
-//! did: a hook journal reports some tools under another harness's spelling. An
-//! experimental client's holds for that client only. It changes the bound only;
-//! detection reads a key as content only through `authored()`.
+//! ([`argument_text`]). A supported client's keys for a tool name hold wherever
+//! that exact name is read: a hook journal reports some tools under another
+//! harness's spelling. An experimental client's hold for that client only. That
+//! no other key of a tool holds such text is for the client's own table alone to
+//! say. All this changes the bound only; detection reads a key as content only
+//! through `authored()`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -81,6 +82,8 @@ pub(crate) struct ToolSpec {
     /// A tool whose argument is a script that calls other tools: the source's
     /// own reading of the calls the script names. See [`ToolSpec::script`].
     script: Option<ScriptReader>,
+    /// See [`ToolSpec::session_script`].
+    session_script: Option<ScriptReader>,
     /// See [`ToolSpec::own_server`].
     own_server: bool,
 }
@@ -108,6 +111,7 @@ impl ToolSpec {
             session_whole_text: false,
             strict_text: false,
             script: None,
+            session_script: None,
             own_server: false,
         }
     }
@@ -131,6 +135,13 @@ impl ToolSpec {
     /// call the row may not be the tool of is not read with it.
     pub(crate) const fn script(mut self, reader: ScriptReader) -> Self {
         self.script = Some(reader);
+        self
+    }
+
+    /// [`ToolSpec::script`] in a session store only: the harness asks its hooks for
+    /// each call the script makes, so a hook journal holds those calls themselves.
+    pub(crate) const fn session_script(mut self, reader: ScriptReader) -> Self {
+        self.session_script = Some(reader);
         self
     }
 
@@ -254,12 +265,27 @@ impl ToolSpec {
     /// The row read against a call's arguments. `roles` is false for a call the
     /// row may not be the tool of: it keeps the kind and operands, which only add
     /// readings, and gets no argument role, which replaces one.
-    fn operation(&self, arguments: Option<&JsonValue>, roles: bool) -> ToolOperation {
-        if roles && let Some(operation) = self.script.and_then(|reader| reader(arguments)) {
+    pub(crate) fn operation(
+        &self,
+        arguments: Option<&JsonValue>,
+        roles: bool,
+        journal: bool,
+    ) -> ToolOperation {
+        let script = self.script.or(self.session_script.filter(|_| !journal));
+        if roles && let Some(operation) = script.and_then(|reader| reader(arguments)) {
             return operation;
         }
         let members = Members::of(arguments);
-        let mut operation = ToolOperation::new(self.kind);
+        // A shell tool that can do without a command runs no shell then.
+        let shell_free = self.optional
+            && self.kind == ToolKind::Shell
+            && !self.commands.iter().any(|key| members.has(key));
+        let kind = if shell_free {
+            ToolKind::Other
+        } else {
+            self.kind
+        };
+        let mut operation = ToolOperation::new(kind);
         for key in self.commands {
             if let Some(command) = members.command(key) {
                 operation = operation.with_command(command);
@@ -320,6 +346,11 @@ pub(crate) fn declare(table: &[ToolSpec], body: ToolObservation) -> ToolObservat
     declare_in(table, body, None)
 }
 
+/// [`declare`] for a call of a hook journal.
+pub(crate) fn declare_hooked(table: &[ToolSpec], body: ToolObservation) -> ToolObservation {
+    declare_as(table, body, None, true)
+}
+
 /// [`declare`] for a call whose record may name the namespace the tool belongs
 /// to. A namespace an MCP server's tools carry is never declared, whatever the
 /// tool is called. Under any other namespace the name may be a built-in tool or
@@ -330,31 +361,40 @@ pub(crate) fn declare_in(
     body: ToolObservation,
     namespace: Option<&str>,
 ) -> ToolObservation {
+    declare_as(table, body, namespace, false)
+}
+
+fn declare_as(
+    table: &[ToolSpec],
+    body: ToolObservation,
+    namespace: Option<&str>,
+    journal: bool,
+) -> ToolObservation {
     if namespace.is_some_and(mcp_shaped) {
         return body;
     }
     let operation = body
         .name()
         .and_then(|name| table.iter().find(|spec| spec.is_named(name)))
-        .map(|spec| spec.operation(body.arguments_or_operands(), namespace.is_none()));
+        .map(|spec| spec.operation(body.arguments_or_operands(), namespace.is_none(), journal));
     match operation {
         Some(operation) => body.with_operation(operation),
         None => body,
     }
 }
 
-/// The authored text declared for a call named `name`: its row in `table`
-/// together with every supported client's row of that exact name, so a name
-/// keeps its declaration wherever it is read (a hook journal can report a tool
-/// under another harness's spelling). What makes the arguments invalid is
-/// `table`'s own to say. For no name, one none of these tables lists, and one
-/// MCP servers give their tools, no key is known to be a control, so every
-/// string is text, but under [`ValueBounds::Listed`] and [`ValueBounds::Small`].
+/// The authored text declared for a call named `name`: its row in `table`, and
+/// the keys of every supported client's row of that exact name, as a hook journal
+/// can report a tool under another harness's spelling. Another client's row only
+/// adds keys: the name can be another tool's here, such as a plugin's. What makes
+/// the arguments invalid is `table`'s own to say.
 ///
-/// So a row also narrows: a name that becomes listed keeps long text under the
-/// keys its rows declare only. An experimental client's rows are therefore read
-/// for that client alone. Its opt-in, or its being built in, changes no other
-/// client's calls.
+/// No key is known to be a control for no name, for one that `table` does not list
+/// and for one MCP servers give their tools. Every string is text then, but under
+/// [`ValueBounds::Listed`] and [`ValueBounds::Small`].
+///
+/// An experimental client's rows are read for that client alone: its opt-in, or its
+/// being built in, changes no other client's calls.
 ///
 /// A hook journal is read under [`ValueBounds::Strict`]. It gets no
 /// [`ToolSpec::session_text`] and no text of an unlisted name, and there any
@@ -364,22 +404,12 @@ pub(crate) fn argument_text(
     name: Option<&str>,
     bounds: ValueBounds,
 ) -> ArgumentText {
-    let shared = crate::clients::supported_clients().iter();
-    argument_text_with(table, shared.map(|client| client.id), name, bounds)
-}
-
-/// [`argument_text`], where the tables of `sharing` are the shared ones.
-fn argument_text_with(
-    table: &[ToolSpec],
-    sharing: impl Iterator<Item = ClientId>,
-    name: Option<&str>,
-    bounds: ValueBounds,
-) -> ArgumentText {
     let journal = bounds == ValueBounds::Strict;
     let mut declared = ArgumentText::new();
     let own = table.iter().map(|spec| (spec, true));
-    let shared = sharing
-        .filter_map(self::table)
+    let shared = crate::clients::supported_clients()
+        .iter()
+        .filter_map(|client| self::table(client.id))
         .flatten()
         .map(|spec| (spec, false));
     let mut strict = false;
@@ -389,7 +419,7 @@ fn argument_text_with(
         .filter(|(spec, _)| name.is_some_and(|name| spec.is_named(name)));
     let mut listed = false;
     for (spec, own) in rows {
-        listed = true;
+        listed |= own;
         strict |= journal && spec.strict_text;
         let session_text = if journal { &[] } else { spec.session_text };
         for key in spec.text.iter().chain(session_text) {
@@ -427,7 +457,8 @@ fn argument_text_with(
     declared
 }
 
-/// The declaration of a tool that no table lists: every string is text.
+/// The declaration of a tool that its client's table does not list: every string
+/// is text.
 fn unlisted(declared: ArgumentText, bounds: ValueBounds) -> ArgumentText {
     match bounds {
         ValueBounds::Listed(_) | ValueBounds::Small => declared.with_less_text(),
@@ -455,8 +486,8 @@ pub(crate) enum ValueBounds {
     /// room is not known ([`ToolObservation::with_fitted_values`]).
     Fit,
     /// [`ValueBounds::OmitText`], or [`ValueBounds::FitTo`] a room, with the
-    /// structured bounds for the text of a tool no table lists: for a source
-    /// with no room for that ([`Retention::Listed`]).
+    /// structured bounds for the text of a tool its client's table does not list:
+    /// for a source with no room for that ([`Retention::Listed`]).
     Listed(Option<usize>),
     /// [`ValueBounds::FitTo`] with [`SMALL_VALUES_BYTES`], and without a text
     /// derived from arguments that are kept: for a source with no room for all
@@ -1223,7 +1254,7 @@ impl<'a> Members<'a> {
 
     /// A command: one string, an argv array joined by spaces, or the whole
     /// argument text of a call that carries no object.
-    fn command(&self, key: &str) -> Option<String> {
+    pub(crate) fn command(&self, key: &str) -> Option<String> {
         match self {
             Self::Raw(text) => Some((*text).to_owned()),
             _ => self.text(key).or_else(|| {

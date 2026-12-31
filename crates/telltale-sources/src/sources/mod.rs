@@ -2,7 +2,8 @@
 //!
 //! Each agent module owns its static source definitions, harness-specific
 //! extraction, and install-inventory evidence. Sources with the same JSONL
-//! envelope share the reader in `envelope`. SQLite adapters share snapshot
+//! envelope share the reader in `envelope`; those with a code-mode tool share the
+//! reader of its scripts in `script`. SQLite adapters share snapshot
 //! checks and bounded session lookup in `sqlite_session` but own their queries.
 //! `registry` collects the fixed table that `crate::clients::supported_clients()`
 //! wraps, and the opt-in table behind `experimental_clients()`.
@@ -27,6 +28,7 @@ pub(crate) mod opencode;
 pub(crate) mod pi;
 pub(crate) mod qwen;
 pub mod registry;
+pub(crate) mod script;
 #[cfg(feature = "opencode-sqlite")]
 mod sqlite_session;
 
