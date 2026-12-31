@@ -1,5 +1,9 @@
 use super::*;
 
+fn bound_history(value: &Value, max_string_bytes: usize, max_bytes: usize) -> Value {
+    super::bound_history(value, max_string_bytes, max_bytes, &[])
+}
+
 #[test]
 fn identity_values_are_kept_or_encoded_idempotently() {
     for ok in ["toolu_01:a%b.c", "5f0e3b1c-0d3a", "caf\u{e9}", "a b"] {
@@ -173,8 +177,13 @@ fn bound_history_fits_the_budget_and_keeps_short_top_level_values() {
 fn bound_history_keeps_the_command_ahead_of_shorter_members() {
     let mut map: Map<String, Value> = (0..3000).map(|i| (format!("a{i:04}"), json!(1))).collect();
     map.insert("command".to_owned(), json!("sh /tmp/x.sh"));
-    let bounded = bound_history(&Value::Object(map), 4000, 16 * 1024);
+    map.insert("Own".to_owned(), json!("sh /tmp/y.sh"));
+    let input = Value::Object(map);
+    let bounded = bound_history(&input, 4000, 16 * 1024);
     assert_eq!(bounded["command"], "sh /tmp/x.sh");
+    assert_eq!(bounded.get("Own"), None);
+    let bounded = super::bound_history(&input, 4000, 16 * 1024, &["Own"]);
+    assert_eq!(bounded["Own"], "sh /tmp/y.sh");
 }
 
 /// A line longer than the whole budget is skipped, not left to empty the

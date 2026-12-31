@@ -46,6 +46,15 @@ Source: `claude.projects` (JSONL).
 | Process ID and exit code | Absent | Not reported. |
 | Call ID, error state, content parts | Partial | Preserved when the source reports them. Missing IDs are not fabricated. |
 
+### Claude Cowork (experimental)
+
+Source: `claude_cowork.projects` (JSONL), read only
+[on opt-in](install.md#experimental-clients). It is expected to follow the Claude
+Code profile above, whose reader it uses, with two more built-in tools and with
+the records a branched session copied left out. This was tested with synthetic stores
+alone: no transcript that Cowork wrote has been read. See
+[session sources](session-sources.md#claude-cowork-experimental).
+
 ### OpenClaw
 
 Sources: `openclaw.agents` (existing JSONL fixtures, including archived/reset
@@ -151,6 +160,48 @@ Source: `pi.sessions` (JSONL, session format version 3).
 The canonical adapter reports ToolCall and UserContext **Supported**
 and ToolExecution **Unknown**. Detailed scans produce `ActionRecordV2`
 values for Pi. The frozen `ActionRecordV1` schema predates the client.
+
+### Cursor (experimental)
+
+Source: `cursor.agent_transcripts` (JSONL), read only
+[on opt-in](install.md#experimental-clients). Tested with synthetic transcripts.
+
+| Capability | Status | Notes |
+| --- | --- | --- |
+| User and assistant messages | Full | Reasoning is part of the text. A message over 5 MB is a note. |
+| Tool calls | Partial | Name and arguments. The argument names of most tools are third-party reports. |
+| Tool results, error state, exit code | Absent | Not in the transcript. |
+| Call ID | Absent | Not in the transcript. |
+| Timestamp | Absent | So no process chain is found. |
+| Session ID | Full | From the file's path. A subagent has its own; its parent is not named. |
+| Model, provider, agent, workspace, process ID | Absent | Not in the transcript. |
+
+The canonical adapter reports ToolCall and UserContext **Supported** and
+ToolExecution **Unknown**. See
+[session sources](session-sources.md#cursor-experimental).
+
+### Google Antigravity (experimental)
+
+Sources: `antigravity.cli_transcripts` and `antigravity.app_transcripts` (JSONL), read
+only [on opt-in](install.md#experimental-clients). The rows describe the CLI. Of the
+desktop app only shell calls have been seen.
+
+| Capability | Status | Notes |
+| --- | --- | --- |
+| User and assistant messages | Full | Reasoning, harness messages and summaries are not retained. |
+| Tool calls | Full | Name and arguments. An MCP call is `mcp_<server>_<tool>` with the arguments of that tool. |
+| Tool results | Partial | Text. The tool's name is derived from the result's place, and absent where that is not certain. |
+| Error state | Partial | From the step's status. A command that exits non-zero is no error. |
+| Exit code | Partial | CLI 1.5.30; in 1.5.26 only in the text. |
+| Call ID | Absent | Not in the transcript. |
+| Timestamp | Full | On every step. |
+| Session ID | Full | From the directory's name. A subagent has its own; its parent is not named. |
+| Model | Partial | On some model responses. |
+| Provider, agent, workspace, process ID | Absent | Not in the transcript. |
+
+The canonical adapter reports ToolCall and UserContext **Supported** and
+ToolExecution **Unknown**. See
+[session sources](session-sources.md#google-antigravity-experimental).
 
 ## Cross-source implications
 

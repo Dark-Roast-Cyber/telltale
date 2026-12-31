@@ -15,15 +15,17 @@
 //! otherwise the key keeps its structural reading, so a command in a patch
 //! key is still a command. A tool missing from a table is left undeclared, and
 //! so is a call whose arguments hold no operand. A name an MCP server gives
-//! its tools is never declared, whatever a table lists.
+//! its tools is never declared, unless the harness serves that tool itself and
+//! its own table says so ([`ToolSpec::own_server`]).
 //!
 //! A row also declares which argument keys hold authored text (commands, file
 //! bodies, patches, prompts, messages) and so keep the direct-text budget
 //! instead of the structured string bound when the call is converted
-//! ([`argument_text`]). A tool name's text declaration holds wherever that
-//! exact name is read, as the one shared list it replaces did: a hook journal
-//! reports some tools under another harness's spelling. It changes the bound
-//! only; detection reads a key as content only through `authored()`.
+//! ([`argument_text`]). A supported client's text declaration of a tool name
+//! holds wherever that exact name is read, as the one shared list it replaces
+//! did: a hook journal reports some tools under another harness's spelling. An
+//! experimental client's holds for that client only. It changes the bound only;
+//! detection reads a key as content only through `authored()`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -37,9 +39,12 @@ use telltale_schema::observation::{
 };
 
 use crate::acquisition::{CanonicalError, Retention, ToolTableCounts};
-use crate::sources::{claude, codex, copilot, openclaw, opencode, pi, qwen};
+use crate::sources::{
+    antigravity, claude, claude_cowork, codex, copilot, cursor, openclaw, opencode, pi, qwen,
+};
 
 /// One built-in tool of one harness.
+#[derive(Clone, Copy)]
 pub(crate) struct ToolSpec {
     name: &'static str,
     kind: ToolKind,
@@ -76,6 +81,8 @@ pub(crate) struct ToolSpec {
     /// A tool whose argument is a script that calls other tools: the source's
     /// own reading of the calls the script names. See [`ToolSpec::script`].
     script: Option<ScriptReader>,
+    /// See [`ToolSpec::own_server`].
+    own_server: bool,
 }
 
 /// Reads the calls a script tool's arguments name, or `None` to leave the
@@ -101,7 +108,21 @@ impl ToolSpec {
             session_whole_text: false,
             strict_text: false,
             script: None,
+            own_server: false,
         }
+    }
+
+    /// The harness gives its model this built-in tool through an MCP server of its
+    /// own, so the name is one MCP servers give their tools. Only a call of that
+    /// harness is matched to the row: elsewhere the name can be anyone's.
+    pub(crate) const fn own_server(mut self) -> Self {
+        self.own_server = true;
+        self
+    }
+
+    /// Whether a call named `name` is one of this row's tool.
+    fn is_named(&self, name: &str) -> bool {
+        self.name == name && (self.own_server || !mcp_shaped(name))
     }
 
     /// The tool runs a script that calls other tools. `reader` returns the
@@ -197,6 +218,10 @@ impl ToolSpec {
 
     pub(crate) fn name(&self) -> &'static str {
         self.name
+    }
+
+    pub(crate) fn command_keys(&self) -> &'static [&'static str] {
+        self.commands
     }
 
     pub(crate) fn kind(&self) -> ToolKind {
@@ -310,8 +335,7 @@ pub(crate) fn declare_in(
     }
     let operation = body
         .name()
-        .filter(|name| !mcp_shaped(name))
-        .and_then(|name| table.iter().find(|spec| spec.name == name))
+        .and_then(|name| table.iter().find(|spec| spec.is_named(name)))
         .map(|spec| spec.operation(body.arguments_or_operands(), namespace.is_none()));
     match operation {
         Some(operation) => body.with_operation(operation),
@@ -320,13 +344,17 @@ pub(crate) fn declare_in(
 }
 
 /// The authored text declared for a call named `name`: its row in `table`
-/// together with every registered table's row of that exact name, so a name
+/// together with every supported client's row of that exact name, so a name
 /// keeps its declaration wherever it is read (a hook journal can report a tool
-/// under another harness's spelling). Another harness's row only widens a
-/// bound: what makes the arguments invalid is `table`'s own to say. For no
-/// name, one no table lists, and one MCP servers give their tools, no key is
-/// known to be a control, so every string is text, but under
-/// [`ValueBounds::Listed`] and [`ValueBounds::Small`].
+/// under another harness's spelling). What makes the arguments invalid is
+/// `table`'s own to say. For no name, one none of these tables lists, and one
+/// MCP servers give their tools, no key is known to be a control, so every
+/// string is text, but under [`ValueBounds::Listed`] and [`ValueBounds::Small`].
+///
+/// So a row also narrows: a name that becomes listed keeps long text under the
+/// keys its rows declare only. An experimental client's rows are therefore read
+/// for that client alone. Its opt-in, or its being built in, changes no other
+/// client's calls.
 ///
 /// A hook journal is read under [`ValueBounds::Strict`]. It gets no
 /// [`ToolSpec::session_text`] and no text of an unlisted name, and there any
@@ -336,18 +364,29 @@ pub(crate) fn argument_text(
     name: Option<&str>,
     bounds: ValueBounds,
 ) -> ArgumentText {
+    let shared = crate::clients::supported_clients().iter();
+    argument_text_with(table, shared.map(|client| client.id), name, bounds)
+}
+
+/// [`argument_text`], where the tables of `sharing` are the shared ones.
+fn argument_text_with(
+    table: &[ToolSpec],
+    sharing: impl Iterator<Item = ClientId>,
+    name: Option<&str>,
+    bounds: ValueBounds,
+) -> ArgumentText {
     let journal = bounds == ValueBounds::Strict;
     let mut declared = ArgumentText::new();
     let own = table.iter().map(|spec| (spec, true));
-    let shared = ClientId::ALL
-        .iter()
-        .filter_map(|client| self::table(*client))
+    let shared = sharing
+        .filter_map(self::table)
         .flatten()
         .map(|spec| (spec, false));
     let mut strict = false;
     let rows = own
         .chain(shared)
-        .filter(|(spec, _)| name.is_some_and(|name| spec.name == name && !mcp_shaped(name)));
+        .filter(|(spec, own)| *own || !spec.own_server)
+        .filter(|(spec, _)| name.is_some_and(|name| spec.is_named(name)));
     let mut listed = false;
     for (spec, own) in rows {
         listed = true;
@@ -1026,17 +1065,21 @@ pub(crate) fn bounded_records(
 pub(crate) fn table(client: ClientId) -> Option<&'static [ToolSpec]> {
     Some(match client {
         ClientId::Claude => claude::tools::TOOLS,
+        ClientId::ClaudeCowork => claude_cowork::tools::TOOLS,
         ClientId::Codex => codex::tools::TOOLS,
         ClientId::Copilot => copilot::tools::TOOLS,
         ClientId::OpenClaw => openclaw::tools::TOOLS,
         ClientId::OpenCode => opencode::tools::TOOLS,
         ClientId::Qwen => qwen::tools::TOOLS,
         ClientId::Pi => pi::tools::TOOLS,
+        ClientId::Cursor => cursor::tools::TOOLS,
+        ClientId::Antigravity => antigravity::tools::TOOLS,
         _ => return None,
     })
 }
 
-/// A name MCP servers give their tools, which no harness table lists.
+/// A name MCP servers give their tools. A harness table lists one only for a tool
+/// of its own server ([`ToolSpec::own_server`]).
 pub(crate) fn mcp_shaped(name: &str) -> bool {
     let name = name.trim_start().to_ascii_lowercase();
     name.strip_prefix("mcp")

@@ -486,3 +486,53 @@ fn explicit_root_reports_unused_session_store_environment() {
         .contains(&code)
     );
 }
+
+/// A home copied out of a sandbox is read like any other home, on its own. The
+/// steps are in docs/session-sources.md, "Agents inside OpenShell (experimental)".
+#[test]
+fn a_copied_sandbox_home_is_scanned_by_its_own_root_only() {
+    let temp = tempdir().expect("tempdir");
+    let sandboxes = temp.path().join("sandboxes");
+    let sandbox = sandboxes.join("demo");
+    let claude = sandbox.join(".claude/projects/synthetic");
+    let codex = sandbox.join(".codex/sessions/2026/04/27");
+    let (host, work) = (temp.path().join("host"), temp.path().join("work"));
+    for directory in [&claude, &codex, &host, &work] {
+        fs::create_dir_all(directory).expect("directory");
+    }
+    let attack = super::watch_changed_only::attack("sandboxed");
+    fs::write(claude.join("sandboxed.jsonl"), attack).expect("claude session");
+    fs::write(codex.join("rollout.jsonl"), UC001_POSITIVE).expect("codex session");
+    let scan = |root: &Path| -> Value {
+        let output = isolated_session_store_command(&host, &work, "scan")
+            .arg("--root")
+            .arg(root)
+            .output()
+            .expect("run scan");
+        assert_success(&output);
+        serde_json::from_slice(&output.stdout).expect("summary json")
+    };
+    let detected = || -> Vec<Value> {
+        log_events(&work.join("events.jsonl"))
+            .into_iter()
+            .filter(|event| event["event_type"] == "detection")
+            .collect()
+    };
+
+    // The folder that holds the sandboxes is no home: nothing is found below it.
+    let summary = scan(&sandboxes);
+    assert!(warning_codes(&summary).contains(&"no_sources_selected".to_string()));
+    assert_eq!(summary["detection_count"], 0, "{summary}");
+
+    scan(&sandbox);
+    let first = detected();
+    for client in ["claude", "codex"] {
+        assert!(
+            first.iter().any(|event| event["client"] == client),
+            "{client}: {first:?}"
+        );
+    }
+
+    scan(&sandbox);
+    assert_eq!(detected(), first);
+}

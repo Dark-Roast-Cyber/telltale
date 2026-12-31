@@ -41,8 +41,10 @@ pub const ADAPTER: Adapter = Adapter {
     // `input` carries extension-sent text as well as the user's.
     can_grant: false,
     is_unique_call_id: |_| false,
+    sender: |_| None,
     parse,
     render,
+    no_opinion: "",
     looks_like_pre_tool_use: |bytes| {
         super::payload::names_event_as(bytes, "hook_event", PRE_TOOL_USE)
     },
@@ -59,6 +61,7 @@ pub const ADAPTER: Adapter = Adapter {
         project_files: &[".pi/extensions/telltale.js", ".pi/extensions/telltale.ts"],
         system_files: &[],
         managed_files: &[],
+        hook_table: "hooks",
         plugin_wrapper: Some(extension_wrapper),
     },
     // The extension takes its failure policy on any non-zero exit.

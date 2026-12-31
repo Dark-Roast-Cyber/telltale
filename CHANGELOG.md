@@ -6,6 +6,50 @@
 
 ## Unreleased (since 0.9.0-rc.1)
 
+- Docs, sources and hooks: how to scan the sessions of agents that run
+  [inside OpenShell](docs/session-sources.md#agents-inside-openshell-experimental) from a
+  downloaded copy, and what their hooks need there. Experimental: read from OpenShell
+  v0.1.7, not run against a live sandbox. There is no OpenShell client, and its policy log
+  is not read.
+- Added, scan and watch: experimental clients, which are read only on opt-in with
+  `--experimental-client <id>` or `scan.experimental_clients` in `settings.d`. Without it
+  nothing looks for their stores. The first is `claude_cowork`. See [experimental
+  clients](docs/install.md#experimental-clients).
+- Added, experimental: Claude Cowork sessions (`claude_cowork.projects`) on macOS and
+  Windows. Built from what the Claude desktop app's code says and tested with synthetic
+  stores: no transcript that Cowork wrote has been read yet. See [what is read and what is
+  not](docs/session-sources.md#claude-cowork-experimental).
+- Added, experimental: Cursor agent transcripts (`cursor.agent_transcripts`) and Cursor's
+  MCP configuration, with `--experimental-client cursor`. A transcript has no tool
+  results, times or call IDs, so no process chain is found. Built from the code of
+  `cursor-agent` 2026.08.04 and tested with synthetic transcripts. See [what is read and
+  what is not](docs/session-sources.md#cursor-experimental).
+- Fixed, hooks: Cursor also runs the hooks in Claude Code's settings, with its own
+  payloads. `telltale hooks claude-code hook` recorded such a call as Claude Code's,
+  did not evaluate it and let it run, and after a configuration that did not load gave
+  an answer that Cursor does not read as a deny. The call is now evaluated, answered and
+  recorded as Cursor's. Payloads of Claude Code and Copilot CLI are handled as before.
+- Added, hooks, experimental: `telltale hooks cursor` for the Cursor desktop app and the
+  `cursor-agent` CLI. It was written from the code of `cursor-agent` 2026.08.04 and never
+  run in a real Cursor. Cursor cannot ask, so an `ask` is returned as a deny. `settings
+  --fail-closed` makes Cursor block a call whose hook fails. Self-protection covers
+  `.cursor/hooks.json`, the managed hook files and the removal of `~/.cursor`. Cursor also
+  runs the hooks in Claude Code's settings: install one of the two. See the
+  [Cursor contract](docs/hooks/harnesses/cursor.md).
+- Added, hooks, experimental: `telltale hooks antigravity` for Google Antigravity. It
+  needs CLI 1.5.27 or later. Blocks are verified for CLI 1.5.30 in print mode on Linux
+  with a scripted model; the desktop app reads the same hook file and is unverified. A
+  hook that fails lets the call run, and an approval request is returned as a deny. See
+  the [contract](docs/hooks/harnesses/antigravity.md).
+- Added, experimental: Google Antigravity transcripts of the CLI and the desktop app
+  (`antigravity.cli_transcripts`, `antigravity.app_transcripts`), with
+  `--experimental-client antigravity`. Results have no call ID, so only the tool's name is
+  derived from their place. The format was read from CLI 1.5.26 and 1.5.30; of the app only
+  one conversation with shell calls was seen. See [what is read and what is
+  not](docs/session-sources.md#google-antigravity-experimental).
+- Added, MCP inventory: Google Antigravity's `~/.gemini/config/mcp_config.json`
+  (experimental), read only on opt-in. A file with comments or trailing commas is
+  reported as invalid.
 - Fixed, rules: a rule file whose condition is a very long row of `not` ended the process,
   as the parser ran out of stack. `not` now counts toward the limit of 32 levels, and such
   a file is refused like any other that is not valid.

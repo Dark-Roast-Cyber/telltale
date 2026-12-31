@@ -10,9 +10,11 @@ payload looks like, and which decisions the harness actually honors.
 | OpenAI Codex CLI | [codex-cli.md](codex-cli.md) | 0.166.0 | Implemented; scripted-model E2E, real-model run pending |
 | OpenCode v2 | [opencode.md](opencode.md) | 2.2.5 | Request-only pilot; manual install, no settlement or service qualification |
 | Pi | [pi.md](pi.md) | 1.7.0 (source only) | Request-only extension; manual install, synthetic payloads, no capture or real run |
+| Cursor (experimental) | [cursor.md](cursor.md) | 2026.08.04 (`cursor-agent`, code only) | Implemented; synthetic payloads, no capture or real run |
+| Google Antigravity | [antigravity.md](antigravity.md) | CLI 1.5.30 | Experimental; print-mode scripted-model E2E on Linux. Needs CLI 1.5.27 or later. Desktop app unverified |
 
 The [capability matrix](../capability-matrix.md) also lists the harnesses that
-have no contract page yet (Cursor, Gemini CLI, OpenClaw, Hermes Agent). The
+have no contract page yet (Gemini CLI, OpenClaw, Hermes Agent). The
 adapters in a build are the registry in `crates/telltale/src/hooks/harness.rs`;
 `telltale hooks harnesses` prints them.
 

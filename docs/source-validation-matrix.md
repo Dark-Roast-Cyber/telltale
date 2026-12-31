@@ -7,6 +7,22 @@ evidence for the specific stores and versions tested.
 Hooks journals (`<client>.hooks`) are host-fed, feature-gated sources. They
 are outside discovery, the source catalog, and this matrix.
 
+[Experimental clients](install.md#experimental-clients), read only on opt-in, are
+not in the tables either. `claude_cowork.projects` has synthetic fixtures (attack,
+benign, damaged line, subagent and branched copy) and
+[format cases](../tests/upstream_formats/cases/claude_cowork), and no live validation:
+no transcript that Cowork wrote has been read.
+`cursor.agent_transcripts` has synthetic fixtures (attack, benign, damaged and unknown
+line, subagent) and no live validation. It has no format cases, because Cursor has no
+public source to pin one to: the version its format was read from is in
+[session sources](session-sources.md#cursor-experimental).
+`antigravity.cli_transcripts` has synthetic fixtures (attack, benign, damaged and unknown
+line, parallel calls, missing result, subagent) and
+[format cases](../tests/upstream_formats/cases/antigravity). An opt-in scan of one Linux
+host on 2026-12-30 read 51 conversations with 4,698 steps: no unknown step type, nothing
+quarantined and no unclassified tool. `antigravity.app_transcripts` has one synthetic
+fixture, one format case and no live validation.
+
 ## Legend
 
 - ✅ — fixture-backed proof exists and passes

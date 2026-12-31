@@ -346,7 +346,7 @@ pub(crate) fn validate_watch_roots(
         .as_deref()
         .map(normalized_path)
         .transpose()?;
-    let other_clients = telltale_sources::clients::supported_clients()
+    let other_clients = telltale_sources::clients::selected_registry(execution.clients)
         .iter()
         .filter(|client| {
             !store_files.clients.contains(&client.id)

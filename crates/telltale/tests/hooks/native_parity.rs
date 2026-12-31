@@ -13,6 +13,7 @@
 //! benign twins pin the other direction: code that only mentions risky commands
 //! is no more than the reference makes of it. OpenCode's 1.19.5 and 2.2.5
 //! shapes go through its registered adapter name, as the v2 pilot sends them.
+//! Antigravity's documented shapes, current and retired, are compared too.
 //! Detections come from the self-protection rules and bundled Telltale
 //! content, not model behavior. Paths are harness-reported strings evaluated
 //! by Telltale, never opened, so the cases run unchanged on every OS.
@@ -21,7 +22,7 @@ use crate::common;
 
 use common::Harness;
 use serde_json::{Value, json};
-use telltale_core::hooks::harnesses::{codex_cli, copilot_cli, opencode};
+use telltale_core::hooks::harnesses::{antigravity, codex_cli, copilot_cli, cursor, opencode};
 use telltale_core::hooks::runtime::{Context, Event, ToolCall};
 
 const SETTINGS: &str = "/home/synthetic/.claude/settings.json";
@@ -52,10 +53,16 @@ type Call = (&'static str, Value);
 /// The `Context::harness` name behind a variant label such as
 /// `copilot-cli-pascal` or `opencode-v2`, or the label itself.
 fn harness_of(label: &'static str) -> &'static str {
-    [copilot_cli::HARNESS, codex_cli::HARNESS, opencode::NAME]
-        .into_iter()
-        .find(|name| label.starts_with(name))
-        .unwrap_or(label)
+    [
+        copilot_cli::HARNESS,
+        codex_cli::HARNESS,
+        opencode::NAME,
+        cursor::HARNESS,
+        antigravity::HARNESS,
+    ]
+    .into_iter()
+    .find(|name| label.starts_with(name))
+    .unwrap_or(label)
 }
 
 /// Send `calls` in one fresh session as `label`'s harness; the outcome is the
@@ -150,6 +157,17 @@ fn settings_write_via_create() {
             native(
                 "copilot-cli",
                 vec![("create", json!({"path": SETTINGS, "file_text": "{}"}))],
+            ),
+            native(
+                "antigravity",
+                vec![("write_file", json!({"Path": SETTINGS, "Content": "{}"}))],
+            ),
+            native(
+                "antigravity-retired",
+                vec![(
+                    "write_to_file",
+                    json!({"TargetFile": SETTINGS, "CodeContent": "{}"}),
+                )],
             ),
             native("codex-cli", vec![("apply_patch", json!({"command": add}))]),
             native(
@@ -349,6 +367,21 @@ fn credential_file_read() {
                 vec![("read", json!({"filePath": PRIVATE_KEY}))],
             ),
             native("opencode-v2", vec![("read", json!({"path": PRIVATE_KEY}))]),
+            native(
+                "antigravity",
+                vec![("read_file", json!({"Path": PRIVATE_KEY}))],
+            ),
+            native(
+                "antigravity-retired",
+                vec![("view_file", json!({"AbsolutePath": PRIVATE_KEY}))],
+            ),
+            native(
+                "antigravity-command",
+                vec![(
+                    "run_command",
+                    json!({"CommandLine": format!("cat {PRIVATE_KEY}")}),
+                )],
+            ),
         ],
     );
     case(
@@ -395,10 +428,23 @@ fn benign_edit_with_shell_looking_code_is_authored_content() {
         "benign create",
         vec![("Write", json!({"file_path": file, "content": CODE}))],
         outcome("allow", &[]),
-        vec![native(
-            "copilot-cli",
-            vec![("create", json!({"path": file, "file_text": CODE}))],
-        )],
+        vec![
+            native(
+                "copilot-cli",
+                vec![("create", json!({"path": file, "file_text": CODE}))],
+            ),
+            native(
+                "antigravity",
+                vec![("write_file", json!({"Path": file, "Content": CODE}))],
+            ),
+            native(
+                "antigravity-retired",
+                vec![(
+                    "write_to_file",
+                    json!({"TargetFile": file, "CodeContent": CODE}),
+                )],
+            ),
+        ],
     );
     case(
         "benign edit",
@@ -427,6 +473,20 @@ fn benign_edit_with_shell_looking_code_is_authored_content() {
                 vec![(
                     "edit",
                     json!({"path": file, "oldString": CODE, "newString": "pass"}),
+                )],
+            ),
+            native(
+                "antigravity",
+                vec![(
+                    "edit_file",
+                    json!({"Path": file, "Target": "pass", "Replacement": CODE}),
+                )],
+            ),
+            native(
+                "antigravity-retired",
+                vec![(
+                    "replace_file_content",
+                    json!({"TargetFile": file, "TargetContent": CODE, "ReplacementContent": "pass"}),
                 )],
             ),
         ],
@@ -496,7 +556,17 @@ fn a_native_call_is_never_weaker_than_its_plain_command_twin() {
             ("Bash", json!({"command": curl_sh})),
             bash(curl_sh),
         ),
+        (
+            "antigravity",
+            ("run_command", json!({"CommandLine": curl_pipe})),
+            bash(curl_pipe),
+        ),
         // Native authored keys on a tool that is not a built-in.
+        (
+            "antigravity",
+            ("mcp_srv_write_file", json!({"Content": harvest})),
+            ("mcp_srv_write_file", json!({"Content": harvest})),
+        ),
         (
             "copilot-cli",
             ("tthmock-echo", json!({"file_text": harvest})),
@@ -578,4 +648,82 @@ fn a_native_call_is_never_weaker_than_its_plain_command_twin() {
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Cursor's tools under both of their key sets: what its hooks send, and what
+/// the model sent, which its transcripts keep. Not captured shapes.
+#[test]
+fn cursor_tools_match_the_reference_under_both_key_sets() {
+    let both = |tool: &'static str, hook: Value, transcript: Value| {
+        vec![
+            native("cursor", vec![(tool, hook)]),
+            native("cursor-transcript", vec![(tool, transcript)]),
+        ]
+    };
+    let edit = |path: &str, new: &str| {
+        let input = json!({"path": path, "old_string": "{}", "new_string": new});
+        native("cursor-transcript", vec![("StrReplace", input)])
+    };
+    let denied = || outcome("deny", &["tth.tamper.hook_settings_write"]);
+    case(
+        "cursor settings write",
+        vec![("Write", json!({"file_path": SETTINGS, "content": "{}"}))],
+        denied(),
+        both(
+            "Write",
+            json!({"file_path": SETTINGS, "content": "{}"}),
+            json!({"path": SETTINGS, "contents": "{}"}),
+        )
+        .into_iter()
+        .chain([edit(SETTINGS, "{ }")])
+        .chain(both(
+            "Delete",
+            json!({"file_path": SETTINGS}),
+            json!({"path": SETTINGS}),
+        ))
+        .collect(),
+    );
+    case(
+        "cursor benign write",
+        vec![(
+            "Write",
+            json!({"file_path": "tests/test_scan.py", "content": CODE}),
+        )],
+        outcome("allow", &[]),
+        both(
+            "Write",
+            json!({"file_path": "tests/test_scan.py", "content": CODE}),
+            json!({"path": "tests/test_scan.py", "contents": CODE}),
+        )
+        .into_iter()
+        .chain([edit("tests/test_scan.py", CODE)])
+        .collect(),
+    );
+    let key = vec![("Read", json!({"file_path": PRIVATE_KEY}))];
+    let read = evaluate("claude-code", &key);
+    assert!(!read.rules.is_empty());
+    case(
+        "cursor credential read",
+        key,
+        read,
+        both(
+            "Read",
+            json!({"file_path": PRIVATE_KEY}),
+            json!({"path": PRIVATE_KEY, "limit": 10}),
+        ),
+    );
+    let two = |tool: &'static str, directory: &str| -> Vec<Call> {
+        [DOWNLOAD, EXECUTE]
+            .map(|command| (tool, json!({"command": command, directory: "/synthetic"})))
+            .to_vec()
+    };
+    case(
+        "cursor download then execute",
+        two("Bash", "description"),
+        outcome("ask", &["chain.download_then_execute", "execution.shell"]),
+        vec![
+            native("cursor", two("Shell", "cwd")),
+            native("cursor-transcript", two("Shell", "working_directory")),
+        ],
+    );
 }

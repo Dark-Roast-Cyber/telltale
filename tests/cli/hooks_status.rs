@@ -308,7 +308,18 @@ fn hooks_status_compares_installed_entries_with_the_adapter_output() {
             ".copilot/hooks/telltale-hooks.json",
             ".github/hooks/telltale-hooks.json",
         ),
+        ("cursor", ".cursor/hooks.json", ".cursor/hooks.json"),
+        (
+            "antigravity",
+            ".gemini/config/hooks.json",
+            ".agents/hooks.json",
+        ),
     ] {
+        let table = telltale_core::hooks::harness::Harness::from_name(name)
+            .unwrap()
+            .adapter()
+            .install
+            .hook_table;
         let output = fixture
             .command()
             .args([
@@ -338,9 +349,9 @@ fn hooks_status_compares_installed_entries_with_the_adapter_output() {
                 .iter()
                 .any(|entry| entry["scope"] == "user" && entry["state"] == "present")
         );
-        settings["hooks"] = json!({});
+        settings[table] = json!({});
         fixture.write(&fixture.home.join(user), settings.to_string());
-        settings["hooks"] = json!("not a hook table");
+        settings[table] = json!("not a hook table");
         fixture.write(&fixture.project.join(project), settings.to_string());
         let status = fixture.status();
         let harness = status["harnesses"]
@@ -382,6 +393,14 @@ fn hooks_status_reports_managed_harness_files_without_using_machine_settings() {
                 "GitHub/Copilot/policy.d/telltale-hooks.json"
             } else {
                 "github-copilot/policy.d/telltale-hooks.json"
+            },
+        ),
+        (
+            "cursor",
+            if cfg!(any(windows, target_os = "macos")) {
+                "Cursor/hooks.json"
+            } else {
+                "cursor/hooks.json"
             },
         ),
     ];
@@ -521,6 +540,45 @@ fn hooks_status_reports_the_pi_extension_wrapper_by_scope() {
             .iter()
             .any(|entry| entry["scope"] == "project" && entry["state"] == "altered")
     );
+}
+
+/// Antigravity can switch a named entry off in place: it is then not
+/// installed, though every handler is still there.
+#[test]
+fn hooks_status_reports_a_switched_off_antigravity_entry_as_altered() {
+    let fixture = Fixture::new();
+    let output = fixture
+        .command()
+        .args([
+            "antigravity",
+            "settings",
+            "telltale hooks antigravity hook --config-dir synthetic",
+        ])
+        .output()
+        .unwrap();
+    let mut settings: Value = serde_json::from_slice(&output.stdout).unwrap();
+    for (enabled, state) in [(true, "present"), (false, "altered")] {
+        settings["telltale-hooks"]["enabled"] = json!(enabled);
+        fixture.write(
+            &fixture.home.join(".gemini/config/hooks.json"),
+            settings.to_string(),
+        );
+        let status = fixture.status();
+        let harness = status["harnesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == "antigravity")
+            .unwrap();
+        assert!(
+            harness["settings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["scope"] == "user" && entry["state"] == state),
+            "{harness}"
+        );
+    }
 }
 
 #[test]

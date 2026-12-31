@@ -6,6 +6,8 @@
 
 #[path = "hooks/always_grants.rs"]
 mod always_grants;
+#[path = "hooks/antigravity_rules.rs"]
+mod antigravity_rules;
 #[path = "hooks/ask_route.rs"]
 mod ask_route;
 #[path = "hooks/claude_code_contract.rs"]

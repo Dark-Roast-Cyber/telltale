@@ -1370,8 +1370,9 @@ fn hook(
     if gate == Gate::DetectOnly {
         // Detached: the process exits when `hook` returns. A thread that
         // cannot start leaves the harness's own timeout.
-        let _ = std::thread::Builder::new().spawn(|| {
+        let _ = std::thread::Builder::new().spawn(move || {
             std::thread::sleep(DETECT_ONLY_DEADLINE);
+            no_opinion(harness);
             eprintln!(
                 "telltale hooks: detect-only hook gave up after {} s without an answer",
                 DETECT_ONLY_DEADLINE.as_secs()
@@ -1379,8 +1380,16 @@ fn hook(
             std::process::exit(0);
         });
     }
+    let payload = caught(read_payload);
+    // From here on the hook is the one of the harness that sent the payload,
+    // also for a payload or a configuration that cannot be used. What was
+    // declared above stays with the entry point, which is what is installed.
+    let harness = match &payload {
+        Some(Some(bytes)) => caught(|| harness.sender(bytes)).unwrap_or(harness),
+        _ => harness,
+    };
     let config = caught(|| resolve_config(harness, loaded, gate, unreadable)).unwrap_or(Err(()));
-    let answer = match caught(read_payload) {
+    let answer = match payload {
         Some(None) => unreadable_answer(harness, &config, "payload_read_failed", &[]),
         Some(Some(bytes)) => caught(|| evaluate(harness, &config, &bytes, config_dirs, started))
             .unwrap_or_else(|| unreadable_answer(harness, &config, HOOK_PANICKED, &bytes)),
@@ -1401,7 +1410,21 @@ fn hook(
             exit_code: answer.exit_code,
         })
     } else {
+        if answer == Answer::NONE {
+            no_opinion(harness);
+        }
         deliver(answer)
+    }
+}
+
+/// What the harness reads as "no opinion", where that is not empty stdout
+/// (`Adapter::no_opinion`).
+fn no_opinion(harness: Harness) {
+    let text = harness.adapter().no_opinion;
+    if !text.is_empty() {
+        let mut stdout = std::io::stdout().lock();
+        let _ = writeln!(stdout, "{text}");
+        let _ = stdout.flush();
     }
 }
 

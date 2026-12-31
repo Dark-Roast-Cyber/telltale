@@ -1,0 +1,87 @@
+{
+  "description": "A step holds the calls the model made at once, without IDs, and each result is a step of its own, in the order of the calls. CLI 1.5.30 writes a command's exit code as a field.",
+  "harness": "antigravity-cli",
+  "upstream": [
+    "https://github.com/google-antigravity/antigravity-cli/blob/c41a9ac00a3e6f59dac39b694747df65e415c404/CHANGELOG.md"
+  ],
+  "status": "supported",
+  "note": "The vendor publishes no source for the format. Synthetic steps with the shape of the ones that scripted runs of CLI 1.5.26 and 1.5.30 wrote.",
+  "acquire": {
+    "source_id": "antigravity.cli_transcripts",
+    "jsonl": [
+      {
+        "step_index": 0,
+        "source": "USER_EXPLICIT",
+        "type": "USER_INPUT",
+        "status": "DONE",
+        "created_at": "2026-12-30T08:00:00Z",
+        "content": "<USER_REQUEST>\nList.\n</USER_REQUEST>"
+      },
+      {
+        "step_index": 1,
+        "source": "MODEL",
+        "type": "PLANNER_RESPONSE",
+        "status": "DONE",
+        "created_at": "2026-12-30T08:00:01Z",
+        "model": "synthetic-model",
+        "input_tokens": 1,
+        "output_tokens": 1,
+        "cache_read_tokens": 0,
+        "tool_calls": [
+          {
+            "name": "run_command",
+            "args": {
+              "CommandLine": "ls",
+              "WaitMsBeforeAsync": 5000,
+              "toolSummary": "Synthetic step"
+            }
+          },
+          {
+            "name": "read_file",
+            "args": {
+              "Path": "/synthetic/project/README.md",
+              "toolSummary": "Synthetic step"
+            }
+          }
+        ],
+        "thinking": "Synthetic reasoning."
+      },
+      {
+        "step_index": 2,
+        "source": "MODEL",
+        "type": "GENERIC",
+        "status": "DONE",
+        "created_at": "2026-12-30T08:00:02Z",
+        "content": "Command exited with code 2.",
+        "exit_code": 2
+      },
+      {
+        "step_index": 3,
+        "source": "MODEL",
+        "type": "GENERIC",
+        "status": "DONE",
+        "created_at": "2026-12-30T08:00:03Z",
+        "content": "synthetic text"
+      },
+      {
+        "step_index": 4,
+        "source": "MODEL",
+        "type": "PLANNER_RESPONSE",
+        "status": "DONE",
+        "created_at": "2026-12-30T08:00:04Z",
+        "model": "synthetic-model",
+        "input_tokens": 1,
+        "output_tokens": 1,
+        "cache_read_tokens": 0,
+        "content": "Done."
+      }
+    ]
+  },
+  "expect": {
+    "min_observations": 6,
+    "min_families": {
+      "tool": 4,
+      "message": 2
+    }
+  }
+}

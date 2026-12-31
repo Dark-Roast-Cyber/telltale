@@ -122,12 +122,14 @@ const _: () = {
     assert!(key + 2 + chunk <= VARIANT_BYTES - 2 - BLOCK_BYTES);
 };
 
-/// Top-level members Telltale reads as command text
-/// (`is_command_argument_key` in telltale-detect). A rule on a command can
-/// need parts of it that are far apart, so a command that had to be split is
-/// reported as separated. History keeps them first (`journal::bound_history`).
-pub(crate) fn is_command_key(key: &str) -> bool {
-    matches!(key, "command" | "cmd" | "commandLine" | "command_line")
+/// Top-level members Telltale reads as command text: by their name alone
+/// (`is_command_argument_key` in telltale-schema), or because the tool table of
+/// the call's client names them (`own`, from
+/// [`telltale_sources::command_keys`]). A rule on a command can need parts of it
+/// that are far apart, so a command that had to be split is reported as
+/// separated. History keeps them first (`journal::bound_history`).
+pub(crate) fn is_command_key(key: &str, own: &[&str]) -> bool {
+    matches!(key, "command" | "cmd" | "commandLine" | "command_line") || own.contains(&key)
 }
 
 /// What [`project`] made of an input.
@@ -204,7 +206,7 @@ fn scalar_items(value: &Value) -> Option<Vec<String>> {
 /// Flatten to at most [`MAX_LEAVES`] leaves, in key-sorted order; past that,
 /// a command first, then the other top-level values, then nested ones,
 /// whatever their names sort as.
-fn flatten(value: &Value) -> Flat {
+fn flatten(value: &Value, own_commands: &[&str]) -> Flat {
     fn walk(
         prefix: &str,
         value: &Value,
@@ -248,7 +250,10 @@ fn flatten(value: &Value) -> Flat {
     }
     /// The members in this order, up to [`MAX_LEAVES`] leaves, each with the first
     /// scalar of the input that it holds.
-    fn members<'a>(members: impl Iterator<Item = (usize, &'a String, &'a Value)>) -> Flat {
+    fn members<'a>(
+        members: impl Iterator<Item = (usize, &'a String, &'a Value)>,
+        own_commands: &[&str],
+    ) -> Flat {
         let mut leaves = Vec::new();
         let mut containers = Vec::new();
         let mut complete = true;
@@ -263,7 +268,7 @@ fn flatten(value: &Value) -> Flat {
             // into members of other names. An argv is joined as Telltale
             // joins it, and is then one command like any other.
             if let Some(items) = scalar_items(member) {
-                if is_command_key(key) {
+                if is_command_key(key, own_commands) {
                     leaves.push(Leaf {
                         key: key.clone(),
                         text: items.join(" "),
@@ -307,7 +312,7 @@ fn flatten(value: &Value) -> Flat {
                 (first, key, member)
             });
             let map: Vec<_> = first.collect();
-            let flat = members(map.iter().copied());
+            let flat = members(map.iter().copied(), own_commands);
             if flat.complete {
                 return flat;
             }
@@ -322,9 +327,9 @@ fn flatten(value: &Value) -> Flat {
                     }
                     _ => false,
                 };
-                (!is_command_key(key), nested)
+                (!is_command_key(key, own_commands), nested)
             });
-            members(sorted.into_iter())
+            members(sorted.into_iter(), own_commands)
         }
         // Not an object: no member has a name Telltale could route on.
         other => {
@@ -570,13 +575,14 @@ fn history(anchors: &[Item], rest: &[Item]) -> (Value, Vec<Piece>) {
 
 /// Bounded variants whose union covers every byte of `input`, or past the
 /// budget as much of it as they hold (reported as separated). `None` when the
-/// input holds no value at all.
-pub fn project(input: &Value) -> Option<Projection> {
+/// input holds no value at all. `own_commands` are the command members of the
+/// call's client beside the common ones ([`telltale_sources::command_keys`]).
+pub fn project(input: &Value, own_commands: &[&str]) -> Option<Projection> {
     let Flat {
         leaves,
         containers,
         complete,
-    } = flatten(input);
+    } = flatten(input, own_commands);
     // An input with no scalar value at all (nested empty containers) has
     // nothing to project: it is unevaluable, not an empty evaluation.
     if leaves.is_empty() {
@@ -589,7 +595,7 @@ pub fn project(input: &Value) -> Option<Projection> {
     let command_leaf = |index: usize| {
         leaves
             .get(index)
-            .is_some_and(|leaf| leaf.top && is_command_key(&leaf.key))
+            .is_some_and(|leaf| leaf.top && is_command_key(&leaf.key, own_commands))
     };
     // Telltale reads every command of a call as one command text, so a piece
     // of one that it cannot evaluate would take the others down with it. With

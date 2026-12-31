@@ -25,8 +25,10 @@ pub const ADAPTER: Adapter = Adapter {
     can_ask: false,
     can_grant: false,
     is_unique_call_id: |_| false,
+    sender: |_| None,
     parse,
     render,
+    no_opinion: "",
     looks_like_pre_tool_use: |bytes| {
         super::payload::names_event_as(bytes, "hook_event", "execute.before")
     },
@@ -46,6 +48,7 @@ pub const ADAPTER: Adapter = Adapter {
         ],
         system_files: &[],
         managed_files: &[],
+        hook_table: "hooks",
         plugin_wrapper: Some(pilot_wrapper),
     },
     nameless_block: NamelessBlock::Exit(1),

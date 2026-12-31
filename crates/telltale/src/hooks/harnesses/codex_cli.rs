@@ -115,36 +115,20 @@ pub fn looks_like_pre_tool_use(bytes: &[u8]) -> bool {
 /// call. Built from fields PreToolUse and PostToolUse both carry, so it is
 /// stateless; the main agent's component is empty.
 ///
-/// Components are joined with `:`, and every byte outside `[A-Za-z0-9_-]`
-/// is percent-encoded, so the key is injective and readable and holds only
-/// characters a journal ID can safely carry. The model chooses
-/// `tool_use_id`, so it may contain anything. Telltale rejects a native ID
-/// with `/`, `\`, `..` or a line break and fails the whole journal source,
-/// for that call and for every later call whose window still holds it.
+/// The model chooses `tool_use_id`, so it may contain anything
+/// ([`payload::composite_key`]).
 pub fn call_key(
     session_id: &str,
     agent_id: Option<&str>,
     turn_id: Option<&str>,
     tool_use_id: &str,
 ) -> String {
-    let escape = |part: &str| {
-        let mut out = String::with_capacity(part.len());
-        for byte in part.bytes() {
-            match byte {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' => out.push(byte as char),
-                byte => out.push_str(&format!("%{byte:02X}")),
-            }
-        }
-        out
-    };
-    [
+    payload::composite_key([
         session_id,
         agent_id.unwrap_or(""),
         turn_id.unwrap_or(""),
         tool_use_id,
-    ]
-    .map(escape)
-    .join(":")
+    ])
 }
 
 fn tool_call(input: &HookInput) -> Result<ToolCall, ParseError> {
@@ -464,8 +448,10 @@ pub const ADAPTER: Adapter = Adapter {
     can_ask: CAN_ASK,
     can_grant: CAN_GRANT,
     is_unique_call_id: |_| false,
+    sender: |_| None,
     parse: parse_payload,
     render,
+    no_opinion: "",
     looks_like_pre_tool_use,
     install: Install {
         usage: "  telltale hooks codex-cli settings [COMMAND]     print $CODEX_HOME/hooks.json (install and trust steps
@@ -488,6 +474,7 @@ pub const ADAPTER: Adapter = Adapter {
         } else {
             &[]
         },
+        hook_table: "hooks",
         plugin_wrapper: None,
     },
     // A deny on stdout is honored on a PreToolUse and rejected as invalid

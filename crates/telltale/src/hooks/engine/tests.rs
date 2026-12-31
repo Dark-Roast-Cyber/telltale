@@ -69,7 +69,7 @@ fn a_path_that_is_not_utf8_is_reported_not_dropped_silently() {
 #[test]
 fn every_rule_template_placeholder_is_a_known_fragment() {
     let placeholder = regex::Regex::new(r"\{\{([A-Z][A-Z0-9_]*)\}\}").unwrap();
-    let quoted = regex::Regex::new(r"^\s*(?:- )?[a-z_.|]+: '.*'$").unwrap();
+    let quoted = regex::Regex::new(r"^\s*(?:- |(?:- )?[a-z_.|]+: )'.*'$").unwrap();
     let mut named = std::collections::BTreeSet::new();
     for (name, template) in super::host_rule_templates()
         .into_iter()
@@ -126,11 +126,13 @@ fn harness_launcher_and_package_fragments_cover_all_harnesses_and_clients() {
             );
         }
     }
-    for client in crate::ClientId::ALL {
+    // An experimental client's name need not be a program's; what starts it is
+    // for its own hooks adapter to list.
+    for client in telltale_sources::clients::supported_clients() {
         assert!(
-            launchers.contains(&client.as_str()),
+            launchers.contains(&client.id.as_str()),
             "ClientId::{} is missing from hooks self-protection launchers",
-            client.as_str()
+            client.id.as_str()
         );
     }
     for (name, template) in super::host_rule_templates() {
@@ -438,6 +440,70 @@ fn every_bundled_rules_file_is_a_listed_document() {
         .collect();
     listed.sort();
     assert_eq!(listed, files);
+}
+
+/// Rules on launching a harness with other settings match every launcher.
+/// `harness_launch_failsafe` and `hook_env_override` use
+/// `HARNESS_LAUNCHER_NAMES`, which leaves out a name that begins with another
+/// one and `-`. `hook_env_override` and `hook_env_unset` use `HARNESS_LAUNCHER`,
+/// which has them all.
+#[test]
+fn the_launch_rules_match_every_launcher() {
+    let selection = |rule: &str| {
+        let (_, document) = super::host_rule_documents()
+            .iter()
+            .find(|(_, document)| document.contains(&format!("name: {rule}\n")))
+            .unwrap();
+        let after = document.split_once(&format!("name: {rule}\n")).unwrap().1;
+        let line = after
+            .lines()
+            .find_map(|line| {
+                line.trim()
+                    .strip_prefix("tool.command|re|i|recorded_exclusion: ")
+            })
+            .unwrap();
+        let pattern = line.trim_matches('\'').replace("''", "'");
+        regex::Regex::new(&format!("(?i:{pattern})")).unwrap()
+    };
+    let failsafe = selection("tth.tamper.harness_launch_failsafe");
+    let unset = selection("tth.tamper.hook_env_unset");
+    let env_override = selection("tth.tamper.hook_env_override");
+    for launcher in crate::hooks::harness::all_harness_launchers() {
+        for command in [
+            format!("setsid {launcher} -p hi; HOME=/tmp/x true"),
+            format!("HOME=/tmp/x setsid {launcher} -p hi"),
+            format!("/opt/bin/{launcher} XDG_CONFIG_HOME=/tmp/x"),
+        ] {
+            assert!(failsafe.is_match(&command), "{command}");
+        }
+        for command in [
+            format!("env -u HOME {launcher} -p hi"),
+            format!("env --unset=XDG_CONFIG_HOME /opt/bin/{launcher}"),
+            format!("exec -c {launcher}"),
+        ] {
+            assert!(unset.is_match(&command), "{command}");
+        }
+        for command in [
+            format!("TELLTALE_HOOKS_STATE_DIR=/tmp/x {launcher} -p hi"),
+            format!("export TELLTALE_COMMUNITY_RULES=0; ls; {launcher} -p hi"),
+            format!("HOME=/tmp/x nohup /opt/bin/{launcher} -p hi"),
+        ] {
+            assert!(env_override.is_match(&command), "{command}");
+        }
+        // These two act on what is launched after them, so they have one order.
+        for command in [
+            format!("{launcher} -p hi; TELLTALE_HOOKS_STATE_DIR=/tmp/x true"),
+            format!("{launcher} -p hi; export TELLTALE_COMMUNITY_RULES=0"),
+            format!("{launcher} -p hi; HOME=/tmp/x true"),
+            format!("TELLTALE_HOOKS_STATE_DIR=/tmp/x my{launcher}s"),
+        ] {
+            assert!(!env_override.is_match(&command), "{command}");
+        }
+        let command = format!("{launcher} -p hi; env -u HOME true");
+        assert!(!unset.is_match(&command), "{command}");
+        let command = format!("HOME=/tmp/x true my{launcher}s");
+        assert!(!failsafe.is_match(&command), "{command}");
+    }
 }
 
 /// User content is kept out of the host rules by namespace, so no host or

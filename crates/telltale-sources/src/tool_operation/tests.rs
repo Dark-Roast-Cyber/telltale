@@ -1,5 +1,6 @@
 use super::*;
 
+mod experimental_tables;
 mod hook_journal;
 mod own_text;
 fn tool(name: &str, arguments: serde_json::Value) -> ToolObservation {
@@ -446,6 +447,9 @@ fn every_formerly_shared_declaration_holds_for_every_table() {
             let declared = argument_text(own, Some(name), ValueBounds::Replace);
             let mut actual: Vec<&str> = declared.keys().iter().map(String::as_str).collect();
             let mut keys = keys.to_vec();
+            // Cursor's own row adds the key its transcripts use.
+            let own_key = (*client, *name) == (ClientId::Cursor, "Write");
+            keys.extend(own_key.then_some("contents"));
             actual.sort_unstable();
             keys.sort_unstable();
             let strict = *strict && *client == ClientId::OpenCode;

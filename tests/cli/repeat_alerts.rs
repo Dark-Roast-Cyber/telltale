@@ -34,7 +34,7 @@ impl Store {
     }
 }
 
-fn new_detections(h: &Harness, client: &str, extra: &[&str]) -> Vec<Vec<String>> {
+pub(super) fn new_detections(h: &Harness, client: &str, extra: &[&str]) -> Vec<Vec<String>> {
     let seen = fs::read_to_string(&h.log).map_or(0, |log| log.lines().count());
     let output = h.scan_client(client, extra);
     assert!(output.status.success(), "{output:?}");

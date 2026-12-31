@@ -82,15 +82,17 @@ found, whatever the source.
 | VS Code Copilot agent mode | — | M3 | Command hook (Copilot harness) | done | todo | todo | todo | todo | todo | — | Capture; compare with Copilot CLI |
 | GitHub Copilot app | — | — | Command hook (Copilot harness) | wip | todo | todo | todo | todo | todo | — | Whether it reads the user hook folder; compare with Copilot CLI |
 | Claude Code desktop app and IDE extensions | — | — | Command hook (Claude Code harness) | done | todo | todo | todo | todo | todo | — | Observe-mode run in the Desktop app and VS Code; workspace trust |
+| Claude Cowork | — | — | Command hook (Claude Code harness); delivery unproven | done | todo | todo | todo | todo | todo | — | Whether hooks in managed settings or a plugin reach a session, on the host and in its virtual machine |
 | Codex desktop app and IDE extension | — | — | Command hook (Codex harness) | wip | todo | todo | todo | todo | todo | — | Whether they load the hooks under `CODEX_HOME` and how the app trusts them; then an observe-mode run |
-| Cursor | `cursor` | M4 | Command hook | done | todo | todo | todo | todo | todo | — | Contract page and capture |
+| Cursor | `cursor` | M4 | Command hook | done | done | todo | done | todo | wip | `cursor-agent` 2026.08.04 (code; synthetic payloads) | Capture; control/deny run |
 | Gemini CLI | `gemini` | M4 | Command hook | done | todo | todo | todo | todo | todo | 0.66.0 (survey) | Capture; settle exit-code behavior |
 | Factory Droid | `droid` | M3 | Command hook, Claude-shaped | done | todo | todo | todo | todo | todo | — | Capture |
 | Qwen Code | `qwen` | M3 | Command hook, Claude-shaped | done | todo | todo | todo | todo | todo | — | Capture |
 | Cline | `cline` | M4 | Command hook (file hooks) | done | todo | todo | todo | todo | todo | — | Capture extension and CLI payloads |
 | Pi | `pi` | M5 | In-process extension | done | done | todo | done | todo | wip | 1.7.0 (source; synthetic payloads) | Capture; control/deny run with the forwarding extension |
 | Goose | `goose` | — | Command hook, Claude-shaped | done | todo | todo | todo | todo | todo | — | Capture |
-| Antigravity | `antigravity`, `antigravity-cli`, `antigravity-extension` | M4 | Command hook | done | todo | todo | todo | todo | todo | — | Capture |
+| Antigravity CLI | `antigravity-cli` | M4 | Command hook | done | done | done | done | done | done | 1.5.30 | Experimental: print mode on Linux only; interactive, macOS and Windows runs; real-model run separately authorized |
+| Antigravity app and IDE | `antigravity`, `antigravity-extension` | M4 | Command hook (Antigravity CLI adapter) | done | wip | todo | wip | todo | wip | — | Capture and a control/deny run; which app version honors every deny |
 | Crush | `crush` | — | Command hook, Claude-shaped | done | todo | todo | todo | todo | todo | — | On demand |
 | Kiro | `kiro` | — | Command hook, Claude-shaped (CLI V3) | done | todo | todo | todo | todo | todo | — | On demand |
 | Junie CLI | `junie` | — | Command hook, Claude-shaped | done | todo | todo | todo | todo | todo | — | On demand |
@@ -232,25 +234,18 @@ harness does when the hook crashes or times out.
 
 ### Cursor
 
-Checked 2026-11-17.
+Checked 2026-12-30 in the code of `cursor-agent` 2026.08.04-aaa8809 (**Src**)
+and the vendor's pages (**Docs**). The [contract page](harnesses/cursor.md) is
+the authority.
 
 - Links: [hooks](https://cursor.com/docs/hooks),
   [third-party hooks](https://cursor.com/docs/reference/third-party-hooks),
   [CLI changelog](https://cursor.com/docs/cli/changelog),
   [1.7 release](https://cursor.com/changelog/1-7) (hooks introduced, 2025-09-29).
-- Paths: `~/.cursor/hooks.json`; `<project>/.cursor/hooks.json`; managed
-  `/etc/cursor/hooks.json`, macOS `/Library/Application Support/Cursor/`,
-  Windows `C:\ProgramData\Cursor\`; team dashboard.
-- Pre-execution events: `preToolUse`, `beforeShellExecution`,
-  `beforeMCPExecution`, `beforeReadFile`, `beforeSubmitPrompt`.
-- Decisions: allow, deny, ask on shell and MCP events; `preToolUse` deny only.
-  Exit 2 denies.
-- Failure default: open; `failClosed: true` per script.
-- Payload: `conversation_id`, `generation_id`, `transcript_path`,
-  `workspace_roots`. Shell tool is named `Shell`.
-- Notes: also loads hooks from Claude Code settings files by default, mapping
-  event and tool names. CLI event coverage has no official table (**3P**:
-  staff forum replies).
+- Status: adapter `cursor`, experimental. No capture and no real run; the
+  payload fixtures are synthetic.
+- Cursor also runs the hooks in Claude Code's settings files, with its own
+  payloads: install one of the two.
 
 ### Gemini CLI
 
@@ -274,20 +269,19 @@ Checked 2026-11-17.
 
 ### Antigravity (CLI, IDE, app)
 
-Checked 2026-11-17.
+Checked 2026-12-30. The [contract page](harnesses/antigravity.md) is the
+authority.
 
-- Links: [hooks](https://antigravity.google/docs/hooks),
-  [plugins](https://antigravity.google/docs/build-plugins.md).
-- Paths: `.agents/hooks.json`; `~/.gemini/config/hooks.json`; plugin
-  `hooks.json`. No managed hook path documented.
-- Pre-execution events: `PreToolUse`, `PreInvocation`.
-- Decisions: `allow`, `auto_approve`, `deny`, `ask`, `force_ask`,
-  `deny_unless_prior_grant`, on stdout only. A non-zero exit is logged and
-  ignored.
-- Failure default: open; default timeout 30 s.
-- Payload: camelCase; `conversationId`, `transcriptPath`, `workspacePaths`,
-  `toolCall.name`, `toolCall.args`.
-- Notes: does not read other harnesses' settings for hooks.
+- Links: [hooks](https://antigravity.google/docs/hooks.md),
+  [plugins](https://antigravity.google/docs/build-plugins.md),
+  [changelog](https://antigravity.google/docs/changelog.md),
+  [CLI releases](https://github.com/google-antigravity/antigravity-cli/releases).
+- Status: adapter `antigravity`, experimental. CLI: **Capture** at 1.5.26 and
+  1.5.30 and **E2E** at both, print mode, scripted model, Linux
+  ([report](e2e/2026-12-30-antigravity-cli-1.5.30.md)). App and IDE:
+  **Docs/Src** only.
+- **Docs/Src, 2026-12-30:** no managed hook path is documented. Hooks are not
+  read from other harnesses' settings.
 
 ### Qwen Code
 
@@ -609,6 +603,13 @@ so the wrapped agent's hooks apply; Hindsight, a
 runner whose [plugins](https://lmstudio.ai/docs/typescript/plugins) add tools;
 and Unsloth, [model training and inference](https://github.com/unslothai/unsloth).
 
+Also not a harness: NVIDIA OpenShell, a
+[sandbox runtime](https://github.com/NVIDIA/OpenShell/tree/v0.1.7) that runs
+other agents (**Docs/Src**, v0.1.7, 2026-12-30). It has no hook for an agent's
+tool calls: its supervisor middleware sees HTTP and WebSocket traffic, and its
+gateway interceptors see control-plane writes. The wrapped agent's hooks apply;
+see [what they need there](README.md#inside-openshell-experimental).
+
 Aider's hook status and Roo Code's lifecycle status lack primary citations
 in this survey; neither is a verified negative.
 
@@ -721,3 +722,9 @@ harness's entry.
 - 2026-12-19: the hooks runtime takes its environment, diagnostics and process exit from the CLI, and `hooks` is no longer a default feature of `telltale-core`. Synthetic tests only; no harness stage changed.
 - 2026-12-19: the CLI also owns the hooks temporary directory (an unset or relative one fails closed), the evaluator's Unix termination cleanup, the Windows working-directory change and the impersonation abort. Synthetic Linux tests and a Windows `cargo check`/clippy of the library only; no harness stage changed.
 - 2026-12-24: a call that was stopped, failed or was not reported as finished no longer uses up the first step of a chain; repeated tries add the chain to the rolling and lifetime risk once. Synthetic Linux tests only; no harness stage changed.
+- 2026-12-30: recorded OpenShell as a sandbox runtime, not a harness, and what an agent's hooks need inside it. Read from OpenShell v0.1.7 source and documentation; nothing was run in a sandbox and no harness stage changed.
+- 2026-12-30: added Claude Cowork. The Claude desktop app 20.10192.1 (Bin, macOS) starts Claude Code with a configuration directory per session, so hooks in `~/.claude/settings.json` are not loaded. Its code points to managed settings on the host and to plugins as ways in; nothing was run.
+- 2026-12-30: Cursor has a contract page and an experimental adapter, written from the code of `cursor-agent` 2026.08.04 (Contract and Adapter done, Documented wip). Synthetic Linux tests only; Capture and E2E stay `todo`.
+- 2026-12-30: at the `claude-code` entry point a payload is Cursor's only when it names its event in Cursor's spelling; one that names `PreToolUse`, or is cut short before any event name, keeps Claude Code's answer. Synthetic tests only; Cursor's stages are unchanged.
+- 2026-12-30: Antigravity gained an experimental Hooks adapter (`antigravity`). `antigravity-cli-e2e.py` runs the real CLI against a scripted Gemini API model (`mock-gemini.py`), with no Google account. At CLI 1.5.30 it passed 23 of 23 scenarios (E2E; Linux x86-64, print mode): a permitted control and its denied twin joined to one call, a subagent, `--dangerously-skip-permissions`, a refused write to the hook file, and the fail-open cases. At CLI 1.5.26 the 15 stub scenarios gave the same results, and the deny the changelog says some tools ignored before 1.5.27 was honored on all 18 offered tools. The CLI and the app with the IDE now have separate rows: nothing has been run in the app.
+- 2026-12-30: Antigravity after its review. An MCP call through `call_mcp_tool` is evaluated as the tool it reaches, the rules cover the removal of `~/.gemini` and `~/.gemini/config` and match a `hooks.json` only where it is loaded, and `antigravity` is no launcher. All 26 scenarios of `antigravity-cli-e2e.py` passed at CLI 1.5.26, Telltale's hook included (E2E; Linux x86-64, print mode, scripted model); the three new ones cover the MCP call, parallel calls and argument keys the CLI does not declare. The app is unchanged: nothing captured.

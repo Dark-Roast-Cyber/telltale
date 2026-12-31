@@ -21,6 +21,17 @@ pub enum SourcePattern {
     ExactFile(&'static str),
     /// An exact file name directly inside each immediate child directory.
     NestedFile(&'static str),
+    /// A file at exactly this `/`-separated path inside each immediate child
+    /// directory. Nothing else in a child is listed, and no link is followed.
+    NestedPath(&'static str),
+    /// Every file with `extension`, at any depth, below each directory whose
+    /// path in the store is one of `directories`. Such a path is `/`-separated,
+    /// and a `*` part stands for any one directory name. No other directory is
+    /// listed than those on the way, and no link is followed.
+    ExtensionBelow {
+        directories: &'static [&'static str],
+        extension: &'static str,
+    },
     FileNameContains(&'static str),
     /// A file name that contains `contains`, except the files the harness keeps
     /// beside its sources in a form the source's reader does not read: names
@@ -52,6 +63,10 @@ pub(crate) fn has_hex32_after(name: &str, markers: &[&str]) -> bool {
 /// default location; an explicit root never does. A value that is still
 /// relative after home expansion is ignored: it resolves against the harness's
 /// working directory, which discovery cannot know.
+///
+/// `APPDATA` and `LOCALAPPDATA` are no relocations but directories of Windows: a
+/// source that names one has a place in it on Windows alone. Below an explicit
+/// root, or unset, each is where Windows has it in a home directory.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct Relocation {
     pub variable: &'static str,
