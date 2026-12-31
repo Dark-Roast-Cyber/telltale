@@ -1197,13 +1197,11 @@ struct ActionView {
     /// Offsets of the pipes between command stages in the `command` field, by
     /// the shell reader and by a plain reading of the same text.
     pipes: [Vec<usize>; 2],
-    /// The `command` field as a shell leaves its words, then each command inside it
-    /// the same way, when that differs. Rules over the whole field also match this,
-    /// but it is no field: redaction relies on the quotes it lacks, so evidence never
-    /// shows it.
-    unquoted_command: String,
+    /// What rules over a whole command read as one, in order: the `command` field, or
+    /// each command in it of a call that holds several.
+    parts: Vec<CommandPart>,
     /// Where the commands inside the `command` field are, by byte range: what
-    /// `unquoted_command` reads on their own after the field.
+    /// [`CommandPart::unquoted`] reads on their own after the part.
     inner_commands: Vec<(usize, usize)>,
     /// The `command` field with its comments blank at the same offsets, when it
     /// has any. Rules over the whole field also match this, so a comment cannot
@@ -1252,6 +1250,18 @@ struct ActionView {
     /// before declarations existed. A declaration changes it only for a call that
     /// [`holds_unread_calls`].
     replay_basis: Option<Box<ReplayBasis>>,
+}
+
+/// A command in the `command` field that the call runs by itself.
+#[derive(Default)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+struct CommandPart {
+    /// Where it stands in the field.
+    range: Range<usize>,
+    /// It as a shell leaves its words, then each command inside it the same way, when
+    /// that differs. Rules over the whole command also match this, but it is no field:
+    /// redaction relies on the quotes it lacks, so evidence never shows it.
+    unquoted: String,
 }
 
 /// What the replay identity reads of a call.
@@ -1318,20 +1328,19 @@ impl ActionView {
             &self.uncommented_command
         }
     }
-    /// The command with its quotes read away, as one text and then each command
-    /// inside it on its own, each with the offset of every byte in the command.
+    /// A part with its quotes read away, as one text and then each command
+    /// inside it on its own, each with the offset of every byte in the part.
     /// A reading equal to what it reads adds nothing and is left out.
     fn quote_free_readings(
         &self,
+        part: &CommandPart,
         budget: &mut RetentionBudget,
     ) -> Result<Vec<(String, Vec<u32>)>, ProcessingError> {
         let code = self.command_code();
         let mut readings = Vec::new();
-        if code.is_empty() {
-            return Ok(readings);
-        }
-        for (start, end) in
-            std::iter::once((0, code.len())).chain(self.inner_commands.iter().copied())
+        let whole = (part.range.start, part.range.end);
+        for (start, end) in std::iter::once(whole)
+            .chain(spans_in(&self.inner_commands, &part.range).iter().copied())
         {
             let Some(piece) = code.get(start..end) else {
                 continue;
@@ -1341,7 +1350,7 @@ impl ActionView {
             if text == piece {
                 continue;
             }
-            let base = u32::try_from(start).unwrap_or(u32::MAX);
+            let base = u32::try_from(start - part.range.start).unwrap_or(u32::MAX);
             for at in &mut origin {
                 *at = at.saturating_add(base);
             }
@@ -1356,6 +1365,40 @@ impl ActionView {
             .chain(self.kind.map(|kind| ("tool_kind", kind.as_str())))
             .collect()
     }
+    /// The fields as rules read them, each with its offset in the field: where a call
+    /// holds several commands, each is a field of its own, also in `url`, which ends in
+    /// the command.
+    fn rule_fields(&self) -> Vec<(&'static str, &str, usize)> {
+        let mut fields = Vec::new();
+        for (field, text) in self.fields() {
+            if self.parts.len() < 2 || !matches!(field, "command" | "url") {
+                fields.push((field, text, 0));
+                continue;
+            }
+            let before = text.len() - self.text("command").len();
+            if before > 0 {
+                fields.push((field, &text[..before - 1], 0));
+            }
+            for CommandPart { range, .. } in &self.parts {
+                let (start, end) = (before + range.start, before + range.end);
+                fields.push((field, &text[start..end], start));
+            }
+        }
+        fields
+    }
+    /// The number of the part that holds the byte `at` of the `command` field.
+    fn part_at(&self, at: usize) -> Option<usize> {
+        self.parts
+            .partition_point(|part| part.range.start <= at)
+            .checked_sub(1)
+    }
+}
+
+/// Those of `spans`, which are in order, that stand in `range`.
+fn spans_in<'s>(spans: &'s [(usize, usize)], range: &Range<usize>) -> &'s [(usize, usize)] {
+    let from = spans.partition_point(|span| span.0 < range.start);
+    let to = spans.partition_point(|span| span.0 < range.end);
+    &spans[from..to]
 }
 fn string(value: &JsonValue) -> Option<&str> {
     if let JsonValue::String(v) = value {
@@ -1625,7 +1668,15 @@ fn read_view(
             out.lone_return = command
                 .match_indices('\r')
                 .any(|(at, _)| !command[at + 1..].starts_with('\n'));
-            let shell = super::shell_text::read(&command);
+            let held = tool.operation().filter(|_| declared);
+            let held = held.map_or(&[][..], tool_arguments::held_commands);
+            let (shell, parts) = if held.len() > 1 {
+                super::shell_text::read_each(held)
+            } else {
+                let shell = super::shell_text::read(&command);
+                let whole = 0..shell.command.len();
+                (shell, vec![whole])
+            };
             budget.charge(shell.work)?;
             out.put("authored_content", shell.authored);
             if shell.command != command {
@@ -1640,11 +1691,18 @@ fn read_view(
             // Comments are blank in the code, so this trims one off a stage's end.
             // The span holds in the command, which keeps its comments.
             budget.charge(shell.code.len())?;
+            let (mut statements, mut plain) = (Vec::new(), Vec::new());
+            for Range { start, end } in parts.iter().cloned() {
+                let code = &shell.code[start..end];
+                let spans = statement_spans(code).into_iter();
+                statements.extend(spans.map(|span| start + span.start..start + span.end));
+                plain.extend(plain_pipes(code).into_iter().map(|pipe| start + pipe));
+            }
             let spans = shell
                 .stages
                 .iter()
                 .cloned()
-                .chain(statement_spans(&shell.code))
+                .chain(statements.iter().cloned())
                 .map(|span| trimmed(&shell.code, span))
                 .filter(|span| !span.is_empty())
                 .map(|span| (span.start, span.end))
@@ -1659,7 +1717,7 @@ fn read_view(
                 .map(|span| (span.start, span.end))
                 .filter(|span| !spans.contains(span))
                 .collect::<BTreeSet<_>>();
-            out.pipes = [shell.pipes, plain_pipes(&shell.code)];
+            out.pipes = [shell.pipes, plain];
             out.unrun = shell.unrun;
             let last_pipe = out.pipes.iter().flatten().max().copied();
             let every_span = spans.union(&inner).copied().collect::<Vec<_>>();
@@ -1668,7 +1726,7 @@ fn read_view(
             let mut opened = BTreeSet::new();
             // A call's identity holds the plain split of what it recorded, as written.
             // The reader's own stages and a word's other reading only find more in it.
-            let split = statement_spans(&shell.code)
+            let split = statements
                 .into_iter()
                 .map(|span| trimmed(&shell.code, span))
                 .map(|span| (span.start, span.end))
@@ -1779,14 +1837,19 @@ fn read_view(
                 out.uncommented_command.clone_from(&shell.code);
             }
             out.inner_commands = inner.iter().copied().collect();
-            let mut unquoted = super::shell_text::unquoted(&shell.code);
-            for (start, end) in &inner {
-                unquoted.push('\n');
-                unquoted.push_str(&super::shell_text::unquoted(&shell.code[*start..*end]));
-            }
-            if unquoted != shell.code {
-                budget.charge(unquoted.len())?;
-                out.unquoted_command = unquoted;
+            for range in parts.into_iter().filter(|part| !part.is_empty()) {
+                let code = &shell.code[range.clone()];
+                let mut unquoted = super::shell_text::unquoted(code);
+                for (start, end) in spans_in(&out.inner_commands, &range) {
+                    unquoted.push('\n');
+                    unquoted.push_str(&super::shell_text::unquoted(&shell.code[*start..*end]));
+                }
+                if unquoted == code {
+                    unquoted.clear();
+                } else {
+                    budget.charge(unquoted.len())?;
+                }
+                out.parts.push(CommandPart { range, unquoted });
             }
             // Command parameters, never interpreter code or quoted prose, are paths.
             let commands = std::mem::take(&mut out.commands);
@@ -2668,11 +2731,13 @@ type NativeField<'a> = (&'static str, &'a str, usize, Option<Range<usize>>);
 /// The command that holds stage `index`, from the stage's start. A stage can end
 /// before its command does: an argv array joined into text, or a lone carriage
 /// return that the reader ends a line at but a POSIX shell keeps in a word, runs
-/// the read to the command's end.
+/// the read to the command's end, never into another command of the call.
 fn command_extent(view: &ActionView, index: usize) -> Range<usize> {
     let span = view.stage_spans[index].clone();
     if view.argv || view.lone_return {
-        span.start..view.text("command").len()
+        let part = view.part_at(span.start);
+        let end = part.map_or(span.end, |part| view.parts[part].range.end);
+        span.start..end
     } else {
         span
     }
@@ -2769,31 +2834,43 @@ fn native_fields<'a>(
         }
         return Ok(selected);
     }
-    let fields = view.fields();
+    if matches!(id, "execution.shell" | "install.package_manager") {
+        if view.text("command").is_empty() {
+            return Ok(selected);
+        }
+        charge_commands(&view.commands, budget)?;
+        let counts = if id == "execution.shell" {
+            shell_stage
+        } else {
+            package_stage
+        };
+        // The first in each command that a rule reads as one.
+        let mut last = None;
+        for (tokens, stage) in view.commands.iter().zip(&view.stage_spans) {
+            let part = view.part_at(stage.start);
+            if last != part && counts(tokens) {
+                last = part;
+                let command = part.map_or(0..0, |part| view.parts[part].range.clone());
+                let counted = stage.start - command.start..stage.end - command.start;
+                let text = &view.text("command")[command.clone()];
+                selected.push(("command", text, command.start, Some(counted)));
+            }
+        }
+        return Ok(selected);
+    }
+    // The file an opened command names, looked for once in the whole field.
+    let mut in_command = None;
     let action = |name: &str| {
         matches!(
             name,
             "command" | "file_path" | "url" | "arguments" | "written_path"
         )
     };
-    for (field, text) in fields {
+    for (field, text, offset) in view.rule_fields() {
         // `Some(counted)` selects the field; `counted` is the occurrence a
         // predicate over one stage, token or reference counted.
         let whole = |matches: bool| matches.then_some(None);
         let selection = match id {
-            "execution.shell" | "install.package_manager" if field == "command" => {
-                charge_commands(&view.commands, budget)?;
-                let counts = if id == "execution.shell" {
-                    shell_stage
-                } else {
-                    package_stage
-                };
-                view.commands
-                    .iter()
-                    .position(|tokens| counts(tokens))
-                    .map(|stage| Some(view.stage_spans[stage].clone()))
-            }
-            "execution.shell" | "install.package_manager" => None,
             "secret.private_key.read" => {
                 let key = |path: &str, budget: &mut RetentionBudget| {
                     // `if=id_rsa`, `--include=id_rsa`.
@@ -2821,7 +2898,14 @@ fn native_fields<'a>(
                     .map(Some)
                 } else if field == "command" {
                     let files = [&view.opened, &view.copied];
-                    opened_in_command(view, &files, native, budget, key)?.map(Some)
+                    let path = match in_command.take() {
+                        Some(path) => path,
+                        None => opened_in_command(view, &files, native, budget, key)?,
+                    };
+                    let part = offset..offset + text.len();
+                    let here = path.clone().filter(|path| part.contains(&path.start));
+                    in_command = Some(path);
+                    here.map(|path| Some(path.start - offset..path.end - offset))
                 } else if field == "tool_result" {
                     find(&native.private_key_block, text, budget)?.map(Some)
                 } else {
@@ -2855,7 +2939,7 @@ fn native_fields<'a>(
             _ => whole(true),
         };
         if let Some(counted) = selection {
-            selected.push((field, text, 0, counted));
+            selected.push((field, text, offset, counted));
         }
     }
     Ok(selected)
@@ -3804,20 +3888,23 @@ impl<'a> ActionEvaluator<'a> {
         // What a rule with `recorded_exclusion` scope also selects from, read once
         // for the observation. Native rules can use the same scope when their
         // field is the whole recorded command.
-        let quote_free = if compiled
+        let reads_quote_free = compiled
             .iter()
-            .any(|rule| rule.matcher.reads_quote_free_text())
-        {
-            view.quote_free_readings(budget)?
-        } else {
-            Vec::new()
-        };
-        let readings: Vec<telltale_rules::QuoteReading<'_>> = quote_free
+            .any(|rule| rule.matcher.reads_quote_free_text());
+        let mut quote_free = Vec::new();
+        for part in view.parts.iter().filter(|_| reads_quote_free) {
+            quote_free.push(view.quote_free_readings(part, budget)?);
+        }
+        let readings: Vec<Vec<telltale_rules::QuoteReading<'_>>> = view
+            .parts
             .iter()
-            .map(|(text, origin)| telltale_rules::QuoteReading {
-                raw: view.command_code(),
-                text,
-                origin,
+            .zip(&quote_free)
+            .map(|(part, readings)| {
+                let raw = &view.command_code()[part.range.clone()];
+                let readings = readings.iter();
+                readings
+                    .map(|(text, origin)| telltale_rules::QuoteReading { raw, text, origin })
+                    .collect()
             })
             .collect();
         for (rule, compiled) in export.rules().iter().zip(compiled) {
@@ -3829,19 +3916,34 @@ impl<'a> ActionEvaluator<'a> {
             let mut fields = if compiled.native {
                 native_fields(&rule.id, view, &action_rules.native, budget)?
             } else {
-                view.fields()
+                view.rule_fields()
                     .into_iter()
-                    .map(|(field, text)| (field, text, 0, None))
+                    .map(|(field, text, offset)| (field, text, offset, None))
                     .collect()
             };
-            let reads_whole_command = fields.iter().any(|(_, text, _, counted)| {
-                counted.is_none() && std::ptr::eq(*text, view.text("command"))
-            });
-            if reads_whole_command {
+            // The commands of which a field here is the whole.
+            let mut whole = Vec::new();
+            for (field, text, offset, counted) in &fields {
+                if *field == "command"
+                    && counted.is_none()
+                    && let Some(part) = view.part_at(*offset)
+                    && view.parts[part].range == (*offset..offset + text.len())
+                    && whole.last() != Some(&part)
+                {
+                    whole.push(part);
+                }
+            }
+            if !whole.is_empty() {
                 // Comments are blank here at their own offsets, so a hit keeps its
                 // place, and their text can neither veto the rule nor merge segments.
                 if !view.uncommented_command.is_empty() {
-                    fields.push(("command", &view.uncommented_command, 0, None));
+                    for part in &whole {
+                        let CommandPart { range, .. } = &view.parts[*part];
+                        let code = &view.uncommented_command[range.clone()];
+                        if view.parts.len() < 2 || code != &view.text("command")[range.clone()] {
+                            fields.push(("command", code, range.start, None));
+                        }
+                    }
                 }
                 // Quote removal would split on the separators a segment rule's
                 // quotes keep in one word, and drop the quotes an exclusion
@@ -3856,8 +3958,12 @@ impl<'a> ActionEvaluator<'a> {
                             | telltale_rules::MatchScope::RecordedExclusion
                     )
                 });
-                if !segmented && !view.unquoted_command.is_empty() {
-                    fields.push(("command", &view.unquoted_command, 0, None));
+                if !segmented {
+                    for CommandPart { range, unquoted } in whole.iter().map(|at| &view.parts[*at]) {
+                        if !unquoted.is_empty() {
+                            fields.push(("command", unquoted, range.start, None));
+                        }
+                    }
                 }
             }
             // Native profiles are canonical interpretation of bundled predicates;
@@ -3881,9 +3987,12 @@ impl<'a> ActionEvaluator<'a> {
             let mut candidate = None;
             // One field after the other: only the first that counts is used, and a
             // command can give one from each of its stages to its end.
-            for field in mapped.chunks(1) {
+            for (field, (name, _, offset, _)) in mapped.chunks(1).zip(&fields) {
+                let part = view.part_at(*offset).filter(|_| *name == "command");
+                let readings = part.and_then(|part| readings.get(part));
+                let readings = readings.map_or(&[][..], Vec::as_slice);
                 let matched =
-                    matcher.try_matching_spans_reading(field, &readings, &mut |bytes| {
+                    matcher.try_matching_spans_reading(field, readings, &mut |bytes| {
                         budget.charge(bytes)
                     })?;
                 let Some((name, value, hit)) = matched.into_iter().next() else {
@@ -3934,7 +4043,9 @@ impl<'a> ActionEvaluator<'a> {
                     }
                 };
                 // A hit in the unquoted reading has no position in the recorded text.
-                let hit = hit.filter(|_| !std::ptr::eq(text, view.unquoted_command.as_str()));
+                let part = view.part_at(offset).map(|part| &view.parts[part]);
+                let hit =
+                    hit.filter(|_| !part.is_some_and(|part| std::ptr::eq(text, &*part.unquoted)));
                 candidate = Some((field, hit.map(|hit| offset + hit.start..offset + hit.end)));
                 break;
             }

@@ -2213,12 +2213,10 @@ fn wrapped_commands(observation: &CanonicalObservationV2) -> impl Iterator<Item 
         ObservationBody::Tool(tool) => tool.operation(),
         _ => None,
     };
-    let operation = operation.filter(|operation| {
-        operation.replaces_command() && !observation.facets().contains_key("command.text")
-    });
+    let operation = operation.filter(|_| !observation.facets().contains_key("command.text"));
     let commands = operation
         .into_iter()
-        .flat_map(|operation| operation.commands());
+        .flat_map(tool_arguments::held_commands);
     commands.map(String::as_str)
 }
 
