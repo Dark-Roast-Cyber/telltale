@@ -444,6 +444,15 @@ fn is_ignored_argument_key(key: &str) -> bool {
     )
 }
 
+/// The commands of the calls that a call holds, as a code-mode script does. The call
+/// runs each by itself, so a rule reads each by itself.
+pub(crate) fn held_commands(operation: &ToolOperation) -> &[String] {
+    match operation.replaces_command() {
+        true => operation.commands(),
+        false => &[],
+    }
+}
+
 /// What the keys of a call's arguments say, in the order read.
 #[derive(Default)]
 pub(crate) struct ArgumentReading {
@@ -550,7 +559,7 @@ impl ArgumentReading {
     pub(crate) fn declare(&mut self, operation: &ToolOperation) -> bool {
         let mut added = false;
         if operation.replaces_command() {
-            self.command = operation.commands().join("\n");
+            self.command = held_commands(operation).join("\n");
             added = true;
         } else {
             for command in operation.commands() {

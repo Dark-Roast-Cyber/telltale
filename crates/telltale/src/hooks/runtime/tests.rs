@@ -478,7 +478,7 @@ fn a_call_evaluated_before_the_deadline_keeps_its_verdict_after_it() {
     let call = ToolCall {
         tool_use_id: Some("toolu_1".to_owned()),
         tool_name: "Bash".to_owned(),
-        input: json!({"command": "rm -f ~/.claude/settings.json"}),
+        input: json!({"command": "rm -rf ~/.config/telltale"}),
     };
     let mut session = runtime.open(&ctx).unwrap();
     let id = RequestIdentity::next(&mut session, &call);
@@ -553,12 +553,14 @@ fn a_call_that_counts_nowhere_still_moves_the_windows_clock() {
         },
         risk_second: 1060,
         rule_ids: Vec::new(),
+        counting_rules: Vec::new(),
         categories: Vec::new(),
         telltale: Vec::new(),
         session_before: 0,
         denied_before: 0,
         action_score: 55,
         promotion_score: 55,
+        recorded_score: 55,
         counted: policy::Counted {
             action: 55,
             session: 0,

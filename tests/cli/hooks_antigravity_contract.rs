@@ -47,7 +47,10 @@ fn telltale(root: &Path, args: &[&str], stdin: &[u8]) -> (Option<i32>, String, S
 
 /// Stdout of one hook run in an enforcing configuration; it always exits 0.
 fn hook(root: &Path, payload: &Value) -> String {
-    let config = common::config_root(root, "hooks:\n  mode: enforce\n");
+    let config = common::config_root(
+        root,
+        "hooks:\n  mode: enforce\n  harness_protection: strict\n",
+    );
     let args = ["hook", "--config-dir", config.to_str().unwrap()];
     let (code, stdout, stderr) = telltale(root, &args, payload.to_string().as_bytes());
     assert_eq!(code, Some(0), "{stderr}");

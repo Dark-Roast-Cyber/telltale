@@ -37,7 +37,7 @@ impl Install {
             std::fs::create_dir_all(&settings).unwrap();
             std::fs::write(
                 settings.join("hooks.yaml"),
-                format!("version: 1\nhooks:\n  mode: {mode}\n"),
+                format!("version: 1\nhooks:\n  mode: {mode}\n  harness_protection: strict\n"),
             )
             .unwrap();
         }

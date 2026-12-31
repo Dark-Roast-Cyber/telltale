@@ -131,10 +131,10 @@ pub(super) fn remember_enforcing(state_dir: &Path, harness: Harness, enforcing: 
     if let Err(error) = changed
         && enforcing != std::fs::symlink_metadata(&mark).is_ok()
     {
-        eprintln!(
+        super::diagnose(format_args!(
             "telltale hooks: cannot record whether tool calls are enforced: {:?}",
             error.kind()
-        );
+        ));
     }
 }
 

@@ -807,8 +807,8 @@ mod hooks_section {
 
     use serde::Deserialize;
     use telltale_core::hooks::config::{
-        AskRoute, CommandWindow, Config, EvaluatorSettings, GrantCover, Grants, Mode, OnError,
-        ReasonDetail, Thresholds, TimeWindow, Window,
+        AskRoute, CommandWindow, Config, EvaluatorSettings, GrantCover, Grants, HarnessProtection,
+        Mode, OnError, ReasonDetail, Thresholds, TimeWindow, Window,
     };
 
     use super::{
@@ -833,6 +833,7 @@ mod hooks_section {
         #[serde(default)]
         telemetry: LogRotationSection,
         self_protection_rules: Option<bool>,
+        harness_protection: Option<HarnessProtection>,
         #[serde(default)]
         tamper_prevention: TamperPreventionSection,
         #[serde(default)]
@@ -925,6 +926,9 @@ mod hooks_section {
                 key self_protection_rules;
             pub(crate) tamper_prevention_enabled: bool = config.rules.tamper_prevention,
                 key tamper_prevention.enabled;
+            // Unset, it follows tamper prevention: `apply_environment`.
+            pub(crate) harness_protection: HarnessProtection =
+                config.rules.harness_protection(), key harness_protection;
             pub(crate) test_signatures_enabled: bool = config.rules.test_signatures,
                 key test_signatures.enabled;
             grants_enabled: bool = config.grants.enabled, key grants.enabled;
@@ -964,6 +968,11 @@ mod hooks_section {
             env: &dyn Fn(&str) -> Option<String>,
         ) -> Result<(), InvalidEnvironment> {
             self.telemetry_path_in_files = self.telemetry_path.value.clone();
+            if self.tamper_prevention_enabled.value
+                && matches!(self.harness_protection.origin, Origin::Default)
+            {
+                self.harness_protection = Setting::new(HarnessProtection::Strict);
+            }
             self.apply_environment_keys(env)
         }
 

@@ -18,6 +18,7 @@
     "hooks.evaluator.socket": {"default": null, "origin": "default", "source": null, "value": null},
     "hooks.grants.covers": {"default": "ask_and_deny", "origin": "default", "source": null, "value": "ask_and_deny"},
     "hooks.grants.enabled": {"default": false, "origin": "default", "source": null, "value": false},
+    "hooks.harness_protection": {"default": "monitor", "origin": "default", "source": null, "value": "monitor"},
     "hooks.mode": {"default": "observe", "origin": "default", "source": null, "value": "observe"},
     "hooks.on_error": {"default": "allow", "origin": "default", "source": null, "value": "allow"},
     "hooks.on_unevaluable": {"default": "ask", "origin": "default", "source": null, "value": "ask"},

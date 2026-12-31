@@ -775,6 +775,7 @@ fn a_socket_in_a_shared_directory_is_not_trusted() {
             telltale_core::hooks::harness::Harness::ClaudeCode,
             "fp",
             b"{}",
+            telltale_core::hooks::gate::Gate::Enforce,
             Duration::from_secs(1)
         ),
         telltale_core::hooks::evaluator::ClientOutcome::NotDelivered("evaluator_socket_untrusted")

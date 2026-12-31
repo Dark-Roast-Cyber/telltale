@@ -1026,7 +1026,9 @@ impl ToolKind {
 /// content the call authors, the keys whose text is replaced text, and whether
 /// the argument text of a call with no argument object is authored content.
 /// These roles, like the operands, are internal to detection: outside
-/// observation identity, replay identity, retained bytes and Event 3.0.
+/// observation identity, retained bytes and Event 3.0. They are outside replay
+/// identity too, except for a call that holds other calls ([`Self::replaces_command`])
+/// and whose arguments give detection no text without the declaration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolOperation {
     kind: ToolKind,

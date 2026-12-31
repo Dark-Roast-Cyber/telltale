@@ -423,7 +423,13 @@ second detector or an Event 3 conversion loop.
   leaves out of a session's total, so that repeats count once. The option changes the
   action findings and, with `process_chain`, the session's process-chain events: each
   repeat it reports is one more event with the full score of its rule. Other session events
-  and the session's rule score do not change. There is no custom process pack, process-rule YAML, baseline, general cursor, or event
+  and the session's rule score do not change.
+  `set_apart` names rules that a host records and does not act on. They match, score and
+  complete chains as before. `ActionFinding::remainder` then says what an action comes to
+  without them: its score, the repeated part of it, and the rules and chains left out. A
+  chain that such a rule completed is reported again, as a repeat, for a later action that
+  completes it without the rule, and the semantic identity depends on the names. An empty
+  set changes nothing. There is no custom process pack, process-rule YAML, baseline, general cursor, or event
   allowlist API; rule policy controls rule enablement, not event allowlisting.
 
 ### Bounded work
@@ -652,7 +658,8 @@ the floors.
 
 A record, an OpenCode message or a source over its canonical retention is read
 again with less of its calls' values, those of the largest records first: the
-long text of tools that no table lists, and then more where that is not enough.
+long text of tools that the client's table does not list, and then more where that
+is not enough.
 Each replacement is recorded and reported as a `BoundedUnit`, and only a record that
 still does not fit is quarantined (`unbounded_value`).
 
@@ -846,7 +853,7 @@ from every observation. A source within them is unchanged.
   code `evaluation_capacity_exceeded`, and `coverage()` is `Partial`. A few
   observations with costly text cannot use up what the others need: together they
   get at most half of the second allowance.
-- Long text of tools that no table lists: a source that holds arguments of such
+- Long text of tools that the client's table does not list: a source that holds arguments of such
   tools over 4 KiB and has no room to evaluate them is evaluated without them,
   and only that second reading is reported, so they cost no other call its
   evaluation. Each such call is a `BoundedUnit`: the rest of it was evaluated. An
@@ -1109,6 +1116,9 @@ Three scores exist and must stay distinct: native finding risk
   comment or a here-document. The profile notes below say when that is so. A
   `delivery_key` also holds `semantic_identity`, which every new profile changes, so
   this matters only to a host that compares replay identities itself.
+- It goes by the call as read without what the client's tool table declares, except for
+  a call that holds others and gives no text of its own, such as Codex's
+  `multi_tool_use.parallel`: there it covers the calls held, in their order.
 - Only what was read is compared. An action keeps its replay identity where part of
   the source was left out: older sessions past the limit, observations passed over, the
   unread end of a file, or rows outside a store window. A candidate there with the same
@@ -1762,9 +1772,10 @@ replaced before redaction. A tool argument string over 4 KiB is kept whole,
 up to 64 KiB for the call, where the client's tool table declares it as
 authored text: shell commands, patches, written and replaced file text,
 notebook and script source, and prompts and messages to other agents. So are the
-words of a completed Codex command. A tool no table lists, such as an MCP
-server's, has every string argument kept that way, since its argument names say
-nothing certain about what they hold. Any
+words of a completed Codex command. A tool the client's table does not list, such
+as a plugin's or an MCP server's, has every string argument kept that way, since
+its argument names say nothing certain about what they hold. That another client
+has a tool of that name changes nothing. Any
 other argument string over 4 KiB is replaced, also text nested inside an
 argument (OpenClaw's `edits` array). A tool result over 64 KiB of text is
 replaced; rules read [lines from both ends of it](rule-format.md#long-results).
@@ -2615,6 +2626,7 @@ Items behind optional features are classified in
 | `ActionCoordinate` | The action group's coordinate. |
 | `CanonicalActionFinding` | A native finding behind an action. |
 | `ActionContribution` | One contribution to the promotion score. |
+| `ActionRemainder` | What an action comes to without the rules a host set apart. |
 | `ActionEvidence` | One redacted evidence excerpt; see [evidence](#evidence). |
 | `ActionContextEntry` | One same-pass context neighbor. |
 | `ActionContextKind` | User message, assistant message or tool call. |

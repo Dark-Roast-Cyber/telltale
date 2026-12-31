@@ -137,7 +137,7 @@ fn write_settings(root: &Path, hooks: &str) {
     std::fs::create_dir_all(&settings).unwrap();
     std::fs::write(
         settings.join("hooks.yaml"),
-        format!("version: 1\nhooks:\n  mode: enforce\n{hooks}"),
+        format!("version: 1\nhooks:\n  mode: enforce\n  harness_protection: strict\n{hooks}"),
     )
     .unwrap();
 }

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::hooks_cli::{pre, run_in_roots, write_override, write_policy};
 use crate::hooks_common as common;
 
-const ENFORCE: &str = "hooks:\n  mode: enforce\n";
+const ENFORCE: &str = "hooks:\n  mode: enforce\n  harness_protection: strict\n";
 
 /// Sends a cloud credentials file to a paste host.
 const CREDENTIAL_UPLOAD: &str =
@@ -530,7 +530,7 @@ fn a_later_config_root_decides_a_setting_both_roots_set() {
     let dir = tempfile::tempdir().unwrap();
     let managed = common::config_root(
         &dir.path().join("managed"),
-        "hooks:\n  mode: enforce\n  reason_detail: minimal\n",
+        "hooks:\n  mode: enforce\n  harness_protection: strict\n  reason_detail: minimal\n",
     );
     let local = common::config_root(&dir.path().join("local"), "hooks:\n  reason_detail: full\n");
 

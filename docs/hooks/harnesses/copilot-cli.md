@@ -73,6 +73,17 @@ ledger. `--fail-closed` is accepted for symmetry and changes nothing: Copilot
 already blocks a call when a `preToolUse` hook crashes, exits non-zero or is
 missing, and nothing can make it block on a timeout.
 
+### What Telltale cannot control
+
+**Copilot blocks every tool call while the hook command cannot start, in
+detect-only mode too**, and no setting changes that (E2E). It happens when the
+`telltale` binary is uninstalled, moved, not executable or quoted wrongly while
+`telltale-hooks.json` still names it. So remove the hook file first and the
+binary last, and upgrade by replacing the binary at the same path in one step
+([upgrade](../README.md#upgrade-or-move-the-binary),
+[remove](../README.md#remove)). To unblock a machine, delete the hook file or
+put the binary back, then start a new session.
+
 Evidence levels follow [the capability matrix](../capability-matrix.md):
 E2E (real binary, canary checked), Capture, Docs, Src, Unknown.
 
@@ -220,6 +231,10 @@ denied or declined there is settled only at `SessionEnd`, as `unknown`. Install 
 Copilot hook file instead of relying on it.
 
 ### Self-protection paths
+
+By default these rules only record; what they stop is set by
+[`hooks.harness_protection`](../README.md#harness-protection). The verdicts below are those
+at `strict`.
 
 [`copilot-cli-self-protection.yaml`](../../../crates/telltale/src/hooks/rules/copilot-cli-self-protection.yaml)
 covers the files that change Copilot's hooks, in POSIX and Windows forms:

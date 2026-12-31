@@ -197,7 +197,7 @@ use telltale_sources::acquisition::{
 
 pub use telltale_detect::v2::{
     ActionContextEntry, ActionContextKind, ActionContribution, ActionCoordinate, ActionEvidence,
-    ActionFinding, ActionFindingKind, CanonicalActionFinding, ContextOptions,
+    ActionFinding, ActionFindingKind, ActionRemainder, CanonicalActionFinding, ContextOptions,
     DEFAULT_ACTION_DOWNLOAD_LINK_SCORE, DetailedEvaluationOptions, EvaluationCompletion,
     OutputOmissions, ReplayIdentity, ScanControl, ScanStop, SemanticProvenance, SessionRecordLink,
     Severity, VisibilityLimit,
