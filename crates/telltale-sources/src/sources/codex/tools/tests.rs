@@ -124,6 +124,7 @@ fn what_the_reader_does_not_take_is_left_to_the_row() {
         "ls tools ../x",
         "cat tools?.txt",
         "ls tools[0-9]",
+        "ls tools /*.exec_command",
     ] {
         row(shell, None);
     }
@@ -180,6 +181,8 @@ fn a_literal_command_is_read_wherever_it_stands_in_its_call() {
         (r#"tools["exec_command"]({cmd: "id"})"#, "id"),
         (r#"globalThis.tools?.['exec_command']({cmd: "id"})"#, "id"),
         ("tools\n .exec_command({cmd: 'id'})", "id"),
+        ("tools /* a */ .exec_command({cmd: 'id'})", "id"),
+        ("tools // a\n ?.['exec_command']({cmd: 'id'})", "id"),
         (
             "tools.\n  exec_command (/* { */ {cmd: // }\n 'id'}, more)",
             "id",

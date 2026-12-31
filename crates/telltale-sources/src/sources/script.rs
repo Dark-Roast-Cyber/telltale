@@ -4,7 +4,7 @@
 //! taken only where it is one literal. Which tools a script can call, and under what
 //! key they take a command, is for the table of its harness to say.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use telltale_schema::observation::{ToolKind, ToolOperation};
 
@@ -34,8 +34,6 @@ pub(crate) fn script_calls(
     let mut written = Vec::new();
     for call in literal_calls(script, tools, inputs)? {
         match call {
-            // A script can name one long input many times.
-            ScriptCall::Command(command) if operation.commands().contains(&command) => {}
             ScriptCall::Command(command) => operation = operation.with_command(command),
             ScriptCall::Patch(patch) => {
                 let (paths, added) = patch_contents(&patch);
@@ -52,11 +50,18 @@ pub(crate) fn script_calls(
 /// Whether `script` can call a tool at all. Shell text can hold the word too, so any
 /// form but `tools.` has to be a call.
 pub(crate) fn names_a_tool(script: &str) -> bool {
-    script.match_indices("tools").any(|(at, word)| {
+    let named = script.match_indices("tools").any(|(at, word)| {
         let after = &script[at + word.len()..];
         let is_word = !script[..at].bytes().next_back().is_some_and(is_name);
         after.starts_with('.') || is_word && calls_a_member(after.trim_start())
-    })
+    });
+    named || script.contains("tools") && calls_past_a_comment(script)
+}
+
+/// Whether `script` calls a tool of which a comment parts the name from `tools`.
+fn calls_past_a_comment(script: &str) -> bool {
+    Lexer::read(script, &mut Work::for_script(script))
+        .is_some_and(|tokens| (0..tokens.len()).any(|at| called_tool(&tokens, at).is_some()))
 }
 
 /// Whether `after`, what follows an object, calls a member of it.
@@ -104,7 +109,7 @@ enum ScriptCall {
 fn literal_calls(script: &str, tools: &[ToolSpec], inputs: &Inputs) -> Option<Vec<ScriptCall>> {
     let mut work = Work::for_script(script);
     let tokens = Lexer::read(script, &mut work)?;
-    let mut calls = Vec::new();
+    let (mut calls, mut commands) = (Vec::new(), BTreeSet::new());
     for at in 0..tokens.len() {
         let Some(name) = called_tool(&tokens, at) else {
             continue;
@@ -120,8 +125,10 @@ fn literal_calls(script: &str, tools: &[ToolSpec], inputs: &Inputs) -> Option<Ve
             .find(|spec| spec.name() == name && spec.kind() == ToolKind::Shell);
         if let Some([key]) = shell.map(ToolSpec::command_keys)
             && let Some(command) = literal_member(&tokens, at + 1, key, inputs, &mut work)?
+            // A script can name one long input many times.
+            && commands.insert(command)
         {
-            calls.push(ScriptCall::Command(command));
+            calls.push(ScriptCall::Command(command.to_owned()));
         }
     }
     Some(calls)
@@ -232,13 +239,13 @@ fn is_global(before: &[Token<'_>]) -> bool {
 
 /// The value of the object's own member `key`, if that is one literal or one of
 /// `inputs`, and no other member can replace it. The outer `None` is spent [`Work`].
-fn literal_member(
-    tokens: &[Token<'_>],
+fn literal_member<'t>(
+    tokens: &'t [Token<'_>],
     object: usize,
     key: &str,
-    inputs: &Inputs,
+    inputs: &'t Inputs,
     work: &mut Work,
-) -> Option<Option<String>> {
+) -> Option<Option<&'t str>> {
     let Some(&Token::Open(b'{', Some(end))) = tokens.get(object) else {
         return Some(None);
     };
@@ -291,7 +298,7 @@ fn literal_member(
         }
         at += 1;
     }
-    Some(found.filter(|_| stated == 1).cloned())
+    Some(found.filter(|_| stated == 1).map(String::as_str))
 }
 
 /// What is open where the lexer stands.
