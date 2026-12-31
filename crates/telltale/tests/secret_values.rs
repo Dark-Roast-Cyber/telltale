@@ -57,13 +57,22 @@ fn scan_outputs(body: &str) -> Vec<(&'static str, Vec<String>)> {
 
 /// [`scan_outputs`] with the rule document `rules` beside the bundled rules.
 fn scan_outputs_with(body: &str, rules: Option<&str>) -> Vec<(&'static str, Vec<String>)> {
+    outputs_of((ClientId::Claude, "claude.projects"), body, rules)
+}
+
+/// [`scan_outputs_with`] for a session file of this client.
+fn outputs_of(
+    (client, source_id): (ClientId, &str),
+    body: &str,
+    rules: Option<&str>,
+) -> Vec<(&'static str, Vec<String>)> {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("session.jsonl");
     std::fs::write(&path, body).unwrap();
     let source = Source {
-        client: ClientId::Claude,
+        client,
         kind: SourceKind::Jsonl,
-        source_id: "claude.projects".into(),
+        source_id: source_id.into(),
         path,
     };
     let mut options = DetailedEvaluationOptions::default();
@@ -801,6 +810,42 @@ fn the_password_of_a_curl_in_a_list_is_in_no_output() {
         assert!(!records.is_empty(), "{output}: no record");
         for record in &records {
             assert!(!record.contains(VALUE), "{output} shows it: {record}");
+        }
+    }
+}
+
+/// Codex wrote the argv of a call as JSON text, of which rules read the words as one
+/// command.
+#[test]
+fn a_value_in_an_argv_in_json_text_is_in_no_output() {
+    let time = "2026-11-20T10:00:02Z";
+    let meta = json!({"timestamp": time, "type": "session_meta", "payload": {"id": "synthetic",
+        "timestamp": time, "cwd": "/synthetic", "originator": "synthetic",
+        "cli_version": "0.40.0", "source": "cli"}});
+    let run = format!("API_TOKEN='{VALUE}' tool; {DOWNLOAD}");
+    for argv in [
+        json!(["bash", "-lc", run]),
+        json!(["env", format!("API_TOKEN={VALUE}"), "bash", "-c", DOWNLOAD]),
+        json!([
+            "curl",
+            "-u",
+            format!("ann:{VALUE}"),
+            "-o",
+            "a",
+            "https://d.example.invalid"
+        ]),
+        json!(["tool", "--password", VALUE, ";", "bash", "-c", DOWNLOAD]),
+    ] {
+        let arguments = json!({"command": argv}).to_string();
+        let call = json!({"timestamp": time, "type": "response_item", "payload": {
+            "type": "function_call", "name": "shell", "call_id": "call-1",
+            "arguments": arguments}});
+        let codex = (ClientId::Codex, "codex.sessions");
+        for (output, records) in outputs_of(codex, &format!("{meta}\n{call}\n"), None) {
+            assert!(!records.is_empty(), "{output}: no record for {argv}");
+            for record in &records {
+                assert!(!record.contains(VALUE), "{output} shows it: {record}");
+            }
         }
     }
 }

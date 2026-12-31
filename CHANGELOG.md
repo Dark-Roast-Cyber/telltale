@@ -30,6 +30,11 @@
   the policy leaves these rules out, and with `hooks.tamper_prevention.enabled: true` the
   configuration is invalid and an enforcing hook denies every call. See the
   [migration guide](docs/migrations/0.9.0.md#hooks-changes-to-a-harnesss-own-files-are-recorded-not-stopped).
+- Fixed, Codex sources: session events read the words of a `shell` call that older versions
+  recorded as a list in JSON text as one command, as they read every other shell call. Rules
+  that need the command, such as those for wipes and uploads, missed such calls or found
+  them at a much higher cost. Action records and their delivery keys do not change; a
+  session event can name more rules and is then reported again.
 - Added, embedding: `DetailedEvaluationOptions::set_apart` names rules a host records and
   does not act on, and `ActionFinding::remainder` says what an action comes to without
   them. A chain that such a rule completed is reported again for a later action that

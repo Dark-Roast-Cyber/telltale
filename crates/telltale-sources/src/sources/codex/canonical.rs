@@ -746,8 +746,8 @@ enum CommandView {
     Quoted,
     /// It has no room beside what else the record holds.
     Omitted,
-    /// The command of the script has no room beside the script, which holds it.
-    InScript,
+    /// It has no room beside the script or the JSON text that holds it.
+    InText,
 }
 
 fn tool_observation(
@@ -964,6 +964,24 @@ fn tool_observation(
         arguments => long_argv.as_ref().or(Some(arguments)),
     });
     let mut quoted = argv.and_then(shell_quoted_argv);
+    // Older versions wrote the argv of a `shell` call as JSON text. Without room
+    // for the command, rules read that text.
+    let in_text = quoted.is_none();
+    if in_text
+        && view == CommandView::Quoted
+        && body.operation().map(ToolOperation::kind) == Some(ToolKind::Shell)
+        && !body.bounded_member(BoundedTarget::Arguments, "command")
+        && let Some(arguments) = fields.arguments.as_ref().and_then(parsed_argument_view)
+        && let Some(words) = arguments.get("command").and_then(Value::as_array)
+        && let Some(words) = words.iter().map(Value::as_str).collect::<Option<Vec<_>>>()
+        && !words.is_empty()
+    {
+        let words = words
+            .into_iter()
+            .map(shell_word)
+            .collect::<Option<Vec<_>>>();
+        quoted = words.map(|words| words.join(" "));
+    }
     let body = match quoted.take_if(|_| view == CommandView::Omitted) {
         Some(command) => {
             body.with_omitted_searchable(BoundedTarget::SearchableArguments, command.len())
@@ -978,7 +996,7 @@ fn tool_observation(
     // is the command of the call, and the script itself is no shell input.
     let script = body.operation().filter(|script| script.replaces_command());
     let script_command = match script.map(|script| script.commands()) {
-        Some([command]) if view != CommandView::InScript => Some(command.clone()),
+        Some([command]) if view != CommandView::InText => Some(command.clone()),
         _ => None,
     };
     let is_script = script.is_some();
@@ -1061,7 +1079,7 @@ fn tool_observation(
                 stage,
                 child_ordinal,
                 bounds,
-                CommandView::InScript,
+                CommandView::InText,
             ),
             built => Ok(built?),
         };
@@ -1081,7 +1099,9 @@ fn tool_observation(
         // left out and recorded, rather than rejecting the record. The first
         // attempt can fail on the arguments' text alone, which the next one
         // leaves out.
-        Err(error) if error.bound_dimension().is_some() && bounds != ValueBounds::Replace => {
+        Err(error)
+            if error.bound_dimension().is_some() && (in_text || bounds != ValueBounds::Replace) =>
+        {
             tool_observation(
                 record,
                 options,
@@ -1089,7 +1109,10 @@ fn tool_observation(
                 stage,
                 child_ordinal,
                 bounds,
-                CommandView::Omitted,
+                match in_text {
+                    true => CommandView::InText,
+                    false => CommandView::Omitted,
+                },
             )
         }
         built => Ok(built?),
@@ -1358,6 +1381,22 @@ fn parsed_argument_view(value: &Value) -> Option<Value> {
         Value::Object(_) => Some(value.clone()),
         _ => None,
     }
+}
+
+/// A word as a shell reads it. One with a single quote is in double quotes: in single
+/// ones, sanitizing would not find where a secret that it quotes ends.
+fn shell_word(word: &str) -> Option<String> {
+    if !word.contains('\'') {
+        return shell_quoted_argv(&JsonValue::array(vec![JsonValue::string(word)]));
+    }
+    let mut quoted = String::from("\"");
+    for character in word.chars() {
+        if matches!(character, '"' | '\\' | '$' | '`') {
+            quoted.push('\\');
+        }
+        quoted.push(character);
+    }
+    Some(quoted + "\"")
 }
 
 /// The command among the arguments, `command` before `cmd`, skipping a key
