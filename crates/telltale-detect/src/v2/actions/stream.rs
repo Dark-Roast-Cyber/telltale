@@ -1024,7 +1024,9 @@ impl<'a> SourceStream<'a> {
                     };
                     let identity = view.replay_identity(act.index()).filter(|_| !unproven);
                     let mut view = view;
-                    let whole = budget.keeps_detail();
+                    let context =
+                        has_context(&evaluator.options.context, act.index(), view.ordered.len());
+                    let whole = budget.keeps_detail() || !context && !has_excerpts(act);
                     let record = budget.reporting(1, left, |budget| {
                         let detail = RecordDetail::Whole;
                         evaluator.record(act, &mut view, &mut text, identity, detail, budget)

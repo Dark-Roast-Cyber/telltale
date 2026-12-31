@@ -219,7 +219,7 @@ fn command_in(
 }
 
 /// A command whose call ID is `id`.
-fn call_with_id(session: &str, id: &str, text: &str, sequence: u64) -> CanonicalObservationV2 {
+fn calling(session: &str, id: &str, text: &str, sequence: u64) -> ObservationBuilder {
     let source = SourceProvenance::new(
         IngestionMode::SessionStore,
         "claude_code",
@@ -246,8 +246,10 @@ fn call_with_id(session: &str, id: &str, text: &str, sequence: u64) -> Canonical
         CapabilityContext::new()
             .with_override(CapabilityId::ToolCall, CapabilityAvailability::Supported),
     )
-    .build()
-    .unwrap()
+}
+
+fn call_with_id(session: &str, id: &str, text: &str, sequence: u64) -> CanonicalObservationV2 {
+    calling(session, id, text, sequence).build().unwrap()
 }
 
 #[test]

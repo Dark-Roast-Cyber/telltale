@@ -120,8 +120,11 @@ fn every_call_is_read_for_its_actions_where_scoring_needs_the_work() {
         assert_eq!(scan.omissions().action_records, 0);
     }
     let shown = &detailed.action_findings;
-    // The source had no work left for every excerpt.
-    assert!(detailed.omissions().shortened_action_records > 0);
+    // The source had no work left for every excerpt. No context was asked for.
+    let bare = shown.iter().filter(|action| action.evidence().is_empty());
+    let bare = bare.count();
+    assert!(0 < bare && bare < shown.len(), "{bare}");
+    assert_eq!(detailed.omissions().shortened_action_records, bare);
     let has = |at: usize, rule: &str| shown[at].rule_ids().iter().any(|id| id == rule);
     assert_eq!(shown.len(), 18);
     assert!(has(14, "synthetic.r0"));

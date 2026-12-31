@@ -57,6 +57,36 @@ fn evaluate_target(
     )
 }
 
+/// Actions that were not read make the coverage partial, though every rule of the
+/// session read its text.
+#[test]
+fn a_source_whose_actions_were_not_all_read_is_covered_in_part() {
+    for (read, coverage) in [
+        (true, AccountingCoverage::CompleteSource),
+        (false, AccountingCoverage::PartialSource),
+    ] {
+        let mut work = EvaluationWorkBudget::default().limiting_output();
+        if !read {
+            work = work.without_action_work();
+        }
+        // The source has no work left when it starts.
+        work.charge(256 << 20).unwrap();
+        let (rules, prior) = (plan("user_context"), BaselineSnapshotStore::default());
+        let result = finish_batch_with_work(
+            &source("synthetic".into()),
+            &CorrelationId::source_reported("instance").unwrap(),
+            batch(vec![message("m", Some("s"))]),
+            super::unlisted_text::context(&rules, &prior),
+            Some(&Default::default()),
+            &work,
+        )
+        .unwrap();
+        assert_eq!(result.omissions.unread_observations, usize::from(!read));
+        assert!(result.quarantined.is_empty());
+        assert_eq!(result.accounting.coverage, coverage);
+    }
+}
+
 /// One message in each session, then a second one in the first: that one is
 /// evaluated whole, and the two after it not at all.
 #[test]

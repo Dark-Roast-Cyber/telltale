@@ -83,6 +83,7 @@ pub(super) enum Execution {
 }
 
 /// The chains one observation completes.
+#[derive(Default)]
 pub(super) struct Linked<'a> {
     pub(super) completed: Vec<Completed<'a>>,
     pub(super) execution: Option<(&'a RuleV1CompatibilityModifier, Execution)>,
@@ -211,7 +212,8 @@ impl<'a, F: Name> Links<'a, F> {
         for used in &used {
             taken.push(self.take(used));
         }
-        let linked = self.link(place, ids, categories, commands, &mut used, budget)?;
+        // Also after an error, which the next call does not have.
+        let linked = self.link(place, ids, categories, commands, &mut used, budget);
         // What another call used up meanwhile stays so.
         for (used, _) in used.iter().zip(taken).filter(|(_, taken)| *taken) {
             match used {
@@ -220,11 +222,12 @@ impl<'a, F: Name> Links<'a, F> {
             }
         }
         if let Some(from) = place.used_from.filter(|_| !used.is_empty()) {
-            // Whichever observation takes them later does not pay for this one.
-            budget.charge(used.len())?;
+            let steps = used.len();
             self.waiting.insert(from, used);
+            // Whichever observation takes them later does not pay for this one.
+            budget.charge(steps)?;
         }
-        Ok(linked)
+        linked
     }
 
     /// Uses a first step up, and says whether it was still there.

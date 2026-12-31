@@ -1433,7 +1433,8 @@ fn string(value: &JsonValue) -> Option<&str> {
 /// the declaration can add to that reading, the call is read again with it, on
 /// a detached budget, so the declaration neither spends the source's work nor
 /// makes a read fail that succeeded without it; if that read fails, the call
-/// keeps the first. Most declared calls hold in their arguments all that their
+/// keeps the first. In a source that ran out of work both are on the call's own
+/// share, and a call for which that is too little is not read. Most declared calls hold in their arguments all that their
 /// declaration names, and are read once. An imported observation is no
 /// action: its view is empty.
 fn view(
@@ -1459,7 +1460,7 @@ fn command_view(
         return Ok(base);
     };
     if declaration_adds(observation, tool, operation, budget) {
-        return Ok(declared_view(observation, budget, base));
+        return declared_view(observation, budget, base);
     }
     Ok(base)
 }
@@ -1473,7 +1474,7 @@ fn declaration_adds(
     observation: &CanonicalObservationV2,
     tool: &ToolObservation,
     operation: &ToolOperation,
-    budget: &RetentionBudget,
+    budget: &mut RetentionBudget,
 ) -> bool {
     if tool_arguments::reads_paths(tool, true) != tool_arguments::reads_paths(tool, false)
         || tool_arguments::writes_by_kind(tool, true) != tool_arguments::writes_by_kind(tool, false)
@@ -1510,33 +1511,38 @@ fn declaration_adds(
     {
         return false;
     }
-    read_arguments(observation, tool, &mut budget.detached(), false)
+    budget
+        .beside(|budget| read_arguments(observation, tool, budget, false))
         .map_or(true, |mut reading| reading.declare(operation))
 }
 
 /// The view of a call read with its declaration, on a detached budget, which
 /// keeps the replay identity of the reading without it, `base`, when the two
-/// differ, unless the call [`holds_unread_calls`]. A failed reading leaves `base`.
+/// differ, unless the call [`holds_unread_calls`]. A failed reading leaves `base`,
+/// except where the call's own share did not suffice.
 fn declared_view(
     observation: &CanonicalObservationV2,
-    budget: &RetentionBudget,
+    budget: &mut RetentionBudget,
     base: ActionView,
-) -> ActionView {
-    match read_view(observation, &mut budget.detached(), true) {
-        Ok(mut declared) => {
-            if !holds_unread_calls(observation, &base)
-                && (declared.fields != base.fields
-                    || declared.recorded_paths != base.recorded_paths)
-            {
-                declared.replay_basis = Some(Box::new(ReplayBasis {
-                    fields: base.fields,
-                    recorded_paths: base.recorded_paths,
-                }));
+) -> Result<ActionView, ProcessingError> {
+    Ok(
+        match budget.beside(|budget| read_view(observation, budget, true)) {
+            Ok(mut declared) => {
+                if !holds_unread_calls(observation, &base)
+                    && (declared.fields != base.fields
+                        || declared.recorded_paths != base.recorded_paths)
+                {
+                    declared.replay_basis = Some(Box::new(ReplayBasis {
+                        fields: base.fields,
+                        recorded_paths: base.recorded_paths,
+                    }));
+                }
+                declared
             }
-            declared
-        }
-        Err(_) => base,
-    }
+            Err(error) if budget.ran_out() => return Err(error),
+            Err(_) => base,
+        },
+    )
 }
 
 /// Whether a call holds other calls of which `base`, its reading without its
@@ -1982,7 +1988,7 @@ pub(super) fn assert_one_reading_matches_two(observation: &CanonicalObservationV
     let base = read_view(observation, &mut twice, false).expect("within budget");
     let double = match observation.body() {
         ObservationBody::Tool(tool) if tool.operation().is_some() => {
-            declared_view(observation, &twice, base)
+            declared_view(observation, &mut twice, base).unwrap()
         }
         _ => base,
     };
@@ -3582,10 +3588,19 @@ pub(crate) struct SessionActions<'a> {
     findings: Vec<ActionFinding>,
     candidates: Vec<Candidate<'a>>,
     pub(crate) replay_counts: BTreeMap<String, usize>,
-    /// The observations that cost more to read than their share.
+    /// The observations that cost more to read than their share. One may have an action,
+    /// without the chains it completes.
     pub(crate) unread: BTreeSet<usize>,
     /// What each observation has left of its share, for its record.
     shares: Vec<usize>,
+}
+impl SessionActions<'_> {
+    /// Whether this observation is an action.
+    pub(crate) fn has(&self, observation: usize) -> bool {
+        let actions = &self.candidates;
+        let found = actions.binary_search_by_key(&observation, |action| action.index);
+        found.is_ok()
+    }
 }
 
 /// A source's action records, by session.
@@ -3602,6 +3617,16 @@ pub(crate) struct Calls {
     positions: Vec<usize>,
     /// Where the call of each observation finished, where chains need that.
     finished: Option<Vec<Option<usize>>>,
+}
+
+/// Whether a record has calls around it to show.
+fn has_context(options: &ContextOptions, index: usize, observations: usize) -> bool {
+    options.before.min(index) + options.after.min(observations - 1 - index) > 0
+}
+
+/// Whether a record has excerpts to show: of its rules, or of the run of a download.
+fn has_excerpts<'a>(action: &impl Action<'a>) -> bool {
+    action.rules().next().is_some() || action.executes_download()
 }
 
 /// What a record shows beside what it says. Each gives way to the next.
@@ -3689,19 +3714,21 @@ impl<'a> ActionEvaluator<'a> {
                     let identity = identity.clone();
                     self.record(candidate, &mut session, &mut text, identity, detail, budget)
                 };
+                let context = &self.options.context;
+                let context = has_context(context, candidate.index, observations.len());
                 // One record takes at most an eighth of what is left for these.
                 for detail in [RecordDetail::Whole, RecordDetail::WithoutContext] {
                     let whole = detail == RecordDetail::Whole;
                     if budget.keeps_detail()
-                        && (!whole || budget.keeps_context())
+                        && (!whole || context && budget.keeps_context())
                         && let Some(record) =
                             budget.reporting(1, 8, |budget| record(detail, budget))?
                     {
-                        return Ok(Some((record, whole)));
+                        return Ok(Some((record, whole || !context)));
                     }
                 }
                 let bare = budget.own(share, |budget| record(RecordDetail::Bare, budget))?;
-                Ok(bare.map(|record| (record, false)))
+                Ok(bare.map(|record| (record, !context && !has_excerpts(candidate))))
             },
         )
     }
@@ -3744,18 +3771,34 @@ impl<'a> ActionEvaluator<'a> {
         // The records that would be the last to go are the first with excerpts.
         unbuilt.sort_unstable();
         let mut built = BTreeMap::new();
+        let mut order = Vec::new();
         let left = unbuilt.len();
+        let start = budget.retained();
         for (done, (_, session, at)) in unbuilt.into_iter().enumerate() {
-            let record = match budget.has_room() {
-                true => record(session, &sessions[session][at], left - done, budget)?,
-                false => None,
-            };
-            match record {
-                Some((record, whole)) => {
+            let before = budget.retained();
+            match record(session, &sessions[session][at], left - done, budget) {
+                Ok(Some((record, whole))) => {
                     retained.shortened += usize::from(!whole);
                     built.insert((session, at), record);
+                    order.push(((session, at), before, whole));
                 }
-                None => retained.omitted += 1,
+                Ok(None) => retained.omitted += 1,
+                // The source holds too much for all of them. It gives up the last ones
+                // until half of the room is left for what follows, and is not lost.
+                Err(_) if budget.is_full() => {
+                    retained.omitted += left - done;
+                    budget.recount(before);
+                    while budget.passed_half_of(start)
+                        && let Some((place, before, whole)) = order.pop()
+                    {
+                        built.remove(&place);
+                        budget.recount(before);
+                        retained.omitted += 1;
+                        retained.shortened -= usize::from(!whole);
+                    }
+                    break;
+                }
+                Err(error) => return Err(error),
             }
         }
         for (session, (findings, selected)) in findings.into_iter().zip(selected).enumerate() {
@@ -3803,7 +3846,7 @@ impl<'a> ActionEvaluator<'a> {
         let mut work_bytes = 0usize;
         actions.shares.reserve(observations.len());
         for (index, observation) in observations.iter().enumerate() {
-            let mut share = budget.own_share(observation.retained_byte_len());
+            let mut share = budget.own_share(observation);
             let read = budget.own(&mut share, |budget| {
                 let extracted = view(observation, budget)?;
                 let identity = replay(observation, &extracted, budget)?;
@@ -3884,16 +3927,16 @@ impl<'a> ActionEvaluator<'a> {
                     budget,
                 )
             })?;
-            let Some(Linked {
+            // Without its chains it is still the action its rules found.
+            let Linked {
                 completed,
                 execution,
                 repeated,
                 remainder,
-            }) = linked
-            else {
+            } = linked.unwrap_or_else(|| {
                 actions.unread.insert(index);
-                continue;
-            };
+                Linked::default()
+            });
             let hits = matched.hits;
             let link = execution.map(|(modifier, execution)| {
                 let span = match execution {

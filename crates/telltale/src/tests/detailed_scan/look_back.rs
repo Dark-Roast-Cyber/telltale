@@ -554,8 +554,11 @@ fn a_window_out_of_work_has_the_actions_of_all_its_calls() {
     let scan = scans.remove(0);
     assert!(scan.failure().is_none());
     let omissions = scan.omissions();
-    // Without work for every excerpt.
-    assert!(omissions.shortened_action_records > 0, "{omissions:?}");
+    // Without work for every excerpt. No context was asked for.
+    let bare = scan.action_findings.iter();
+    let bare = bare.filter(|action| action.evidence().is_empty()).count();
+    assert!(bare > 0);
+    assert_eq!(omissions.shortened_action_records, bare);
     assert_eq!(
         (omissions.unread_observations, omissions.action_records),
         (0, 0)

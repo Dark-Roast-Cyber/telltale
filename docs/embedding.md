@@ -816,8 +816,9 @@ bound of its own: past it, scores and chains can lack observations, as told belo
   `evidence_omitted`, which counts evidence items;
   `omissions().evidence_matches` counts matches. `completion` stays `Complete`.
 - Actions: up to 65,536 keep their record, chosen the same way, and a kept
-  action keeps the records of the actions that support it. Fewer are kept where
-  the records and what the source holds take too much memory together.
+  action keeps the records of the actions that support it. Where all of them and
+  what the source holds take too much memory together, those that contribute least
+  are left out.
   `omissions().action_records` counts the others, and
   `VisibilityLimit::ActionRecordsOmitted` (`action_records_omitted`) marks the
   scan. Once excerpts and context reach 64 MiB, or 4 MiB per MiB read if that is
@@ -841,16 +842,18 @@ bound of its own: past it, scores and chains can lack observations, as told belo
   and a source has an allowance of 256 MiB of such charges per MiB read. Past it,
   scoring goes on with as much again. In a source that is held whole, and in an
   OpenCode window, reading an observation for its actions and building its record
-  then has work of its own, by its size and the number of patterns in the rules. So
-  what other calls cost does not decide whether a call is read, nor whether a chain
-  of actions finds its steps. Records first give up their context, then their
-  excerpts, which share a quarter of the allowance that is kept for reporting;
-  `omissions().shortened_action_records` counts them. An observation that costs
-  more than its own work is not read. No call measured, even of those made to be
-  costly, came to half of it. `omissions().unread_observations` counts every
-  observation that was not read, matched or not, and makes `coverage()` `Partial`: an
-  action that no session rule matches, or a chain of actions through it, can be
-  missing without another count.
+  then has work of its own, by its size and by how many patterns the rules have and
+  what those can read of it. So what other calls cost does not decide whether a call
+  is read, nor whether a chain of actions finds its steps. Records first give up their
+  context, then their excerpts, which share a quarter of the allowance that is kept
+  for reporting; `omissions().shortened_action_records` counts those that lost
+  something by it. An observation that costs more than its own work is not read, or
+  only without the chains it completes. Measured were nested, quoted and commented
+  commands and scripts of many, with the bundled rules, with 100 rules on commands and
+  with a single one: none needed much more than half of it.
+  `omissions().unread_observations` counts every observation that was not read in
+  full, matched or not, and makes `coverage()` `Partial`: an action that no session
+  rule matches, or a chain of actions through it, can be missing without another count.
   No finding keeps a replay identity then, because a call that was not read could
   repeat it.
 - Files over 128 MiB: an action has no work of its own there. Once such a file has
@@ -891,9 +894,11 @@ bound of its own: past it, scores and chains can lack observations, as told belo
   show everything. Only the smallest one is limited this way.
 
 What a source that runs out can cost is bounded: twice its allowance for scoring, a
-quarter for reporting, and for each byte it holds a fixed amount per rule pattern.
-Files made to be costly came to about three times the allowance with the bundled
-rules, and to four times with 50 rules more. Telltale Hooks does not use the second allowance, and takes no
+quarter for reporting, and for each byte it holds a fixed amount per rule pattern,
+more for one on commands and for one with an exclusion. What session rules read of a
+command beside its text is not charged, and grows with its length alone. Files made to
+be costly came to about three times the allowance with the bundled rules, and to four
+times with 50 rules more. Telltale Hooks does not use the second allowance, and takes no
 verdict from a window that leaves out process chains or action records: such a
 call is retried with less history and then in pieces, as before.
 
