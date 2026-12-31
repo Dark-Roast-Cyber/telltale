@@ -110,6 +110,15 @@ transport is a copy of that plugin's. `onError: "deny"`, the default, returns
 `{block: true, reason: "Telltale: hook unavailable; tool call denied"}` in
 enforce mode when the hook cannot be reached. Detect-only never blocks.
 
+### What Telltale cannot control
+
+As for [OpenCode](opencode.md#what-telltale-cannot-control): with the
+`executable` missing, `detect_only` runs every call and `enforce` denies every
+call unless `onError: "noop"`. An extension that does not load (its file gone, a
+syntax error, an option outside its bounds) is logged and Pi starts without it,
+so every call runs, in `enforce` too. Remove `telltale.js` before the binary or
+`pi-extension.mjs`.
+
 ## Platforms
 
 | | Linux | macOS | Windows |

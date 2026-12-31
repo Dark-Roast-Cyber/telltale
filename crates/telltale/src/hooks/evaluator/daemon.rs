@@ -19,8 +19,8 @@ use serde_json::Value;
 
 use super::ServeError;
 use super::protocol::{
-    Channel, DEADLINE_MARGIN, MAX_CONNECTIONS, PROTOCOL_VERSION, REFUSAL_WRITE_DEADLINE,
-    REPLY_TIME, Request, Response, SERVER_READ_DEADLINE, SERVER_WRITE_DEADLINE, SESSION_LOCK_WAIT,
+    Channel, MAX_CONNECTIONS, PROTOCOL_VERSION, REFUSAL_WRITE_DEADLINE, REPLY_TIME, Request,
+    Response, SERVER_READ_DEADLINE, SERVER_WRITE_DEADLINE, SESSION_LOCK_WAIT, deadline_margin,
     now_ms, read_frame_by, reply,
 };
 #[cfg(unix)]
@@ -29,6 +29,7 @@ use super::unix::Endpoint;
 use super::windows::Endpoint;
 use crate::hooks::config::Config;
 use crate::hooks::engine::Engine;
+use crate::hooks::gate::Gate;
 use crate::hooks::harness::{Harness, Parsed};
 use crate::hooks::runtime::Runtime;
 use crate::hooks::state::create_private_dir;
@@ -350,9 +351,10 @@ pub(super) fn serve_connection(shared: &Shared, stream: &mut impl Channel) {
             return;
         }
     };
+    let margin = deadline_margin(Gate::for_mode(runtime.config().mode));
     let answer_by = request
         .deadline_ms
-        .saturating_add((DEADLINE_MARGIN - REPLY_TIME).as_millis() as u64);
+        .saturating_add((margin - REPLY_TIME).as_millis() as u64);
     let response = match handle(
         &mut runtime,
         harness,

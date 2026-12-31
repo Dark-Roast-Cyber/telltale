@@ -88,7 +88,8 @@ where they had blocked it.
   no field for the native name.
 - Only a `deny` is ever printed. A policy `ask` is returned as `deny`, since the
   payload cannot tell the hook whether an `ask` would reach anyone.
-- `settings --fail-closed` is refused, because no setting would make it true.
+- `settings --fail-closed` is refused, because no setting would make it true. With
+  the `telltale` binary removed or moved, every call runs, unrecorded.
 - The hook takes no [grant line](../README.md#always-for-a-project-or-for-you):
   `lastUserInput` is on every event and is not shown to be the user's.
 - What the rules on Antigravity's own files stop depends on

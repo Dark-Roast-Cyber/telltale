@@ -395,7 +395,8 @@ pub const STATE_LOCK_TIMEOUT: &str = "state_lock_timeout";
 /// The evaluator finished after its client stopped waiting; nothing was recorded.
 pub const ANSWER_TOO_LATE: &str = "evaluator_answer_too_late";
 /// The call had no time left before its evaluation started; it is not evaluated
-/// and no decision is recorded.
+/// and no decision is recorded. Also the record of a detect-only hook that gave
+/// up at [`crate::hooks::gate::DETECT_ONLY_DEADLINE`], which names no call.
 pub const HOOK_DEADLINE_PASSED: &str = "hook_deadline";
 
 /// The most time that a call waits for the comparison of evidence with the text that its
@@ -1111,9 +1112,9 @@ impl Runtime {
     /// harness gets what telemetry says. Otherwise the call is evaluated here,
     /// as when the evaluator is busy. With the default waits a stalled
     /// evaluator costs time, not the call's verdict: the evaluator wait, the
-    /// lock wait and the piece limit fit in the hook's deadline. With
-    /// `request_timeout_ms` raised so far that the evaluator wait and the lock
-    /// wait use up the deadline, the call is not evaluated here and gets the
+    /// lock wait and the piece limit fit in the hook's deadline, and the host
+    /// cuts a longer evaluator wait to leave the piece limit. Where the lock
+    /// wait then uses up the deadline, the call is not evaluated here and gets the
     /// stricter of `on_error` and `on_unevaluable` instead (`hook_deadline`).
     /// Only the decision on this very request is its answer: another call can have
     /// the same correlation id, and an equal one may have been decided on less.

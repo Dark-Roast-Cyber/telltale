@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::ClientOutcome;
+use crate::hooks::gate::{DETECT_ONLY_EVALUATOR_WAIT, Gate};
 use crate::hooks::harness::Harness;
 
 pub const PROTOCOL_VERSION: u32 = 2;
@@ -53,6 +54,10 @@ pub(super) const PROBE_TIMEOUT: Duration = Duration::from_millis(100);
 /// Telemetry then still agrees with the harness, but the time can reach the hook's
 /// `timeout`, and a hook killed there leaves no record and the call runs.
 pub(super) const DEADLINE_MARGIN: Duration = Duration::from_secs(6);
+/// The same part of a detect-only client's wait, which is shorter in all
+/// ([`DETECT_ONLY_EVALUATOR_WAIT`]). A call that starts late in its queue has
+/// this long; one that starts at once has nearly the whole wait.
+const DETECT_ONLY_MARGIN: Duration = Duration::from_secs(2);
 /// How long the daemon waits for a session's lock while it holds the one
 /// runtime. A hook running in-process holds that lock for a whole evaluation;
 /// waiting that out would stall every other session.
@@ -76,6 +81,25 @@ const _: () = assert!(
         + crate::hooks::engine::PIECE_SCAN_LIMIT.as_millis()
         <= crate::hooks::engine::HOOK_DEADLINE.as_millis()
 );
+
+// A detect-only call may queue for as long as an enforcing one does by default,
+// so parallel calls do not fall back to a build of their own more often. Its
+// margin still holds the lock wait, the reply and a second to evaluate.
+const _: () = assert!(
+    DETECT_ONLY_EVALUATOR_WAIT.as_millis() - DETECT_ONLY_MARGIN.as_millis()
+        >= crate::hooks::config::DEFAULT_REQUEST_TIMEOUT_MS as u128 - DEADLINE_MARGIN.as_millis()
+        && DETECT_ONLY_MARGIN.as_millis()
+            >= SESSION_LOCK_WAIT.as_millis() + REPLY_TIME.as_millis() + 1000
+);
+
+/// The margin of a wait behind `gate`. The client and the evaluator find the
+/// same one: the fingerprint covers the mode.
+pub(super) fn deadline_margin(gate: Gate) -> Duration {
+    match gate {
+        Gate::DetectOnly => DETECT_ONLY_MARGIN,
+        Gate::Enforce => DEADLINE_MARGIN,
+    }
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Request {
@@ -209,9 +233,11 @@ pub(super) fn exchange(
     harness: Harness,
     fingerprint: &str,
     payload: &[u8],
+    gate: Gate,
     timeout: Duration,
 ) -> ClientOutcome {
-    let wait = timeout.max(DEADLINE_MARGIN + Duration::from_millis(500));
+    let margin = deadline_margin(gate);
+    let wait = timeout.max(margin + Duration::from_millis(500));
     // From the same moment as `deadline_ms`, however long connecting took: the
     // daemon stops recording `REPLY_TIME` before this.
     let deadline = Instant::now() + wait;
@@ -224,7 +250,7 @@ pub(super) fn exchange(
         v: PROTOCOL_VERSION,
         fingerprint: fingerprint.to_owned(),
         harness: harness.name().to_owned(),
-        deadline_ms: now_ms() + (wait - DEADLINE_MARGIN).as_millis() as u64,
+        deadline_ms: now_ms() + (wait - margin).as_millis() as u64,
         request_id: request_id.clone(),
         payload: String::from_utf8_lossy(payload).into_owned(),
     };

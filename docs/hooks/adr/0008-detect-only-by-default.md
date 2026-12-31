@@ -29,8 +29,11 @@ never happened and a session switched to enforce started from them.
    in a hook writes to stdout or chooses the exit status itself. It builds an
    `Answer`, and the gate, settled from the configuration before the payload is
    read, either releases it (enforce) or releases nothing: empty stdout, exit
-   status 0. A detect-only hook also exits 0 after 20 s, so it is not a block
-   where the harness blocks on a hook that times out. A panic is caught at the
+   status 0. A detect-only hook also exits 0 after 10 s, so it is not a block
+   where the harness blocks on a hook that times out. (Amended 2026-12-30: it
+   was 20 s and left no record. A developer waits for the hook, and only waits
+   on something else were measured to take longer than 10 s; giving up now
+   writes a `hook_deadline` record.) A panic is caught at the
    same boundary.
 3. **The gate opens only for a configuration that was read and says
    `mode = "enforce"`.** No configuration, and a configuration that does not

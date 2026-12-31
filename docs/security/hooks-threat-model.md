@@ -34,15 +34,15 @@ Hooks are detect-only unless the configuration was read and says
 In that mode the guarantee is the reverse of the rest of this page: the hook
 must not stop a call. One gate releases every answer, and in detect-only mode
 it releases nothing: no decision on stdout, exit status 0, and an exit after
-20 s for a hook that has not finished. It is settled from the configuration
+10 s for a hook that has not finished. It is settled from the configuration
 before the payload is read, so tool input, an unreadable payload, a failure
 policy of `deny`, a session lock that stays taken, and a panic cannot change
-it. Tests pin this on every entry point (`tests/cli/hooks_unreadable_payloads.rs`,
+it. Tests pin this on every entry point (`tests/cli/hooks_detect_only.rs`,
 `crates/telltale/src/hooks/gate.rs`).
 
 Residual ways a detect-only installation can still stop a call, all outside
 the hook process: the hook command cannot start (missing binary) on a harness
-that blocks on a failed hook, an operator-set hook timeout under 20 s together
+that blocks on a failed hook, an operator-set hook timeout under 11 s together
 with a block-on-failure option, and the optional Codex exec-policy file, which
 Codex applies natively.
 
@@ -148,7 +148,7 @@ taken as approval.
 | Evaluator unreachable, untrusted, or on another configuration | In-process evaluation (correct, slower) | `hooks.evaluator.enabled: false` |
 | Evaluator received the request but did not answer before the deadline | The decision it recorded, if any; otherwise in-process evaluation, which keeps the rule verdict unless that times out on the session's lock | none |
 | A session's lock stays taken for the 10 s a call waits, or until the hook's deadline if that comes first (`state_lock_timeout`) | Stricter of `on_error` and `on_unevaluable` (default `ask`); `error` record | Raise either |
-| A call reaches the hook's 25 s deadline. Every wait is cut to what is left of that one deadline; one scan already in flight is not interrupted, so a single slow scan can still run past it and reach the harness's own timeout (see "Hook crashes, times out or is missing"). Reading the configuration is not interrupted either: its files are bounded in size and nesting instead. A `hooks.evaluator.request_timeout_ms` raised well above its default can use the deadline up before the fallback evaluates | No time left before the evaluation starts: not evaluated, no decision recorded, nothing journaled; stricter of `on_error` and `on_unevaluable` (default `ask`); `error` record (`hook_deadline`). A decision already evaluated is always delivered | Raise either |
+| A call reaches the hook's 25 s deadline (9 s in detect-only mode). Every wait is cut to what is left of that one deadline; one scan already in flight is not interrupted, so a single slow scan can still run past it and reach the harness's own timeout (see "Hook crashes, times out or is missing"). Reading the configuration is not interrupted either: its files are bounded in size and nesting instead. The wait for the evaluator always leaves time for the fallback to evaluate: 5 s, or 3 s in detect-only mode | No time left before the evaluation starts: not evaluated, no decision recorded, nothing journaled; stricter of `on_error` and `on_unevaluable` (default `ask`); `error` record (`hook_deadline`), which is missing where the harness ends the hook first: some events that are no tool call have a timeout of 10 s or less. A decision already evaluated is always delivered | Raise either |
 
 The agent's OS user can edit `state.json`, and an older build on the same
 session can write without the [16 MiB limit](../hooks/adr/0004-decisions-and-enforcement-accounting.md#addendum-2026-12-17-session-ledger-size).

@@ -221,13 +221,27 @@ all of them before anything else runs:
 | --- | --- |
 | A decision on stdout | Nothing is written to stdout, whatever was evaluated |
 | A non-zero exit status (a block on Copilot CLI; exit 2 on Claude Code) | The exit status is 0 |
-| Not returning in time, where the harness blocks on a failed hook (`settings --fail-closed`) | The hook gives up and exits 0 after 20 s |
+| Not returning in time, where the harness blocks on a failed hook (`settings --fail-closed`) | The hook gives up and exits 0 after 10 s, with an `error` record (`hook_deadline`) |
 
 This holds on every path, not only for rule verdicts: an unreadable or
 oversized payload, a failure policy of `deny` (`on_error`, `on_unevaluable`),
 a session lock that stays taken, and a panic all end the same way. What the
 hook would have returned is in telemetry (`decision.returned: false`), and so
 is what it could not read (`error` records).
+
+The harness still holds the call until the hook ends: a fraction of a second
+with the [evaluator](architecture.md#performance), one or two without it, and
+more for very large input. Only waiting is known to reach the 10 s: a session's
+lock that another process holds, an evaluator that does not answer, or a badly
+overloaded machine. Such a call runs without a verdict, and its record says so.
+Reading the configuration is not interrupted.
+
+There is no `hook_deadline` record where the harness ends the hook first. The
+generated settings give some events 10 s or less: on Claude Code and Codex CLI
+permission requests, prompts, session and subagent events, and `Stop` on Codex
+CLI and Antigravity. The hooks before and after a tool call have 30 s or more.
+OpenCode and Pi wrappers have
+[a limit of their own](harnesses/opencode.md#install-the-pilot).
 
 The gate opens only for a configuration that **was read and says
 `hooks.mode: enforce`**. Everything else is detect-only:
@@ -364,14 +378,37 @@ harness files, but some blocking stays:
   OpenCode or Pi wrapper with `mode: "enforce"` denies a call when it cannot
   reach the hook. Set the wrapper back to `mode: "detect_only"`.
 
+### Upgrade or move the binary
+
+The generated command is a bare `telltale`, which the harness finds through its
+`PATH`, unless you passed `settings` another command. An OpenCode or Pi wrapper
+names a path in `executable`.
+
+- **To upgrade**, replace the binary where it is, in one step (a rename, as
+  package managers do). On Windows a running `telltale.exe` cannot be replaced,
+  and the evaluator is one: end the harness sessions, then end the process whose
+  ID is in `evaluator.pid` in the hooks state directory
+  (`%LOCALAPPDATA%\telltale\hooks` by default), after checking that it is a
+  `telltale.exe`, since an evaluator that was ended leaves the file behind. A
+  `telltale watch` from the same file has to stop too.
+- **To move it**, install the new one first. Where a command or `executable`
+  names the old path, generate the settings again or change it; for a bare
+  `telltale`, see that the harness's `PATH` finds the new one. End the old
+  harness sessions, which may keep the hook they loaded, start new ones, check
+  them as above, and remove the old binary last. On Codex, a changed handler
+  runs nothing until it is trusted again.
+
+While the harness finds no binary, it does what the next section says.
+
 ### Remove
 
 Switching a harness off means removing Telltale's entries from that
 harness's files. Do that before the binary ever goes: with the binary gone
 and the entries left, Copilot CLI blocks every tool call, and so do Claude
-Code with `onFailure: block` and an OpenCode or Pi wrapper in enforce mode;
-Claude Code without it, Codex CLI and a detect-only wrapper run every call
-unchecked.
+Code with `onFailure: block`, Cursor with `failClosed` and an OpenCode or Pi
+wrapper in enforce mode; without those options, and on Codex CLI and
+Antigravity, every call runs unchecked. Sessions that are already running may
+keep the hook they loaded: end them before the binary goes.
 
 1. Take out only what Telltale generated, where you put it, and keep every
    other hook and setting:
@@ -384,6 +421,9 @@ unchecked.
      saved the exec-policy rules there. If removal shifts other handlers
      within the same event, review and trust those handlers again in `/hooks`
      before starting a headless run.
+   - Cursor: from each event in `hooks.json`, the entries whose command runs
+     `telltale hooks cursor hook`.
+   - Antigravity: Telltale's named entry in `hooks.json`.
    - OpenCode, Pi: the `telltale.js` wrapper you created.
    - A managed copy: through whatever deployed it.
 2. Run `telltale hooks status` again, from each project and with the
@@ -461,7 +501,7 @@ hooks:
     enabled: true        # TELLTALE_HOOKS_EVALUATOR
     autostart: true      # first evaluated hook starts it detached; hooks fall back in-process
     idle_timeout_secs: 1800
-    request_timeout_ms: 10000
+    request_timeout_ms: 10000   # longest wait for its answer; detect-only waits 6000 at most
     # socket: <path>     # default: <state dir>/evaluator.sock
 ```
 
