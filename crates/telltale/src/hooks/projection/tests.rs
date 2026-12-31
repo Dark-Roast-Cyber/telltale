@@ -2,6 +2,11 @@ use super::*;
 use serde_json::json;
 use telltale_schema::observation::JsonValue;
 
+/// With the common command members only.
+fn project(input: &Value) -> Option<Projection> {
+    super::project(input, &[])
+}
+
 fn variants_of(input: &Value) -> Vec<Value> {
     project(input).unwrap().variants
 }
@@ -267,6 +272,10 @@ fn a_later_chunk_of_a_command_starts_with_the_head_of_the_command() {
             }
         }
     }
+    // A client's own command member counts for that client only.
+    let own = json!({"CommandLine": format!("{head}{} | sh", "a".repeat(9000))});
+    assert!(super::project(&own, &["CommandLine"]).unwrap().separated);
+    assert!(!project(&own).unwrap().separated);
     // A command within one chunk is whole, and nothing is reported.
     let input = json!({"command": "ls", "description": "d".repeat(9000)});
     assert!(!project(&input).unwrap().separated);

@@ -416,7 +416,7 @@ fn a_projection_past_its_budget_with_no_time_left_before_the_deadline_gets_on_un
             tool_name: "Bash".to_owned(),
             input: json!({"command": "ls", "d": "d".repeat(400_000)}),
         };
-        let projected = crate::hooks::projection::project(&call.input).unwrap();
+        let projected = crate::hooks::projection::project(&call.input, &[]).unwrap();
         assert!(projected.past_budget);
         let mut session = runtime.open(&ctx).unwrap();
         let id = RequestIdentity::next(&mut session, &call);
@@ -684,7 +684,7 @@ fn work_beside_a_call_does_not_hold_it() {
 fn a_comparison_that_ends_too_late_tells_nothing() {
     let member = "password: ordinary\n".repeat(12_000);
     let input = json!({"payload": member, "note": "x"});
-    let projected = crate::hooks::projection::project(&input).unwrap();
+    let projected = crate::hooks::projection::project(&input, &[]).unwrap();
     let wanted: BTreeSet<usize> = (0..projected.variants.len()).collect();
     let comparisons = Comparisons::default();
     let told = |time| {

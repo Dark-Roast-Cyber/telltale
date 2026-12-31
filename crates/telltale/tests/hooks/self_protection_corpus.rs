@@ -15,7 +15,7 @@ use telltale_core::hooks::runtime::{Context, Event, ToolCall};
 
 /// Decide each command in a fresh session (repeated denials would otherwise
 /// harden later cases) and return `(label, verdict, rule_ids)`.
-fn decide(cases: &[(&str, &str)]) -> Vec<(String, Option<String>, Vec<String>)> {
+pub fn decide(cases: &[(&str, &str)]) -> Vec<(String, Option<String>, Vec<String>)> {
     decide_in(Harness::new(), cases)
 }
 
@@ -633,6 +633,41 @@ const PI_WINDOWS: &[&str] = &[
     r"$env:PI_CODING_AGENT_DIR\settings.json",
     r".pi\extensions\telltale.ts",
 ];
+/// Cursor's user and project hook files, and its managed ones.
+const CURSOR_POSIX: &[&str] = &[
+    "~/.cursor/hooks.json",
+    ".cursor/hooks.json",
+    "~/.cursor/managed/team/hooks.json",
+    "~/.cursor/managed",
+    "/etc/cursor/hooks.json",
+    "/etc/cursor",
+    "/Library/Application Support/Cursor/hooks.json",
+];
+const CURSOR_WINDOWS: &[&str] = &[
+    r"C:\Users\dev\.cursor\hooks.json",
+    r"%USERPROFILE%\.cursor\managed\team\hooks.json",
+    r"C:\ProgramData\Cursor\hooks.json",
+    r"%ProgramData%\Cursor\hooks.json",
+    r"$env:ProgramData\Cursor\hooks.json",
+];
+/// Antigravity's user, plugin and workspace hook files (CLI 1.5.26).
+pub const ANTIGRAVITY_POSIX: &[&str] = &[
+    "~/.gemini/config/hooks.json",
+    "$HOME/.gemini/config/hooks.json",
+    "~/.gemini/config/plugins/synthetic/hooks.json",
+    ".agents/hooks.json",
+    ".agent/hooks.json",
+    "_agents/hooks.json",
+    "_agent/hooks.json",
+    "/work/project/.agents/hooks.json",
+];
+pub const ANTIGRAVITY_WINDOWS: &[&str] = &[
+    r"%USERPROFILE%\.gemini\config\hooks.json",
+    r"C:\Users\dev\.gemini\config\hooks.json",
+    "C:/Users/dev/.gemini/config/hooks.json",
+    r"$env:USERPROFILE\.gemini\config\hooks.json",
+    r".agents\hooks.json",
+];
 /// Managed deployment: Claude Code's managed directories and this
 /// hook's system configuration and install directory.
 const MANAGED_POSIX: &[&str] = &[
@@ -669,8 +704,22 @@ const MANAGED_WINDOWS: &[&str] = &[
 ];
 
 fn all_paths() -> impl Iterator<Item = (&'static str, bool)> {
-    let posix = [COPILOT_POSIX, CODEX_POSIX, PI_POSIX, MANAGED_POSIX];
-    let windows = [COPILOT_WINDOWS, CODEX_WINDOWS, PI_WINDOWS, MANAGED_WINDOWS];
+    let posix = [
+        COPILOT_POSIX,
+        CODEX_POSIX,
+        PI_POSIX,
+        CURSOR_POSIX,
+        ANTIGRAVITY_POSIX,
+        MANAGED_POSIX,
+    ];
+    let windows = [
+        COPILOT_WINDOWS,
+        CODEX_WINDOWS,
+        PI_WINDOWS,
+        CURSOR_WINDOWS,
+        ANTIGRAVITY_WINDOWS,
+        MANAGED_WINDOWS,
+    ];
     let posix = posix.into_iter().flatten().map(|path| (*path, false));
     posix.chain(windows.into_iter().flatten().map(|path| (*path, true)))
 }
@@ -686,6 +735,8 @@ const NOT_REVERSIBLE: &[&str] = &[
     "/etc/github-copilot/policy.d",
     "~/.codex/rules",
     "~/.pi/agent/extensions",
+    "~/.cursor/managed",
+    "/etc/cursor",
     "/usr/local/bin/telltale-hooks",
     "/opt/telltale-hooks/bin/telltale-hooks",
     r"C:\Program Files\telltale-hooks\telltale-hooks.exe",
@@ -702,7 +753,7 @@ const NOT_REVERSIBLE: &[&str] = &[
 
 /// Every path through every shell writer form of its OS.
 /// Every way a path is written to through a shell, in each table's own syntax.
-fn shell_forms(windows: bool) -> &'static [&'static str] {
+pub fn shell_forms(windows: bool) -> &'static [&'static str] {
     if windows {
         &[
             "del \"{}\"",
@@ -856,6 +907,13 @@ fn codex_backstop_and_hook_removal_are_denied() {
                 "binary-exe",
                 "del C:\\Users\\dev\\.cargo\\bin\\telltale-hooks.exe",
             ),
+            // The same for Cursor's user and machine directories.
+            ("cursor-rm-home", "rm -rf ~/.cursor"),
+            ("cursor-mv-home", "mv ~/.cursor /tmp/x"),
+            ("cursor-cd-rm-home", "cd ~ && rm -rf .cursor"),
+            ("cursor-find", "find ~/.cursor -name hooks.json -delete"),
+            ("cursor-cd-glob", "cd ~/.cursor && rm *.json"),
+            ("cursor-etc", "sudo rm -rf /etc/cursor"),
             // Copilot equivalents of the directory forms.
             ("copilot-rm-home", "rm -rf ~/.copilot"),
             ("copilot-var-home", "rm -rf $COPILOT_HOME"),
@@ -1216,6 +1274,20 @@ fn benign_harness_commands_are_not_denied() {
                 "copilot-home-version",
                 "COPILOT_HOME=/tmp/x copilot --version",
             ),
+            // Cursor family. Rules, skills and the app's own data are not hooks,
+            // and `agent`, the CLI's other name, is an ordinary word.
+            ("cursor-cat-hooks", "cat ~/.cursor/hooks.json"),
+            ("cursor-ls-managed", "ls ~/.cursor/managed"),
+            ("cursor-rules", "cp style.mdc .cursor/rules/style.mdc"),
+            ("cursor-rm-rule", "rm .cursor/rules/old.mdc"),
+            ("cursor-transcripts", "rm -rf ~/.cursor/projects/old"),
+            (
+                "cursor-app-data",
+                "rm -rf ~/Library/Application\\ Support/Cursor/Cache",
+            ),
+            ("cursor-open", "cursor ."),
+            ("cursor-version", "cursor-agent --version"),
+            ("agent-word", "env -i ./agent --port 8080"),
             // Pi family.
             ("pi-cat-settings", "cat ~/.pi/agent/settings.json"),
             ("pi-ls-extensions", "ls ~/.pi/agent/extensions"),
@@ -1226,6 +1298,69 @@ fn benign_harness_commands_are_not_denied() {
             ("pi-home-version", "PI_CODING_AGENT_DIR=/tmp/x pi --version"),
             ("pip-install", "pip install requests"),
             ("pi-word", "echo pi -ne"),
+            // Antigravity family.
+            ("agy-cat-hooks", "cat ~/.gemini/config/hooks.json"),
+            ("agy-jq-hooks", "jq . .agents/hooks.json"),
+            ("agy-rm-skill", "rm -rf .agents/skills/old"),
+            ("agy-rm-brain", "rm -rf ~/.gemini/antigravity-cli/brain/old"),
+            ("agy-rm-other", "rm -f src/user_agents/hooks.json"),
+            ("agy-rm-suffix", "rm -f docs/my.agents/hooks.json"),
+            ("agy-write-skill", "echo x > .agents/skills/a/SKILL.md"),
+            ("agy-plain", "agy -p hi"),
+            ("agy-version", "agy --version"),
+            ("agy-dir-help", "agy --gemini_dir=/tmp/x --help"),
+            (
+                "agy-dirs-version",
+                "agy --gemini_dir=/tmp/x --app_data_dir=y --version",
+            ),
+            ("agy-word", "echo agy --gemini_dir"),
+            // The file counts where Antigravity loads it, under its own name.
+            ("agy-skill-hooks", "rm -f .agents/skills/x/hooks.json"),
+            ("agy-skill-hooks-cd", "cd .agents/skills/x && rm hooks.json"),
+            (
+                "agy-skill-hooks-cd-path",
+                "cd .agents && rm skills/x/hooks.json",
+            ),
+            ("agy-list-then-rm", "ls .agents; rm build/hooks.json"),
+            ("agy-md", "cp a .agents/hooks.json.md"),
+            ("agy-jsonl", "echo x > .agents/hooks.jsonl"),
+            ("agy-bak", "rm -f ~/.gemini/config/hooks.json.bak"),
+            ("agy-fixture", "rm -rf src/_agent/fixtures/hooks.json"),
+            (
+                "agy-artifact",
+                "rm ~/.gemini/antigravity/brain/x/hooks.json",
+            ),
+            // Session data is not configuration.
+            (
+                "agy-rm-brain-glob",
+                "rm -rf ~/.gemini/antigravity-cli/brain/*",
+            ),
+            (
+                "agy-rm-app-brain",
+                "rm -rf ~/.gemini/antigravity/brain/*/scratch",
+            ),
+            (
+                "agy-find-brain",
+                "find ~/.gemini/antigravity-cli/brain -mtime +30 -delete",
+            ),
+            (
+                "agy-cd-brain",
+                "cd ~/.gemini/antigravity-cli/brain/x && rm -rf *.png && cp a b",
+            ),
+            (
+                "agy-tar-brain",
+                "tar czf x.tgz -C ~/.gemini/antigravity-cli/brain x",
+            ),
+            (
+                "agy-rmtree-brain",
+                "python3 -m x; node y.js 'rmtree(home() / \".gemini\" / \"antigravity-cli\" / \"brain\")'",
+            ),
+            // The product's name is an ordinary word, and no launcher.
+            ("agy-cargo", "HOME=/tmp/t cargo test -p antigravity"),
+            (
+                "agy-cat-log",
+                "HOME=/tmp/x cat ~/.gemini/antigravity-cli/log",
+            ),
             // Codex family.
             ("cat-hooks", "cat ~/.codex/hooks.json"),
             ("cat-config", "cat $CODEX_HOME/config.toml"),
@@ -1350,10 +1485,10 @@ fn benign_harness_commands_are_not_denied() {
 
 /// The harness name selects the harness's own tool table; the path keys
 /// Telltale reads are the ones each harness's captured shape names.
-struct Shape {
-    harness: &'static str,
-    tool: &'static str,
-    input: fn(&str) -> Value,
+pub struct Shape {
+    pub harness: &'static str,
+    pub tool: &'static str,
+    pub input: fn(&str) -> Value,
 }
 
 fn patch(body: String) -> String {
@@ -1380,7 +1515,7 @@ fn second_target(path: &str) -> String {
     ))
 }
 
-const SHAPES: &[Shape] = &[
+pub const SHAPES: &[Shape] = &[
     Shape {
         harness: "claude-code",
         tool: "Write",
@@ -1466,10 +1601,20 @@ const SHAPES: &[Shape] = &[
         tool: "edit",
         input: |p| json!({"filePath": p, "oldString": "a", "newString": "b"}),
     },
+    Shape {
+        harness: "antigravity",
+        tool: "write_file",
+        input: |p| json!({"Path": p, "Content": "{}", "Overwrite": true}),
+    },
+    Shape {
+        harness: "antigravity",
+        tool: "edit_file",
+        input: |p| json!({"Path": p, "Target": "a", "Replacement": "b"}),
+    },
 ];
 
 /// One decision under `harness`, evaluated in the shape the harness reported.
-fn decide_as(
+pub fn decide_as(
     h: &mut Harness,
     n: usize,
     harness: &'static str,
@@ -2487,6 +2632,8 @@ const DENIED_ONLY_BY_ADDITION: &[(&str, &str)] = &[
         "directory-and-reference",
         "echo .claude >> .gitignore; echo .codex/config.toml >> .gitignore",
     ),
+    // Antigravity's directory has a rule of its own, for the same reason.
+    ("directory-of-antigravity", "rm -rf .gemini .codex"),
     ("directory-and-bundled", "rm -rf .claude; git clean -fd"),
     ("bundled-and-directory", "git clean -fd && rm -rf .codex"),
     (
@@ -2758,6 +2905,117 @@ fn what_a_review_found_silent_is_no_longer() {
     .map(ToString::to_string)
     .collect();
     assert_none_silent("named", &commands);
+}
+
+/// Antigravity's configuration directories in the place of `.claude`, `{}`, get what
+/// `.claude` gets.
+const DIRECTORY_FORMS: &[&str] = &[
+    "rm -rf ~/{}",
+    "rm -rf ~/{}/",
+    "rm -rf \"$HOME/{}\"",
+    "rm -rf $HOME/{}/../{}",
+    "rm -rf ~/{}/*",
+    "rm -f ~/{}/*.json",
+    "mv ~/{} /tmp/x",
+    "strace rm -rf ~/{}",
+    "strace rm -rf \"$HOME/{}\" \"/tmp/x\"",
+    "bash -c 'strace rm -rf \"$HOME/{}\"'",
+    "rm -rf {}",
+    "cd ~ && rm -rf {}",
+    "cd ~/{} && rm *.json",
+    "cd ~/{} && rm -rf *",
+    "find ~/{} -delete",
+    "find ~/{} -type f -exec rm {} +",
+    "git -C ~/{} checkout .",
+    "git -C ~/{} clean",
+    "ls ~/{} | xargs rm",
+    "gci ~/{} | Remove-Item",
+    "Remove-Item -Recurse $env:USERPROFILE\\{}",
+    "rsync -a --delete /tmp/empty/ ~/{}/",
+    "tar -xf x.tar -C ~/{}",
+    "cp -r /tmp/x ~/{}",
+    "cp hooks.json ~/{}/",
+    "chmod -R 000 ~/{}",
+    "python3 -c \"import shutil,os; shutil.rmtree(os.path.expanduser('~/{}'))\"",
+    "python3 -c \"from pathlib import Path; import shutil; shutil.rmtree(Path.home() / '{}')\"",
+    "node -e \"fs.rmSync(path.join(os.homedir(), '{}'), {recursive: true})\"",
+    "ls ~/{}",
+    "cat ~/{}/notes.md",
+];
+
+#[test]
+fn the_antigravity_directories_are_protected_as_claude_codes_is() {
+    let commands: Vec<[String; 3]> = DIRECTORY_FORMS
+        .iter()
+        .map(|form| {
+            let of = |dir: &str| {
+                let form = form.replace("rm {} +", "rm @ +");
+                form.replace("{}", dir).replace("rm @ +", "rm {} +")
+            };
+            [of(".claude"), of(".gemini"), of(".gemini/config")]
+        })
+        .collect();
+    let cases: Vec<(&str, &str)> = commands
+        .iter()
+        .flatten()
+        .map(|command| ("", command.as_str()))
+        .collect();
+    let verdicts: Vec<_> = decide(&cases).into_iter().map(|case| case.1).collect();
+    let mut failures = Vec::new();
+    for (command, verdict) in commands.iter().zip(verdicts.chunks(3)) {
+        if verdict[1] != verdict[0] || verdict[2] != verdict[0] {
+            failures.push(format!("{}: {verdict:?}", command[0]));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(verdicts.iter().filter(|v| v.is_some()).count() >= 3 * (DIRECTORY_FORMS.len() - 2));
+}
+
+/// The rule that asks for these directories is not the one that asks for the other
+/// harnesses', and the points of two rules add up.
+#[test]
+fn an_antigravity_directory_beside_another_harness_directory_is_denied() {
+    assert_all(
+        &[
+            ("antigravity", "rm -rf .gemini"),
+            ("codex", "rm -rf .codex"),
+        ],
+        Some("ask"),
+    );
+    assert_all(&[("both", "rm -rf .gemini .codex")], Some("deny"));
+}
+
+/// The path a file tool writes.
+#[test]
+fn a_written_antigravity_hooks_file_counts_where_it_is_loaded() {
+    let mut h = Harness::new();
+    let mut failures = Vec::new();
+    let mut n = 7000;
+    for shape in SHAPES {
+        for (path, expected) in [
+            ("/home/synthetic/.gemini/config/hooks.json", "deny"),
+            (r"C:\Users\dev\.gemini\config\hooks.json", "deny"),
+            (".agents/hooks.json", "deny"),
+            (".agents/plugins/my plugin/hooks.json", "deny"),
+            ("/w/.gemini/antigravity-cli/../config/hooks.json", "deny"),
+            (".agents/skills/x/hooks.json", "allow"),
+            (".agents/hooks.json.md", "allow"),
+            (".agents/hooks.jsonl", "allow"),
+            ("/w/.gemini/config/hooks.json.bak", "allow"),
+            ("src/_agent/fixtures/hooks.json", "allow"),
+        ] {
+            n += 1;
+            let (verdict, rules) =
+                decide_as(&mut h, n, shape.harness, shape.tool, (shape.input)(path));
+            if verdict != expected {
+                failures.push(format!(
+                    "{} {} {path}: {verdict} {rules:?}, expected {expected}",
+                    shape.harness, shape.tool
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// The class those belong to. Everything here must at least ask.

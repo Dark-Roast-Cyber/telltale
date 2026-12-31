@@ -65,10 +65,31 @@ fn acquisition_denominator_matches_builtin_sources() {
                 "copilot.session_events",
                 SourceKind::Jsonl,
             ),
+            (
+                ClientId::ClaudeCowork,
+                "claude_cowork.projects",
+                SourceKind::Jsonl,
+            ),
+            (
+                ClientId::Cursor,
+                "cursor.agent_transcripts",
+                SourceKind::Jsonl,
+            ),
+            (
+                ClientId::Antigravity,
+                "antigravity.cli_transcripts",
+                SourceKind::Jsonl,
+            ),
+            (
+                ClientId::Antigravity,
+                "antigravity.app_transcripts",
+                SourceKind::Jsonl,
+            ),
         ])
         .collect::<std::collections::BTreeSet<_>>();
     let registered = crate::clients::supported_clients()
         .iter()
+        .chain(crate::clients::experimental_clients())
         .flat_map(|client| {
             client
                 .sources
@@ -76,7 +97,7 @@ fn acquisition_denominator_matches_builtin_sources() {
                 .map(move |source| (client.id, source.id, source.kind))
         })
         .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(expected.len(), 10);
+    assert_eq!(expected.len(), 14);
     assert_eq!(expected, registered);
     // Hook-journal identities are host-fed: no registered source is one.
     for client in ClientId::ALL {
@@ -111,7 +132,7 @@ fn acquisition_denominator_matches_builtin_sources() {
 fn dispatcher_rejects_identity_and_kind_before_io() {
     let directory = tempdir().unwrap();
     let missing = directory.path().join("private-missing-source");
-    let clients = crate::clients::supported_clients();
+    let clients = &crate::clients::selected_registry(ClientId::ALL);
     for (client, definition) in clients
         .iter()
         .flat_map(|client| client.sources.iter().map(move |source| (client.id, source)))

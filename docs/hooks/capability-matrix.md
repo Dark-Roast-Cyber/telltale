@@ -36,6 +36,29 @@ Records carry v2 action records for the `pi` client
 No Pi binary has been run with the extension: capture, enforcement and
 macOS/Windows behavior are **not qualified**.
 
+### Cursor (experimental)
+
+The [contract](harnesses/cursor.md) was read in the code of `cursor-agent`
+2026.08.04 (**Src**). Read there, not run: a `deny` or exit 2 on `preToolUse`
+stops the call, an `ask` does not, and a failed hook lets the call run unless
+its entry has `failClosed: true`. Telltale returns an `ask` as a deny. Capture,
+enforcement, the desktop app, macOS and Windows are **not qualified**.
+
+### Antigravity (experimental)
+
+**Needs CLI 1.5.27 or later**: the vendor's changelog says earlier versions
+silently ignored a hook's `deny` on some tools. **E2E** at CLI 1.5.30, Linux,
+print mode, scripted model: permitted control and denied twin joined to one call,
+deny in a subagent and under `--dangerously-skip-permissions`, ask returned as
+deny, and a refused write to the hook file. A returned `ask` does **not** stop a
+call that an allow rule or that flag covers, and every hook failure lets the call
+run, with no fail-closed option (E2E at 1.5.26 and 1.5.30). At 1.5.26 a stub deny
+blocked all 18 offered tools; the changelog's case was not reproduced. **Not
+qualified:** the desktop app (its version with the fix is unknown), the IDE,
+interactive use, macOS, Windows and a real model
+([results](e2e/2026-12-30-antigravity-cli-1.5.30.md),
+[contract](harnesses/antigravity.md)).
+
 ## Implementation status
 
 | Harness | Version pinned | Adapter | Real enforcement tests |
@@ -45,7 +68,8 @@ macOS/Windows behavior are **not qualified**.
 | OpenAI Codex CLI | 0.166.0 (rust-v0.166.0) | Implemented | Yes, scripted model; real-model run pending ([results](e2e/2026-11-04-codex-cli-0.166.0.md)) |
 | OpenCode v2 (request-only pilot) | 2.2.5 | Implemented | Standalone pilot; settlement and service qualification remain limited ([contract](harnesses/opencode.md)) |
 | Pi (request-only extension) | 1.7.0 (source only) | Implemented | None yet: no capture or real run; process tests of the extension and synthetic payloads only ([contract](harnesses/pi.md)) |
-| Cursor | unpinned | Not started | — |
+| Cursor (experimental) | 2026.08.04 (`cursor-agent`, code only) | Implemented | None: no capture or real run, synthetic payloads only ([contract](harnesses/cursor.md)) |
+| Google Antigravity (experimental) | CLI 1.5.30; app unpinned | Implemented | CLI: yes, print mode, scripted model ([results](e2e/2026-12-30-antigravity-cli-1.5.30.md)). Desktop app: none |
 | Gemini CLI | 0.66.0 | Not started | — |
 | OpenClaw | 2026.10.10 | Not started | — |
 | Hermes Agent | 0.19.0 | Not started | — |

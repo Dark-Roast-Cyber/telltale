@@ -15,6 +15,7 @@ fn a_hook_journal_declares_only_the_text_hooks_decide_whole() {
         ("NotebookEdit", &["new_source"], false, false),
         ("PowerShell", &["command"], false, false),
         ("SendMessage", &["message"], false, false),
+        ("Shell", &["command"], false, false),
         ("SubagentHandback", &["message"], false, false),
         ("Task", &["prompt"], false, false),
         ("Write", &["content"], false, false),
@@ -26,14 +27,17 @@ fn a_hook_journal_declares_only_the_text_hooks_decide_whole() {
             false,
             false,
         ),
+        ("edit_file", &["Replacement", "Target"], false, false),
         ("exec", &[], true, false),
         ("execute", &["code"], false, false),
         ("patch", &["patchText"], false, false),
         ("powershell", &["command"], false, false),
+        ("run_command", &["CommandLine"], false, false),
         ("shell", &["command"], true, false),
         ("subagent", &["prompt"], false, false),
         ("task", &["prompt"], false, false),
         ("write", &["content"], false, false),
+        ("write_file", &["Content"], false, false),
     ];
     let mut names: Vec<_> = ClientId::ALL
         .iter()
@@ -57,6 +61,12 @@ fn a_hook_journal_declares_only_the_text_hooks_decide_whole() {
             .collect();
         let expected: Vec<_> = expected
             .iter()
+            // An experimental client's rows are its own.
+            .filter(|(name, ..)| match *name {
+                "Shell" => *client == ClientId::Cursor,
+                "edit_file" | "run_command" | "write_file" => *client == ClientId::Antigravity,
+                _ => true,
+            })
             .map(|(name, keys, whole, strict)| {
                 (
                     *name,

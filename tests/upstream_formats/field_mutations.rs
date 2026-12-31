@@ -28,6 +28,7 @@ const FIELDS: &[&str] = &[
     "requestId",
     "sessionId",
     "session_id",
+    "step_index",
     "tool",
     "toolCallId",
     "toolName",
@@ -223,7 +224,19 @@ fn damage(
             && (record.pointer("/data/toolCallId") == id
                 || requests.is_some_and(|all| all.iter().any(|call| call.get("toolCallId") == id)))
     };
-    let others = changed.iter().filter(|at| ***at != index && !is_result(at));
+    // An Antigravity result has no ID at all: it is known by its place in the
+    // unbroken run of results that follows the step with the calls.
+    let is_in_run = |at: &u64| {
+        let is_run_step = |record: &Value| record["type"] == "GENERIC";
+        (record.get("tool_calls").is_some() || is_run_step(record))
+            && *at > index
+            && records[index as usize + 1..=*at as usize]
+                .iter()
+                .all(is_run_step)
+    };
+    let others = changed
+        .iter()
+        .filter(|at| ***at != index && !is_result(at) && !is_in_run(at));
     if others.count() > usize::from(web_search) {
         return Some(format!("changes records {changed:?}"));
     }
@@ -244,7 +257,7 @@ fn a_wrong_value_in_a_naming_field_costs_at_most_its_own_record() {
             continue;
         };
         let (client, def) = source_def(&acquire.source_id);
-        let path = directory.path().join(name.replace('/', "-"));
+        let path = input_path(directory.path(), &def, &name.replace('/', "-"));
         write_input(&name, &acquire.input, &path);
         let source = Source {
             client: client.id,

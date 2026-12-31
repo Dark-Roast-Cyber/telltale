@@ -158,6 +158,14 @@ fn listed_rule_ids(rule_ids: &[String]) -> String {
 /// harness IDs by the prefix alone.
 pub const SYNTHETIC_ID_PREFIX: &str = "tth-syn-";
 
+/// The argument keys that hold a command in the tools of the harness an event
+/// belongs to.
+fn own_commands(ctx: &Context) -> Vec<&'static str> {
+    crate::hooks::harness::Harness::from_name(ctx.harness)
+        .map(|harness| telltale_sources::command_keys(harness.adapter().client))
+        .unwrap_or_default()
+}
+
 /// A stateless correlation key over what both the pre and the post event of
 /// a harness without call IDs carry: session, agent, tool name and the
 /// canonical (sorted-key) JSON of the tool input. Repeats when the same call
@@ -1894,7 +1902,9 @@ impl Runtime {
             && first.status == EvalStatus::NotEvaluated
         {
             projection_limit = first.failure_code.clone();
-            if let Some(projected) = crate::hooks::projection::project(&call.input) {
+            if let Some(projected) =
+                crate::hooks::projection::project(&call.input, &own_commands(ctx))
+            {
                 separated = projected.separated;
                 past_budget = projected.past_budget;
                 let line;
@@ -2311,7 +2321,12 @@ impl Runtime {
                 HISTORY_STRING_BYTES.min(self.config.window.max_result_bytes),
             ),
         };
-        let history_input = bound_history(input, string_bytes, LOCAL_MAX_VALUE_BYTES);
+        let history_input = bound_history(
+            input,
+            string_bytes,
+            LOCAL_MAX_VALUE_BYTES,
+            &own_commands(ctx),
+        );
         Line::tool_use(
             &ctx.session_id,
             &id.uuid,

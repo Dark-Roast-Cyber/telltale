@@ -3,7 +3,7 @@ use super::*;
 /// The rule covers every client, including one with no registered source.
 #[test]
 fn every_clients_hook_journal_is_outside_the_registry() {
-    let registered = crate::clients::supported_clients();
+    let registered = &crate::clients::selected_registry(ClientId::ALL);
     for client in ClientId::ALL {
         let id = client.hook_journal_source_id();
         assert!(id.ends_with(".hooks"));

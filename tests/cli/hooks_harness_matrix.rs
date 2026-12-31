@@ -157,6 +157,18 @@ pub(crate) const ENTRIES: &[Entry] = &[
         can_grant: false,
         prompt: None,
     },
+    Entry {
+        harness: "antigravity",
+        flags: &[],
+        can_ask: false,
+        payload: |command| {
+            let mut payload = captured("antigravity/1.5.30/lifecycle.jsonl", "event", "PreToolUse");
+            payload["toolCall"]["args"]["CommandLine"] = command.into();
+            payload
+        },
+        can_grant: false,
+        prompt: None,
+    },
 ];
 
 /// What one hook run handed the harness.
@@ -193,6 +205,7 @@ impl Run {
                 }
                 (&output["output"]["decision"], &output["output"]["reason"])
             }
+            "antigravity" => (&output["decision"], &output["reason"]),
             other => panic!("unknown harness {other}"),
         };
         Some((
@@ -393,7 +406,8 @@ fn a_download_in_a_session_with_an_odd_id_is_decided_as_in_any_other() {
             Value::Object(object) => object
                 .iter_mut()
                 .map(|(key, value)| match key.as_str() {
-                    "session_id" | "sessionId" | "sessionID" => {
+                    "session_id" | "sessionId" | "sessionID" | "conversationId"
+                    | "rootConversationId" => {
                         *value = json!(id);
                         1
                     }
@@ -516,7 +530,7 @@ fn generated_settings_block_on_failure_only_when_asked() {
         assert_eq!(files_under(home.path()), before, "{harness} {flags:?}");
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
-    for harness in ["claude-code", "codex-cli", "copilot-cli"] {
+    for harness in ["claude-code", "codex-cli", "copilot-cli", "antigravity"] {
         for enforcing in [false, true] {
             let printed = settings(harness, &[], enforcing);
             assert!(!printed.is_empty(), "{harness}");
@@ -713,7 +727,7 @@ fn check_says_how_an_ask_reaches_the_user() {
     assert!(
         stdout.contains(
             "\nasks: human (hooks.ask: human): the harness's approval prompt on claude-code, copilot-cli; \
-             through the model on codex-cli, opencode, pi (a deny that tells the model to ask the user)\n"
+             through the model on codex-cli, opencode, pi, cursor, antigravity (a deny that tells the model to ask the user)\n"
         ),
         "{stdout}"
     );
@@ -1101,7 +1115,7 @@ fn check_says_whether_a_stopped_call_can_be_allowed() {
     );
     let on = "grants: on (hooks.grants.enabled: true): the user can allow";
     let how = "by typing `telltale allow` or `telltale allow session` as a prompt of its own \
-               on claude-code, copilot-cli, codex-cli; not on opencode, pi; \
+               on claude-code, copilot-cli, codex-cli; not on opencode, pi, cursor, antigravity; \
                rules under tth.tamper. are never covered";
     let clause = |what: &str| {
         format!(

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use walkdir::WalkDir;
 
+use crate::clients::{ClientDef, experimental_clients, supported_clients};
 use telltale_schema::clients::{ClientId, SourceKind};
 use telltale_schema::event::{PrivacySanitizer, SanitizationContext, path_hash};
 use telltale_schema::source::Source;
@@ -16,12 +17,30 @@ enum ConfigFormat {
     Toml,
 }
 
+/// The server keys a client's configuration has beside the common ones.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+struct ServerKeys {
+    /// The remote URL, read before `url`.
+    url: Option<&'static str>,
+    /// The only tools the client offers from the server, when not empty.
+    enabled_tools: Option<&'static str>,
+    /// `tools` may be an object keyed by tool name.
+    tools_by_name: bool,
+}
+
+const COMMON_KEYS: ServerKeys = ServerKeys {
+    url: None,
+    enabled_tools: None,
+    tools_by_name: false,
+};
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 struct McpConfigDef {
     client: ClientId,
     id: &'static str,
     relative_path: &'static str,
     format: ConfigFormat,
+    keys: ServerKeys,
 }
 
 /// Raw host-local configuration metadata, not a construction-sanitized observation.
@@ -75,44 +94,102 @@ impl std::fmt::Debug for McpServerInventory {
     }
 }
 
+/// Known configuration files. One of an experimental client is read only for a
+/// caller that names the client (see [`acquire_mcp_inventory_for_clients`]).
 const MCP_CONFIGS: &[McpConfigDef] = &[
     McpConfigDef {
         client: ClientId::Codex,
         id: "codex.mcp_config",
         relative_path: ".codex/config.toml",
         format: ConfigFormat::Toml,
+        keys: COMMON_KEYS,
     },
     McpConfigDef {
         client: ClientId::Claude,
         id: "claude.user_mcp_config",
         relative_path: ".claude.json",
         format: ConfigFormat::Json,
+        keys: COMMON_KEYS,
     },
     McpConfigDef {
         client: ClientId::Claude,
         id: "claude.project_mcp_config",
         relative_path: ".mcp.json",
         format: ConfigFormat::Json,
+        keys: COMMON_KEYS,
     },
     McpConfigDef {
         client: ClientId::OpenCode,
         id: "opencode.mcp_config",
         relative_path: ".config/opencode/opencode.json",
         format: ConfigFormat::Json,
+        keys: COMMON_KEYS,
     },
     McpConfigDef {
         client: ClientId::OpenClaw,
         id: "openclaw.mcp_config",
         relative_path: ".openclaw/config.json",
         format: ConfigFormat::Json,
+        keys: COMMON_KEYS,
     },
     McpConfigDef {
         client: ClientId::Qwen,
         id: "qwen.mcp_config",
         relative_path: ".qwen/settings.json",
         format: ConfigFormat::Json,
+        keys: COMMON_KEYS,
+    },
+    // https://antigravity.google/docs/mcp.md (read 2026-12-30). A file with
+    // comments or trailing commas, which the harness accepts, is reported as
+    // `invalid_json_mcp_config`.
+    McpConfigDef {
+        client: ClientId::Antigravity,
+        id: "antigravity.mcp_config",
+        relative_path: ".gemini/config/mcp_config.json",
+        format: ConfigFormat::Json,
+        keys: ServerKeys {
+            url: Some("serverUrl"),
+            enabled_tools: Some("enabledTools"),
+            tools_by_name: true,
+        },
+    },
+    McpConfigDef {
+        client: ClientId::Cursor,
+        id: "cursor.mcp_config",
+        relative_path: ".cursor/mcp.json",
+        format: ConfigFormat::Json,
+        keys: COMMON_KEYS,
     },
 ];
+
+/// Files looked for in the workspaces, by how their path ends, under the same
+/// opt-in.
+const WORKSPACE_MCP_CONFIGS: &[McpConfigDef] = &[
+    McpConfigDef {
+        client: ClientId::Claude,
+        id: "claude.workspace_mcp_config",
+        relative_path: ".mcp.json",
+        format: ConfigFormat::Json,
+        keys: COMMON_KEYS,
+    },
+    McpConfigDef {
+        client: ClientId::Cursor,
+        id: "cursor.workspace_mcp_config",
+        relative_path: ".cursor/mcp.json",
+        format: ConfigFormat::Json,
+        keys: COMMON_KEYS,
+    },
+];
+
+/// The files in `configs` of the clients in `registry`.
+fn configs_of<'a>(
+    configs: &'a [McpConfigDef],
+    registry: &[ClientDef],
+) -> impl Iterator<Item = &'a McpConfigDef> {
+    configs
+        .iter()
+        .filter(move |def| registry.iter().any(|client| client.id == def.client))
+}
 
 /// Local caller configuration; paths are deliberately not serializable telemetry.
 /// `Debug` leaves the path out.
@@ -274,8 +351,7 @@ impl McpInventoryObservation {
 pub fn collect_mcp_inventory(input: &McpInventoryInput) -> Vec<McpInventoryObservation> {
     let configs: Vec<McpConfigInput> = match input {
         McpInventoryInput::Configs(configs) => configs.iter().take(65).cloned().collect(),
-        McpInventoryInput::FixedRoot(root) => MCP_CONFIGS
-            .iter()
+        McpInventoryInput::FixedRoot(root) => configs_of(MCP_CONFIGS, supported_clients())
             .filter_map(|def| {
                 let path = root.join(def.relative_path);
                 path.symlink_metadata()
@@ -289,16 +365,8 @@ pub fn collect_mcp_inventory(input: &McpInventoryInput) -> Vec<McpInventoryObser
     for (index, input) in configs.into_iter().enumerate() {
         let definition = MCP_CONFIGS
             .iter()
+            .chain(WORKSPACE_MCP_CONFIGS)
             .find(|def| def.client == input.client && def.id == input.source_id);
-        let definition = definition.or_else(|| {
-            (input.client == ClientId::Claude && input.source_id == "claude.workspace_mcp_config")
-                .then(|| {
-                    MCP_CONFIGS
-                        .iter()
-                        .find(|def| def.id == "claude.project_mcp_config")
-                        .unwrap()
-                })
-        });
         let mut base = McpInventoryObservation {
             client: input.client,
             source_id: definition
@@ -328,13 +396,10 @@ pub fn collect_mcp_inventory(input: &McpInventoryInput) -> Vec<McpInventoryObser
         };
         let config = DiscoveredMcpConfig {
             client: input.client,
-            id: if input.source_id == "claude.workspace_mcp_config" {
-                "claude.workspace_mcp_config"
-            } else {
-                definition.id
-            },
+            id: definition.id,
             path: input.path,
             format: definition.format,
+            keys: definition.keys,
         };
         let parsed = read_mcp_config(&config, &mut remaining_bytes, 256 - observations.len());
         match parsed {
@@ -470,14 +535,46 @@ pub fn acquire_mcp_inventory_with_workspaces(
     root: &Path,
     workspace_roots: &[PathBuf],
 ) -> Vec<McpConfigInventory> {
+    acquire_mcp_inventory_for_clients(root, workspace_roots, &[])
+}
+
+/// [`acquire_mcp_inventory_with_workspaces`], followed by the files of each
+/// experimental client that `clients` names. `clients` limits no supported
+/// client: whose servers a call can reach does not depend on which sessions are
+/// read. Each experimental client is acquired by itself, with limits of its own,
+/// so what is found of the supported ones does not depend on an opt-in.
+pub fn acquire_mcp_inventory_for_clients(
+    root: &Path,
+    workspace_roots: &[PathBuf],
+    clients: &[ClientId],
+) -> Vec<McpConfigInventory> {
+    let mut result = acquire_configs_of(supported_clients(), root, workspace_roots);
+    for client in experimental_clients() {
+        if clients.contains(&client.id) {
+            let registry = std::slice::from_ref(client);
+            result.extend(acquire_configs_of(registry, root, workspace_roots));
+        }
+    }
+    result
+}
+
+/// The files of the clients in `registry`, under one set of limits.
+fn acquire_configs_of(
+    registry: &[ClientDef],
+    root: &Path,
+    workspace_roots: &[PathBuf],
+) -> Vec<McpConfigInventory> {
     let mut result = Vec::new();
-    let (configs, discovery_error) = discover_mcp_configs_in_workspaces(root, workspace_roots);
-    if let Some(reason) = discovery_error {
+    let (configs, discovery_error) =
+        discover_mcp_configs_in_workspaces(root, workspace_roots, registry);
+    if let Some(reason) = discovery_error
+        && let Some(workspace) = configs_of(WORKSPACE_MCP_CONFIGS, registry).next()
+    {
         result.push(McpConfigInventory {
             source: Source {
-                client: ClientId::Claude,
+                client: workspace.client,
                 kind: SourceKind::Json,
-                source_id: "claude.workspace_mcp_config".into(),
+                source_id: workspace.id.into(),
                 path: root.into(),
             },
             servers: Err(reason),
@@ -522,19 +619,20 @@ struct DiscoveredMcpConfig {
     id: &'static str,
     path: PathBuf,
     format: ConfigFormat,
+    keys: ServerKeys,
 }
 
 #[cfg(test)]
 fn discover_mcp_configs(root: &Path) -> (Vec<DiscoveredMcpConfig>, Option<&'static str>) {
-    discover_mcp_configs_in_workspaces(root, &[root.to_path_buf()])
+    discover_mcp_configs_in_workspaces(root, &[root.to_path_buf()], supported_clients())
 }
 
 fn discover_mcp_configs_in_workspaces(
     root: &Path,
     workspace_roots: &[PathBuf],
+    registry: &[ClientDef],
 ) -> (Vec<DiscoveredMcpConfig>, Option<&'static str>) {
-    let mut configs = MCP_CONFIGS
-        .iter()
+    let mut configs = configs_of(MCP_CONFIGS, registry)
         .filter_map(|definition| {
             let path = root.join(definition.relative_path);
             path.symlink_metadata()
@@ -544,6 +642,7 @@ fn discover_mcp_configs_in_workspaces(
                     id: definition.id,
                     path,
                     format: definition.format,
+                    keys: definition.keys,
                 })
         })
         .collect::<Vec<_>>();
@@ -552,6 +651,10 @@ fn discover_mcp_configs_in_workspaces(
     let mut workspace_roots = workspace_roots.to_vec();
     workspace_roots.sort();
     workspace_roots.dedup();
+    let workspace_configs: Vec<_> = configs_of(WORKSPACE_MCP_CONFIGS, registry).collect();
+    if workspace_configs.is_empty() {
+        workspace_roots.clear();
+    }
     let mut visited_entries = 0;
     'workspaces: for workspace_root in workspace_roots {
         // Count every visited entry, including errors and irrelevant files. Do
@@ -570,9 +673,12 @@ fn discover_mcp_configs_in_workspaces(
                     break 'workspaces;
                 }
             };
-            if entry.file_name() != ".mcp.json" {
+            let Some(definition) = workspace_configs
+                .iter()
+                .find(|definition| entry.path().ends_with(definition.relative_path))
+            else {
                 continue;
-            }
+            };
             if configs.iter().any(|config| config.path == entry.path()) {
                 continue;
             }
@@ -581,10 +687,11 @@ fn discover_mcp_configs_in_workspaces(
                 break 'workspaces;
             }
             configs.push(DiscoveredMcpConfig {
-                client: ClientId::Claude,
-                id: "claude.workspace_mcp_config",
+                client: definition.client,
+                id: definition.id,
                 path: entry.into_path(),
-                format: ConfigFormat::Json,
+                format: definition.format,
+                keys: definition.keys,
             });
         }
     }
@@ -708,7 +815,10 @@ fn inventory_from_json_server(
     object: &serde_json::Map<String, Value>,
 ) -> McpServerInventory {
     let command = string_value(object, "command");
-    let url_host = string_value(object, "url").and_then(|url| host_from_url(&url));
+    let url_host = (config.keys.url)
+        .and_then(|key| string_value(object, key))
+        .or_else(|| string_value(object, "url"))
+        .and_then(|url| host_from_url(&url));
     let transport = string_value(object, "transport")
         .or_else(|| string_value(object, "type"))
         .or_else(|| url_host.as_ref().map(|_| "http".to_string()))
@@ -723,7 +833,16 @@ fn inventory_from_json_server(
         .and_then(Value::as_object)
         .map(|env| sorted_keys(env.keys()))
         .unwrap_or_default();
-    let declared_tools = declared_tools(object.get("tools"));
+    let enabled_tools = (config.keys.enabled_tools)
+        .map(|key| declared_tools(object.get(key)))
+        .filter(|tools| !tools.is_empty());
+    let declared_tools = match (enabled_tools, object.get("tools")) {
+        (Some(tools), _) => tools,
+        (None, Some(Value::Object(tools))) if config.keys.tools_by_name => {
+            sorted_keys(tools.keys())
+        }
+        (None, tools) => declared_tools(tools),
+    };
     let package = command
         .as_deref()
         .and_then(package_from_command)

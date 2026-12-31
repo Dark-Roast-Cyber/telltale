@@ -1,0 +1,57 @@
+{
+  "description": "The app's data where a packaged installation moves it.",
+  "harness": "claude-cowork",
+  "upstream": [
+    "https://github.com/anthropics/claude-code/blob/ff48a07d3757af172f872b73df0d97143f0330d9/CHANGELOG.md"
+  ],
+  "status": "supported",
+  "note": "Synthetic and inferred: no transcript that Cowork wrote has been read. The Claude desktop app has no public source; the location was read from the macOS build, which names it, and never seen on Windows.",
+  "platforms": [
+    "windows"
+  ],
+  "discover": {
+    "client": "claude_cowork",
+    "files": {
+      "AppData/Local/Claude-Data/claude_pzs8sxrjxfjjc/local-agent-mode-sessions/synthetic-account/synthetic-organization/local_synthetic/.claude/projects/session/33333333-3333-4333-8333-333333333333.jsonl": {
+        "jsonl": [
+          {
+            "type": "user",
+            "uuid": "u1",
+            "sessionId": "33333333-3333-4333-8333-333333333333",
+            "timestamp": "2026-12-30T00:00:01.000Z",
+            "cwd": "/synthetic/work",
+            "version": "2.1.358",
+            "message": {
+              "role": "user",
+              "content": "Hello."
+            }
+          }
+        ]
+      },
+      "AppData/Local/Claude-Data/claude_pzs8sxrjxfjjc/local-agent-mode-sessions/synthetic-account/synthetic-organization/local_synthetic/audit.jsonl": {
+        "jsonl": [
+          {
+            "type": "user",
+            "uuid": "u1",
+            "sessionId": "33333333-3333-4333-8333-333333333333",
+            "timestamp": "2026-12-30T00:00:01.000Z",
+            "cwd": "/synthetic/work",
+            "version": "2.1.358",
+            "message": {
+              "role": "user",
+              "content": "Hello."
+            }
+          }
+        ]
+      }
+    },
+    "env": {
+      "APPDATA": "{home}/AppData/Roaming",
+      "LOCALAPPDATA": "{home}/AppData/Local"
+    }
+  },
+  "expect": {
+    "selected_sources": 1,
+    "min_records": 1
+  }
+}

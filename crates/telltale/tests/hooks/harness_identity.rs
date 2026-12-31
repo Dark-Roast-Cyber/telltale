@@ -49,6 +49,19 @@ const CAPTURES: &[(Harness, &str, &str, &str)] = &[
         "tool-call.jsonl",
         "tool_call",
     ),
+    // Synthetic until a capture exists (see its README).
+    (
+        Harness::Cursor,
+        "cursor/2026.08.04-synthetic",
+        "pre-tool-use.jsonl",
+        "preToolUse",
+    ),
+    (
+        Harness::Antigravity,
+        "antigravity/1.5.30",
+        "lifecycle.jsonl",
+        "PreToolUse",
+    ),
 ];
 
 /// The captured pre-execution payload of `harness`, its command replaced by one
@@ -75,11 +88,16 @@ fn pre_tool_use(harness: Harness) -> Vec<u8> {
         })
         .map(|(_, payload)| payload)
         .unwrap_or_else(|| panic!("no {event} capture in {file}"));
-    let args = ["tool_input", "toolArgs", "input"]
-        .into_iter()
-        .find(|key| payload.get(key).is_some())
-        .expect("a tool input");
-    payload[args]["command"] = HARVEST.into();
+    let command = [
+        "/tool_input/command",
+        "/toolArgs/command",
+        "/input/command",
+        "/toolCall/args/CommandLine",
+    ]
+    .into_iter()
+    .find_map(|at| payload.pointer(at).map(|_| at))
+    .expect("a command in the tool input");
+    *payload.pointer_mut(command).unwrap() = HARVEST.into();
     if harness == Harness::OpenCode {
         // The native payload is captured; the request-only transport envelope
         // is synthesized exactly as the forwarding plugin supplies it.
@@ -421,5 +439,49 @@ fn the_form_of_a_session_id_changes_no_decision() {
     assert_eq!(ordinary[2], (json!("ask"), json!("action_score")));
     for session in ["a b", " a", "a\u{2028}b", &"x".repeat(97)] {
         assert_eq!(decisions(session), ordinary, "{session:?}");
+    }
+}
+
+/// Every payload in the fixtures of `harness`.
+fn captured_payloads(harness: &str) -> Vec<Value> {
+    let mut found = Vec::new();
+    for version in std::fs::read_dir(common::fixtures(harness)).unwrap() {
+        for file in std::fs::read_dir(version.unwrap().path()).unwrap() {
+            let path = file.unwrap().path();
+            if path
+                .extension()
+                .is_none_or(|extension| extension != "jsonl")
+            {
+                continue;
+            }
+            let text = std::fs::read_to_string(path).unwrap();
+            found.extend(text.lines().map(|line| {
+                let line: Value = serde_json::from_str(line).unwrap();
+                line.get("payload").cloned().unwrap_or(line)
+            }));
+        }
+    }
+    found
+}
+
+/// Every payload captured from a harness is its own, also cut short.
+#[test]
+fn no_captured_payload_is_taken_for_another_harnesss() {
+    let mut seen = 0;
+    for own in [Harness::ClaudeCode, Harness::CopilotCli, Harness::CodexCli] {
+        for payload in captured_payloads(own.name()) {
+            let bytes = payload.to_string().into_bytes();
+            for cut in [bytes.len(), bytes.len() / 2, bytes.len() / 4] {
+                let sender = Harness::ClaudeCode.sender(&bytes[..cut]);
+                assert_eq!(sender, Harness::ClaudeCode, "{payload}");
+            }
+            seen += 1;
+        }
+    }
+    assert!(seen > 20, "{seen}");
+    for payload in captured_payloads(Harness::Cursor.name()) {
+        let bytes = payload.to_string().into_bytes();
+        assert_eq!(Harness::ClaudeCode.sender(&bytes), Harness::Cursor);
+        assert_eq!(Harness::CodexCli.sender(&bytes), Harness::CodexCli);
     }
 }

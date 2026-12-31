@@ -12,7 +12,15 @@ use serde_json::Value;
 const ENTRY_POINTS: [&str; 3] = ["claude-code", "codex-cli", "copilot-cli"];
 /// The command-hook entry points and those of the OpenCode plugin and the Pi
 /// extension, which answer through their exit status.
-const ALL_ENTRY_POINTS: [&str; 5] = ["claude-code", "codex-cli", "copilot-cli", "opencode", "pi"];
+const ALL_ENTRY_POINTS: [&str; 7] = [
+    "claude-code",
+    "codex-cli",
+    "copilot-cli",
+    "opencode",
+    "pi",
+    "cursor",
+    "antigravity",
+];
 const ON_ERROR_DENY: &str = "  on_error: deny\n";
 const MAX_PAYLOAD_BYTES: usize = 32 * 1024 * 1024;
 
@@ -234,7 +242,8 @@ fn a_stdin_read_failure_in_observe_mode_exits_with_no_opinion() {
             entry_point,
             "  mode: observe\n  on_error: deny\n  on_unevaluable: deny\n",
         );
-        assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
+        let nothing = no_opinion(entry_point);
+        assert_eq!((code, stdout.as_str()), (0, nothing), "{stderr}");
         assert!(stderr.contains("cannot read hook payload"), "{stderr}");
         assert_eq!(telemetry.lines().count(), 1, "{telemetry}");
         let record = telltale_core::HooksRecordV1::from_json(telemetry.as_bytes()).unwrap();
@@ -322,7 +331,7 @@ const POLICIES: [(&str, bool); 8] = [
 fn assert_nameless_block(entry_point: &str, (code, stdout): (i32, &str), context: &str) {
     match entry_point {
         // Claude Code blocks on exit 2 and needs no event to do so.
-        "claude-code" => assert_eq!((code, stdout), (2, ""), "{context}"),
+        "claude-code" | "cursor" => assert_eq!((code, stdout), (2, ""), "{context}"),
         // Exit 2 on a Stop would be a prompt to continue, without limit; a
         // deny on stdout is inert there. Codex ignores a deny without a reason.
         "codex-cli" => {
@@ -332,6 +341,14 @@ fn assert_nameless_block(entry_point: &str, (code, stdout): (i32, &str), context
             let reason = output["hookSpecificOutput"]["permissionDecisionReason"]
                 .as_str()
                 .unwrap_or_default();
+            assert!(!reason.trim().is_empty(), "{context}");
+        }
+        // Exit 2 is a failed hook there, and the call runs.
+        "antigravity" => {
+            assert_eq!(code, 0, "{context}");
+            let output: Value = serde_json::from_str(stdout.trim()).unwrap();
+            assert_eq!(output["decision"], "deny", "{context}");
+            let reason = output["reason"].as_str().unwrap_or_default();
             assert!(!reason.trim().is_empty(), "{context}");
         }
         // Copilot blocks a preToolUse on exit 1, and other events continue.
@@ -511,11 +528,17 @@ fn verdict(stdout: &str) -> String {
         &output["hookSpecificOutput"]["permissionDecision"],
         &output["permissionDecision"],
         &output["decision"],
+        &output["permission"],
     ]
     .into_iter()
     .find_map(Value::as_str)
     .unwrap_or_default()
     .to_owned()
+}
+
+/// What an entry point prints when the hook has no opinion.
+fn no_opinion(entry_point: &str) -> &'static str {
+    if entry_point == "cursor" { "{}\n" } else { "" }
 }
 
 fn panic_records(telemetry: &str) -> usize {
@@ -529,6 +552,8 @@ fn panic_records(telemetry: &str) -> usize {
 
 const OPENCODE_CALL: &[u8] = br#"{"protocol":"telltale.opencode-v2.v1","hook_event":"execute.before","occurrence":"occ-1","cwd":"/w","event":{"sessionID":"s","messageID":"m","agent":"build","id":"c","tool":"shell","input":{"command":"ls"}}}"#;
 const PI_CALL: &[u8] = br#"{"protocol":"telltale.pi.v1","hook_event":"tool_call","occurrence":"occ-1","cwd":"/w","session_id":"s","event":{"type":"tool_call","toolName":"bash","toolCallId":"c","input":{"command":"ls"}}}"#;
+const CURSOR_CALL: &[u8] = br#"{"conversation_id":"s","generation_id":"g","tool_name":"Shell","tool_input":{"command":"ls","cwd":"/w"},"tool_use_id":"c","session_id":"s","hook_event_name":"preToolUse","cursor_version":"1","workspace_roots":["/w"],"user_email":"person@example.invalid"}"#;
+const ANTIGRAVITY_CALL: &[u8] = br#"{"toolCall":{"id":"c","name":"run_command","args":{"CommandLine":"ls"}},"stepIdx":1,"hookEventName":"PreToolUse","cwd":"/w","conversationId":"s","rootConversationId":"s"}"#;
 const CALL: &[u8] = br#"{"session_id":"s","turn_id":"t","transcript_path":"/t","cwd":"/w","hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"toolu_p","tool_input":{"command":"ls"}}"#;
 const CAMEL_CALL: &[u8] =
     br#"{"sessionId":"s","timestamp":1,"cwd":"/w","toolName":"bash","toolArgs":{"command":"ls"}}"#;
@@ -538,13 +563,15 @@ const CAMEL_CALL: &[u8] =
 /// while recording that cannot take the answer back.
 #[test]
 fn a_panic_while_evaluating_gets_the_strict_policy_and_a_record() {
-    let calls: [(&str, &[u8], bool); 6] = [
+    let calls: [(&str, &[u8], bool); 8] = [
         ("claude-code", CALL, true),
         ("codex-cli", CALL, false),
         ("copilot-cli", CALL, true),
         ("copilot-cli", CAMEL_CALL, true),
         ("opencode", OPENCODE_CALL, false),
         ("pi", PI_CALL, false),
+        ("cursor", CURSOR_CALL, false),
+        ("antigravity", ANTIGRAVITY_CALL, false),
     ];
     for (entry_point, payload, can_ask) in calls {
         let ask = if can_ask { "ask" } else { "deny" };
@@ -561,7 +588,11 @@ fn a_panic_while_evaluating_gets_the_strict_policy_and_a_record() {
             assert_eq!(panic_records(&telemetry), 1, "{context}: {telemetry}");
             // The control: the same call without the panic is allowed.
             let (code, stdout, _) = hook_env(entry_point, settings, payload, &[]);
-            assert_eq!((code, stdout.as_str()), (0, ""), "{context}");
+            assert_eq!(
+                (code, stdout.as_str()),
+                (0, no_opinion(entry_point)),
+                "{context}"
+            );
             // A second panic, while recording the first, keeps the answer.
             let (code, stdout, _) = hook_env(
                 entry_point,
@@ -596,11 +627,17 @@ fn a_panic_in_detect_only_mode_blocks_nothing_and_is_recorded() {
         ("copilot-cli", CAMEL_CALL),
         ("opencode", OPENCODE_CALL),
         ("pi", PI_CALL),
+        ("cursor", CURSOR_CALL),
+        ("antigravity", ANTIGRAVITY_CALL),
     ] {
         for sites in ["evaluate", "read", "evaluate,record"] {
             let (code, stdout, telemetry) =
                 hook_env(entry_point, strict, payload, &[(FORCE_PANIC, sites)]);
-            assert_eq!((code, stdout.as_str()), (0, ""), "{entry_point}, {sites}");
+            assert_eq!(
+                (code, stdout.as_str()),
+                (0, no_opinion(entry_point)),
+                "{entry_point}, {sites}"
+            );
             if !sites.contains("record") {
                 assert_eq!(panic_records(&telemetry), 1, "{entry_point}, {sites}");
             }
@@ -620,6 +657,8 @@ fn a_panic_before_evaluation_gets_the_strict_answer() {
         let payload = match entry_point {
             "opencode" => OPENCODE_CALL,
             "pi" => PI_CALL,
+            "cursor" => CURSOR_CALL,
+            "antigravity" => ANTIGRAVITY_CALL,
             _ => CALL,
         };
         let context = |what: &str| format!("{entry_point}: {what}");
@@ -650,7 +689,7 @@ fn a_panic_before_evaluation_gets_the_strict_answer() {
         );
         assert_eq!(
             (code, stdout.as_str()),
-            (0, ""),
+            (0, no_opinion(entry_point)),
             "{}",
             context("config, detect-only")
         );

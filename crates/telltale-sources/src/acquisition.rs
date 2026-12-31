@@ -27,11 +27,16 @@ use telltale_schema::source::Source;
 #[cfg(feature = "opencode-sqlite")]
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
+use crate::sources::antigravity::canonical::{
+    AntigravityCanonicalOptions, project_antigravity_records,
+};
+use crate::sources::antigravity::native::AntigravityReader;
 use crate::sources::claude::canonical::{ClaudeCanonicalOptions, project_claude_native_records};
 use crate::sources::claude::native::ClaudeReader;
 use crate::sources::codex::canonical::{CodexCanonicalOptions, project_codex_native_records};
 use crate::sources::codex::native::CodexReader;
 use crate::sources::copilot::{SESSION_EVENTS_ID, session_events};
+use crate::sources::cursor::native::CursorReader;
 use crate::sources::envelope::canonical::{EnvelopeCanonicalOptions, project_envelope_records};
 use crate::sources::envelope::native::EnvelopeReader;
 #[cfg(feature = "opencode-sqlite")]
@@ -1483,7 +1488,14 @@ pub fn reads_large_sources(source: &Source) -> bool {
     source.kind != SourceKind::Sqlite
         && matches!(
             source.client,
-            ClientId::Claude | ClientId::Codex | ClientId::OpenClaw | ClientId::Qwen | ClientId::Pi
+            ClientId::Claude
+                | ClientId::ClaudeCowork
+                | ClientId::Codex
+                | ClientId::OpenClaw
+                | ClientId::Qwen
+                | ClientId::Pi
+                | ClientId::Cursor
+                | ClientId::Antigravity
         )
         && !source.client.owns_hook_journal(&source.source_id)
 }
@@ -1631,7 +1643,9 @@ pub fn files_read_along(
     reach: opened::Reach,
 ) -> std::io::Result<Vec<std::path::PathBuf>> {
     match client {
-        ClientId::Claude => crate::sources::claude::native::spilled_results(source, reach),
+        ClientId::Claude | ClientId::ClaudeCowork => {
+            crate::sources::claude::native::spilled_results(source, reach)
+        }
         _ => Ok(Vec::new()),
     }
 }
@@ -1645,7 +1659,9 @@ pub fn read_along_directory(
     reach: opened::Reach,
 ) -> Option<(std::path::PathBuf, opened::Reach)> {
     match client {
-        ClientId::Claude => crate::sources::claude::native::spilled_results_at(source, reach),
+        ClientId::Claude | ClientId::ClaudeCowork => {
+            crate::sources::claude::native::spilled_results_at(source, reach)
+        }
         _ => None,
     }
 }
@@ -1656,8 +1672,11 @@ pub fn read_along_directory(
 pub fn read_along_for(path: &std::path::Path) -> Vec<(ClientId, std::path::PathBuf)> {
     let claude = crate::sources::claude::native::spilled_result_readers(path);
     let directories = claude.into_iter().flatten();
+    // Which of the clients that spill like this has the transcript is not told.
     directories
-        .map(|directory| (ClientId::Claude, directory))
+        .flat_map(|directory| {
+            [ClientId::Claude, ClientId::ClaudeCowork].map(|client| (client, directory.clone()))
+        })
         .collect()
 }
 
@@ -1797,11 +1816,16 @@ fn acquire_source_impl(
     let expected_kind = match (source.client, source.source_id.as_str()) {
         _ if hook_journal => SourceKind::Jsonl,
         (ClientId::Claude, "claude.projects")
+        | (ClientId::ClaudeCowork, "claude_cowork.projects")
         | (ClientId::Codex, "codex.sessions")
         | (ClientId::Copilot, SESSION_EVENTS_ID)
         | (ClientId::OpenClaw, "openclaw.agents")
         | (ClientId::Qwen, "qwen.projects")
-        | (ClientId::Pi, "pi.sessions") => SourceKind::Jsonl,
+        | (ClientId::Pi, "pi.sessions")
+        | (ClientId::Cursor, "cursor.agent_transcripts")
+        | (ClientId::Antigravity, "antigravity.cli_transcripts" | "antigravity.app_transcripts") => {
+            SourceKind::Jsonl
+        }
         (ClientId::Codex, "codex.archived_sessions") => SourceKind::ArchivedJsonl,
         (ClientId::Codex, "codex.headless_sessions") => SourceKind::HeadlessJsonl,
         (ClientId::OpenClaw, "openclaw.sqlite") => {
@@ -1858,8 +1882,14 @@ fn acquire_source_impl(
         strict: hook_journal,
     };
     let (acquired, source_scale) = match reader {
-        ClientId::Claude => {
+        ClientId::Claude | ClientId::ClaudeCowork => {
             let mut canonical = ClaudeCanonicalOptions::new(options.observed_at);
+            if source.client == ClientId::ClaudeCowork {
+                let identity = NativeSource::CLAUDE_COWORK_PROJECTS;
+                canonical = canonical
+                    .with_adapter(identity.adapter_type(), identity.source_id())
+                    .with_tool_table(source.client);
+            }
             if hook_journal {
                 canonical = canonical
                     .with_adapter(
@@ -1873,16 +1903,15 @@ fn acquire_source_impl(
                     // replaced.
                     .with_strict_values();
             }
-            acquire_jsonl_records(
-                source,
-                reading,
-                ClaudeReader::new(source, access, hook_journal),
-                sink,
-                |records, room| {
-                    canonical.room = room;
-                    project_claude_native_records(records, &canonical)
-                },
-            )?
+            let mut reader = ClaudeReader::new(source, access, hook_journal);
+            // A branched session starts with a copy of its parent's records.
+            if source.client == ClientId::ClaudeCowork && !hook_journal {
+                reader = reader.without_copies();
+            }
+            acquire_jsonl_records(source, reading, reader, sink, |records, room| {
+                canonical.room = room;
+                project_claude_native_records(records, &canonical)
+            })?
         }
         ClientId::Codex => {
             let mut canonical = CodexCanonicalOptions::new(options.observed_at);
@@ -1921,6 +1950,38 @@ fn acquire_source_impl(
                 canonical.room = room;
                 project_pi_native_records(records, &canonical)
             })?
+        }
+        // Its lines are read as Pi messages (see `cursor::native`).
+        ClientId::Cursor => {
+            let mut canonical = PiCanonicalOptions::new(options.observed_at)
+                .with_adapter(crate::sources::cursor::native::ADAPTER);
+            let reader = CursorReader::new(&source.path);
+            acquire_jsonl_records(source, reading, reader, sink, |records, room| {
+                canonical.room = room;
+                project_pi_native_records(records, &canonical)
+            })?
+        }
+        ClientId::Antigravity => {
+            let app = NativeSource::ANTIGRAVITY_APP_TRANSCRIPTS;
+            let mut canonical = AntigravityCanonicalOptions {
+                identity: if source.source_id == app.source_id() {
+                    app
+                } else {
+                    NativeSource::ANTIGRAVITY_CLI_TRANSCRIPTS
+                },
+                observed_at: options.observed_at,
+                room: SourceScale::FLOOR.into(),
+            };
+            acquire_jsonl_records(
+                source,
+                reading,
+                AntigravityReader::new(&source.path),
+                sink,
+                |records, room| {
+                    canonical.room = room;
+                    project_antigravity_records(records, &canonical)
+                },
+            )?
         }
         // The OpenClaw agent store holds Pi session entries (see `openclaw::sqlite`).
         ClientId::OpenClaw => {

@@ -8,6 +8,8 @@ use tempfile::tempdir;
 
 use super::{CliSettings, MAX_SETTINGS_FILE_BYTES, Origin, Settings, resolve};
 
+mod experimental_clients;
+
 fn write(dir: &Path, name: &str, text: &str) -> PathBuf {
     let path = dir.join(name);
     fs::write(&path, text).expect("write settings");

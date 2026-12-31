@@ -1,4 +1,13 @@
 {
+  "antigravity-cli": {
+    "client": "antigravity",
+    "repository": "google-antigravity/antigravity-cli",
+    "tag": "1.5.30",
+    "commit": "c41a9ac00a3e6f59dac39b694747df65e415c404",
+    "checked": "2026-12-30",
+    "tag_pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+    "note": "The repository publishes the changelog and release binaries, not the source, so no line there defines the transcript format. The shapes come from transcripts that scripted runs of 1.5.26 and 1.5.30 wrote (docs/hooks/harness-testing.md describes the method). The desktop app has its own releases and is not pinned."
+  },
   "claude-code": {
     "client": "claude",
     "repository": "anthropics/claude-code",
@@ -7,6 +16,15 @@
     "checked": "2026-11-18",
     "tag_pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+$",
     "note": "The transcript format is internal and unpublished. v2.1.300 added API-request details, but their record schema is not published; the existing bounded transcript case does not establish coverage of those additions."
+  },
+  "claude-cowork": {
+    "client": "claude_cowork",
+    "repository": "anthropics/claude-code",
+    "tag": "v2.1.358",
+    "commit": "ff48a07d3757af172f872b73df0d97143f0330d9",
+    "checked": "2026-12-30",
+    "tag_pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+$",
+    "note": "Experimental. The Claude desktop app has no public source, so the pin is the newest Claude Code release seen in its virtual machine. The locations, the tools it serves and the copy of a branched session were read from the app, 20.10192.1 for macOS arm64; recheck them there. No transcript that Cowork wrote has been read."
   },
   "codex": {
     "client": "codex",

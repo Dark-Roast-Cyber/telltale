@@ -246,6 +246,24 @@ const GUIDES: &[Guide] = &[
         own_file: true,
         then: "Start a new Pi session.",
     },
+    Guide {
+        harness: "cursor",
+        client: ClientId::Cursor,
+        variable: None,
+        home: ".cursor",
+        file: "hooks.json",
+        own_file: false,
+        then: "Restart Cursor. It also runs Claude Code's hooks: keep Telltale in one of the two.",
+    },
+    Guide {
+        harness: "antigravity",
+        client: ClientId::Antigravity,
+        variable: None,
+        home: ".gemini/config",
+        file: "hooks.json",
+        own_file: false,
+        then: "Start a new Antigravity session.",
+    },
 ];
 
 pub fn guide(harness: &str) -> Option<&'static Guide> {

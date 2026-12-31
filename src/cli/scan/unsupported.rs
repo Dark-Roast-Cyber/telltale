@@ -226,10 +226,7 @@ pub(super) fn retired_after_current_read_line(code: &str) -> Option<String> {
 }
 
 fn display_name(client: ClientId) -> &'static str {
-    telltale_sources::clients::supported_clients()
-        .iter()
-        .find(|def| def.id == client)
-        .map_or(client.as_str(), |def| def.display_name)
+    telltale_sources::clients::client_def(client).map_or(client.as_str(), |def| def.display_name)
 }
 
 fn alert(group: &Group) -> Event {
