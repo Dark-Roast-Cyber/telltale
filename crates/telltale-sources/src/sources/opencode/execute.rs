@@ -29,7 +29,7 @@ pub(super) fn execute_calls(arguments: Option<&JsonValue>) -> Option<ToolOperati
     if !names_a_tool(&code) {
         return None;
     }
-    script_calls(&code, TOOLS, &inputs).or_else(|| {
+    script_calls(&code, TOOLS, &inputs, false).or_else(|| {
         let operation = ToolOperation::new(ToolKind::Other).with_replaces_command();
         Some(operation.with_command(script))
     })

@@ -88,9 +88,11 @@ pub(crate) const TOOLS: &[ToolSpec] = &[
 
 /// The calls of a code-mode script ([`script_calls`]). A script that names no tool is
 /// left to the row, as is one that cannot be read: its text is then read as the
-/// command, which can only add matches.
+/// command, which can only add matches. So is one that nowhere has `tools.` and may run
+/// a command it does not write out, as in `tools["exec_command"]({cmd: a + b})`.
 fn exec_calls(arguments: Option<&JsonValue>) -> Option<ToolOperation> {
-    script_calls(&script_text(arguments)?, TOOLS, &Inputs::new())
+    let script = script_text(arguments)?;
+    script_calls(&script, TOOLS, &Inputs::new(), !script.contains("tools."))
 }
 
 /// The script: the argument text, or the command member of an argument object, which

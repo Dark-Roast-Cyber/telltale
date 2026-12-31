@@ -244,6 +244,51 @@ fn what_is_not_one_literal_command_is_no_command() {
     }
 }
 
+/// A script without `tools.` was always read whole. It still is where it can run a
+/// command that it does not write out, and only its calls are read where it cannot.
+#[test]
+fn a_script_that_builds_a_command_keeps_the_reading_of_its_text() {
+    for script in [
+        r#"await tools["exec_command"]({cmd: "rm -rf /" + rest});"#,
+        r#"const c = "rm -rf /"; await tools["exec_command"]({cmd: c});"#,
+        r#"const cmd = "rm -rf /"; await tools?.["exec_command"]({cmd});"#,
+        r#"const b = "/"; await tools["exec_command"]({cmd: `rm -rf ${b}`});"#,
+        r#"const run = tools["exec_command"]; run({cmd: "rm -rf /"});"#,
+        r#"tools["exec_command"]({cmd: "id"}); tools["exec_command"]({cmd: built});"#,
+        r#"tools["shell"]({command: ["bash", "-lc", built]});"#,
+    ] {
+        let operation = declared("exec", script, None);
+        assert!(!operation.replaces_command(), "{script}");
+        assert!(operation.commands().is_empty(), "{script}");
+    }
+    let script = r#"// not rm -rf /
+        await tools["exec_command"]({cmd: "id"}); tools["exec_command"]({cmd: "id"});"#;
+    let operation = declared("exec", script, None);
+    assert!(operation.replaces_command());
+    assert_eq!(operation.commands(), ["id"]);
+}
+
+/// A list of words is the command that a call of the tool itself with that list is.
+#[test]
+fn a_list_of_literals_is_a_command() {
+    for (list, command) in [
+        (r#"["bash", "-lc", "ls | wc"]"#, Some("bash -lc ls | wc")),
+        ("['id',]", Some("id")),
+        (r#"["bash", "-lc", built]"#, None),
+        (r#"["bash", `-lc ${x}`]"#, None),
+        (r#"["rm", ...more]"#, None),
+        (r#"["rm" + x]"#, None),
+        (r#"["id"].concat(more)"#, None),
+    ] {
+        for tool in ["shell", "local_shell"] {
+            let script = format!("await tools.{tool}({{command: {list}, timeout: 1}});");
+            let operation = declared("exec", &script, None);
+            assert!(operation.replaces_command(), "{script}");
+            assert_eq!(operation.commands(), command.as_slice(), "{script}");
+        }
+    }
+}
+
 /// Only the script's own `tools`, which is global, runs a call, not another member of
 /// that name.
 #[test]

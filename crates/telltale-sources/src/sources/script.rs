@@ -4,6 +4,7 @@
 //! taken only where it is one literal. Which tools a script can call, and under what
 //! key they take a command, is for the table of its harness to say.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use telltale_schema::observation::{ToolKind, ToolOperation};
@@ -21,18 +22,24 @@ pub(crate) type Inputs = BTreeMap<String, String>;
 /// not read.
 ///
 /// `None` for a script that names no tool, and for one that cannot be read
-/// ([`literal_calls`]).
+/// ([`literal_calls`]). With `all`, also for one that uses `tools` in any way but to
+/// call a tool, or calls a shell tool with a command that is not written out.
 pub(crate) fn script_calls(
     script: &str,
     tools: &[ToolSpec],
     inputs: &Inputs,
+    all: bool,
 ) -> Option<ToolOperation> {
     if !names_a_tool(script) {
         return None;
     }
     let mut operation = ToolOperation::new(ToolKind::Other).with_replaces_command();
     let mut written = Vec::new();
-    for call in literal_calls(script, tools, inputs)? {
+    let (calls, unread) = literal_calls(script, tools, inputs)?;
+    if all && unread > 0 {
+        return None;
+    }
+    for call in calls {
         match call {
             ScriptCall::Command(command) => operation = operation.with_command(command),
             ScriptCall::Patch(patch) => {
@@ -104,17 +111,26 @@ enum ScriptCall {
     Patch(String),
 }
 
-/// The calls of `script` that state a literal, or name one of `inputs`. `None` if it
-/// cannot be read: its brackets do not match, or it takes more reading than [`Work`]
-/// allows.
-fn literal_calls(script: &str, tools: &[ToolSpec], inputs: &Inputs) -> Option<Vec<ScriptCall>> {
+/// The calls of `script` that state a literal, or name one of `inputs`, and how many
+/// other uses of `tools` can run a command. `None` if it cannot be read: its brackets do
+/// not match, or it takes more reading than [`Work`] allows.
+fn literal_calls(
+    script: &str,
+    tools: &[ToolSpec],
+    inputs: &Inputs,
+) -> Option<(Vec<ScriptCall>, usize)> {
     let mut work = Work::for_script(script);
     let tokens = Lexer::read(script, &mut work)?;
     let (mut calls, mut commands) = (Vec::new(), BTreeSet::new());
+    let uses = tokens
+        .iter()
+        .filter(|token| **token == Token::Word("tools"));
+    let mut unread = uses.count();
     for at in 0..tokens.len() {
         let Some(name) = called_tool(&tokens, at) else {
             continue;
         };
+        unread -= 1;
         if name == "apply_patch" {
             if let Some(Token::Text { value, .. }) = tokens.get(at + 1) {
                 calls.push(ScriptCall::Patch(value.clone()));
@@ -124,15 +140,18 @@ fn literal_calls(script: &str, tools: &[ToolSpec], inputs: &Inputs) -> Option<Ve
         let shell = tools
             .iter()
             .find(|spec| spec.name() == name && spec.kind() == ToolKind::Shell);
-        if let Some([key]) = shell.map(ToolSpec::command_keys)
-            && let Some(command) = literal_member(&tokens, at + 1, key, inputs, &mut work)?
-            // A script can name one long input many times.
-            && commands.insert(command)
-        {
-            calls.push(ScriptCall::Command(command.to_owned()));
+        if let Some([key]) = shell.map(ToolSpec::command_keys) {
+            match literal_member(&tokens, at + 1, key, inputs, &mut work)? {
+                // A script can name one long input many times.
+                Some(command) if commands.insert(command.clone()) => {
+                    calls.push(ScriptCall::Command(command.into_owned()));
+                }
+                Some(_) => {}
+                None => unread += 1,
+            }
         }
     }
-    Some(calls)
+    Some((calls, unread))
 }
 
 /// Reading left for one script.
@@ -238,15 +257,16 @@ fn is_global(before: &[Token<'_>]) -> bool {
     !is_member(before)
 }
 
-/// The value of the object's own member `key`, if that is one literal or one of
-/// `inputs`, and no other member can replace it. The outer `None` is spent [`Work`].
+/// The value of the object's own member `key`, if that is one literal, a list of them
+/// or one of `inputs`, and no other member can replace it. The outer `None` is spent
+/// [`Work`].
 fn literal_member<'t>(
     tokens: &'t [Token<'_>],
     object: usize,
     key: &str,
     inputs: &'t Inputs,
     work: &mut Work,
-) -> Option<Option<&'t str>> {
+) -> Option<Option<Cow<'t, str>>> {
     let Some(&Token::Open(b'{', Some(end))) = tokens.get(object) else {
         return Some(None);
     };
@@ -277,13 +297,19 @@ fn literal_member<'t>(
                         interpolated: false,
                     },
                     ..,
-                ] if has_value && ends(at + 3) => Some(value),
+                ] if has_value && ends(at + 3) => Some(Cow::Borrowed(value.as_str())),
+                [Token::Open(b'[', Some(close)), ..] if has_value && ends(close + 1) => {
+                    work.charge(close - at)?;
+                    literal_list(&tokens[at + 3..*close])
+                }
                 [
                     Token::Word("inputs"),
                     Token::Other(b'.'),
                     Token::Word(name),
                     ..,
-                ] if has_value && ends(at + 5) => inputs.get(*name),
+                ] if has_value && ends(at + 5) => {
+                    inputs.get(*name).map(|text| text.as_str().into())
+                }
                 _ => None,
             };
         } else if name.is_none() || !has_value && !ends(at + 1) {
@@ -299,7 +325,25 @@ fn literal_member<'t>(
         }
         at += 1;
     }
-    Some(found.filter(|_| stated == 1).map(String::as_str))
+    Some(found.filter(|_| stated == 1))
+}
+
+/// The words of a list of literals as one command, as [`Members::command`] joins them.
+///
+/// [`Members::command`]: crate::tool_operation::Members::command
+fn literal_list(items: &[Token<'_>]) -> Option<Cow<'static, str>> {
+    let items = items.strip_suffix(&[Token::Other(b',')]).unwrap_or(items);
+    let words = items.split(|token| *token == Token::Other(b','));
+    let words = words.map(|item| match item {
+        [
+            Token::Text {
+                value,
+                interpolated: false,
+            },
+        ] => Some(value.as_str()),
+        _ => None,
+    });
+    Some(words.collect::<Option<Vec<_>>>()?.join(" ").into())
 }
 
 /// What is open where the lexer stands.
