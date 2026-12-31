@@ -284,23 +284,22 @@ impl NestedQuotes {
     }
 
     /// Whether `value`, in which the passes can have put markers, is one of them or the
-    /// start of one.
-    fn holds(&self, value: &str) -> bool {
+    /// start of one. `if_many` is the answer where they are too many to compare.
+    fn holds(&self, value: &str, if_many: bool) -> bool {
         shows(value, char::is_alphanumeric)
             && if markers(value).next().is_some() {
-                self.told.has_all_of_or_many(value)
+                self.told.has_all_of_few(value).unwrap_or(if_many)
             } else {
                 self.told.holds_start(value)
             }
     }
 }
 
-/// The values in nested quotes that `text` itself names.
+/// The values in nested quotes that `text` itself names, of any number of line breaks: they
+/// are for a part of it that does not show the name.
 pub(super) fn nested_values(text: &str) -> Vec<Range<usize>> {
     let mut found = Vec::new();
-    read(text, None, MAX_QUOTED_VALUE_BREAKS, |value, _| {
-        found.push(value);
-    });
+    read(text, None, usize::MAX, |value, _| found.push(value));
     found
 }
 
@@ -337,25 +336,19 @@ fn read(
         }
         let Value { end, how, own } = value_at(text, from, &quote, most_breaks);
         let value = &text[from..end];
-        if value.is_empty() || value.starts_with(|c: char| c.is_whitespace() || ";|&)".contains(c))
+        if value.is_empty()
+            || value.starts_with(|c: char| c.is_whitespace() || ";|&)".contains(c))
+            || value.starts_with(r"\u0026")
         {
             continue;
         }
         if quote == "'" && own.is_empty() {
-            // The passes read it, but for one whose quote has more backslashes than they
-            // decode: of that they take all but the last sign.
-            let mut read_to = end;
-            while let Some(source) = source.filter(|_| value == REDACTED_SECRET)
-                && let Some(value) = behind_quote(text, read_to, source)
-            {
-                read_to = value.end;
-                found(value, &[]);
-            }
-            at = at.max(read_to);
+            // The passes read it.
+            at = at.max(end);
             continue;
         }
-        let is_told = |value| source.is_some_and(|source| source.holds(value));
-        let is_whole = matches!(how, End::Closed) || is_told(value) && ends_text(text, end);
+        let is_told = |value, if_many| source.is_some_and(|source| source.holds(value, if_many));
+        let is_whole = matches!(how, End::Closed) || ends_text(text, end) && is_told(value, false);
         let covered = if is_whole {
             at = at.max(end);
             value.trim_end_matches(TRUNCATED_SUFFIX).trim_end().len()
@@ -378,7 +371,7 @@ fn read(
                 .name("name")
                 .is_some_and(|name| name.as_str().starts_with(REDACTED_SECRET));
         let value = text.get(covered.clone()).unwrap_or_default();
-        if !shows(value, is_shown) || is_masked && !is_told(value) {
+        if !shows(value, is_shown) || is_masked && !is_told(value, true) {
             continue;
         }
         let own: Vec<_> = own
@@ -425,19 +418,4 @@ fn quote_of(open: &Captures) -> Option<String> {
     [format!("'{slashes}\"{rest}"), format!("'{next}'{rest}")]
         .into_iter()
         .find(|quote| QUOTE_RE.is_match(quote))
-}
-
-/// The value behind the quote that closes a marker at `at`, up to the next quote in a
-/// word, or its first word, if `source` has it.
-fn behind_quote(text: &str, at: usize, source: &NestedQuotes) -> Option<Range<usize>> {
-    let rest = text[at..].trim_start_matches(['\'', '\\', '"']);
-    let from = text.len() - rest.len();
-    let limit = floor_char_boundary(text, from + MAX_VALUE_BYTES);
-    let value = text[from..limit].split('\'').next()?;
-    let value = value.trim_end_matches(TRUNCATED_SUFFIX).trim_end();
-    let word = value.split(ends_word).next()?;
-    let value = [value, word]
-        .into_iter()
-        .find(|value| source.holds(value))?;
-    Some(from..from + value.len())
 }

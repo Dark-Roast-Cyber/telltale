@@ -176,15 +176,15 @@ impl Told {
         })
     }
 
-    /// [`Self::has_all_of`] for one of many values. So many are not compared, and each
-    /// is taken for one of them.
-    pub(super) fn has_all_of_or_many(&self, value: &str) -> bool {
+    /// [`Self::has_all_of`] for one of many values. `None` where there are too many to
+    /// compare each with all.
+    pub(super) fn has_all_of_few(&self, value: &str) -> Option<bool> {
         if self.values.len() > MAX_VALUES_READ {
-            return true;
+            return None;
         }
         #[cfg(test)]
         VALUES_COMPARED.with(|read| read.set(read.get() + self.values.len()));
-        self.has_all_of(value)
+        Some(self.has_all_of(value))
     }
 
     /// Whether `value`, in which the passes can have put markers, is one of them.
@@ -217,7 +217,7 @@ impl Told {
     }
 }
 
-// The values that `Told::has_all_of_or_many` compared on this thread, for tests.
+// The values that `Told::has_all_of_few` compared on this thread, for tests.
 #[cfg(test)]
 thread_local! {
     pub(super) static VALUES_COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
