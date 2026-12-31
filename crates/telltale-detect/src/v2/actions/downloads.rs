@@ -50,7 +50,7 @@ impl CallFiles<String> {
             return Ok(Self::default());
         }
         let command = view.text("command");
-        let mut names = Names::read(&view.commands, command, &view.stage_spans, call, budget)?;
+        let mut names = Names::read(&view.named, command, &view.stage_spans, call, budget)?;
         let mut saves = Vec::new();
         names.apart(|names| {
             for (stage, save) in saved {

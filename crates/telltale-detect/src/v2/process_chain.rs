@@ -1058,7 +1058,7 @@ fn command_derived_process_matcher_inputs(
         let shell = super::shell_text::read(command);
         let stages = shell.stages.iter().chain(&shell.inner_commands);
         let stages = stages.map(|stage| &shell.code[stage.clone()]);
-        for stage in stages.chain(shell.decoded.iter().map(|(_, text)| text.as_str())) {
+        for stage in stages.chain(shell.decoded.values().map(String::as_str)) {
             for input in observations_from_command_line(stage) {
                 let line = input.child.command_line.as_deref().unwrap_or_default();
                 if seen.insert(statement(line).to_owned()) {

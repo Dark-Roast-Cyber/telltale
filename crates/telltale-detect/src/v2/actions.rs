@@ -1204,8 +1204,8 @@ struct ActionView {
     /// Where the commands inside the `command` field are, by byte range: what
     /// [`CommandPart::unquoted`] reads on their own after the part.
     inner_commands: Vec<(usize, usize)>,
-    /// The commands of scripts read as one word, by where they stand in that field.
-    decoded: BTreeSet<((usize, usize), String)>,
+    /// The commands, each empty that a script read as one word says better.
+    named: Vec<Vec<String>>,
     /// The `command` field with its comments blank at the same offsets, when it
     /// has any. Rules over the whole field also match this, so a comment cannot
     /// veto one through its exclusion.
@@ -1298,14 +1298,6 @@ impl ActionView {
     /// Whether the command at `start` stands in text that nothing shows a shell runs.
     fn unrun(&self, start: usize) -> bool {
         super::shell_text::within(&self.unrun, start)
-    }
-    /// The command at `span` as the field has it, then as its own shell reads it.
-    fn readings(&self, span: &Range<usize>) -> impl Iterator<Item = &str> {
-        let span = (span.start, span.end);
-        let decoded = self.decoded.range((span, String::new())..);
-        let decoded = decoded.take_while(move |(at, _)| *at == span);
-        let command = &self.text("command")[span.0..span.1];
-        std::iter::once(command).chain(decoded.map(|(_, text)| text.as_str()))
     }
     fn put(&mut self, field: &'static str, text: String) {
         if !text.is_empty() {
@@ -1756,14 +1748,15 @@ fn read_view(
             out.pipes = [shell.pipes, plain];
             out.unrun = shell.unrun;
             let every_span = spans.union(&inner).copied().collect::<Vec<_>>();
-            let decoded = shell.decoded.into_iter().map(|(span, text)| {
-                let span = trimmed(&shell.code, span);
-                ((span.start, span.end), text)
-            });
-            let decoded = decoded.collect::<BTreeSet<_>>();
-            let reads = decoded.iter().map(|(span, text)| (*span, Some(&**text)));
-            let reads = reads.chain(every_span.iter().map(|span| (*span, None)));
-            let reads = reads.collect::<BTreeSet<_>>();
+            // What a script says comes first, as a lookup takes the first of one place.
+            let said = shell
+                .decoded
+                .iter()
+                .map(|(span, text)| (*span, false, &**text));
+            let raw = every_span
+                .iter()
+                .map(|span| (*span, true, &command[span.0..span.1]));
+            let reads = said.chain(raw).collect::<BTreeSet<_>>();
             // What follows a stage, and which files it names to be read, is a matter of
             // the command it stands in.
             let part_of = |at: usize| parts.partition_point(|part| part.start <= at) - 1;
@@ -1773,7 +1766,7 @@ fn read_view(
                 *last = (*last).max(Some(*pipe));
             }
             let mut last_starts = vec![None; parts.len()];
-            for ((start, _), _) in &reads {
+            for ((start, _), ..) in &reads {
                 last_starts[part_of(*start)] = Some(*start);
             }
             let mut operands = vec![BTreeSet::new(); parts.len()];
@@ -1785,12 +1778,11 @@ fn read_view(
                 .map(|span| trimmed(&shell.code, span))
                 .map(|span| (span.start, span.end))
                 .collect::<BTreeSet<_>>();
-            let mut recorded = Vec::new();
+            let (mut recorded, mut misread) = (Vec::new(), Vec::new());
             // Most commands name no credential file, and nothing below looks for one.
             budget.charge(command.len())?;
             out.credentials = tool_arguments::may_name_credentials(&command);
-            for &((start, end), text) in &reads {
-                let stage = text.unwrap_or(&command[start..end]);
+            for &((start, end), raw, stage) in &reads {
                 budget.charge(stage.len())?;
                 let from = out.commands.len();
                 let part = part_of(start);
@@ -1822,7 +1814,7 @@ fn read_view(
                         }
                         let script = joined_script(&tokens).map(<[String]>::to_vec);
                         launched.extend(launched_stages(&tokens, budget)?);
-                        if index == 0 && text.is_none() && split.contains(&(start, end)) {
+                        if index == 0 && raw && split.contains(&(start, end)) {
                             recorded.push(out.commands.len());
                         }
                         out.stage_spans.push(start..end);
@@ -1861,7 +1853,7 @@ fn read_view(
                 if !launched.is_empty() {
                     let read = out.commands[from..].iter().cloned();
                     let mut read = read.collect::<BTreeSet<_>>();
-                    let held = (start, if text.is_none() { end } else { start });
+                    let held = (start, if raw { end } else { start });
                     for (inner_start, inner_end) in search::inside(&every_span, held) {
                         budget.charge(2 * (inner_end - inner_start))?;
                         read.insert(tokenize(&command[inner_start..inner_end]));
@@ -1875,6 +1867,9 @@ fn read_view(
                             out.commands.push(tokens);
                         }
                     }
+                }
+                if raw && shell.decoded.range((start, 0)..(end, 0)).next().is_some() {
+                    misread.extend(from..out.commands.len());
                 }
             }
             charge_commands(&out.commands, budget)?;
@@ -1909,7 +1904,6 @@ fn read_view(
                 out.uncommented_command.clone_from(&shell.code);
             }
             out.inner_commands = inner.iter().copied().collect();
-            out.decoded = decoded;
             for range in parts.iter().filter(|part| !part.is_empty()).cloned() {
                 let code = &shell.code[range.clone()];
                 let mut unquoted = super::shell_text::unquoted(code);
@@ -1971,6 +1965,13 @@ fn read_view(
                 }
             }
             out.commands = commands;
+            out.named.clone_from(&out.commands);
+            // What a script holds is said better by its own commands.
+            for at in misread {
+                let mut words = out.named[at].iter();
+                let flag = words.position(|word| super::shell_text::script_flag(word));
+                out.named[at].truncate(flag.unwrap_or(0));
+            }
             if out.credentials {
                 handed_over::read(&mut out, budget)?;
             }
@@ -3108,7 +3109,7 @@ fn opened_in_command(
     let mut variables = opened.filter(|name| name.contains('$'));
     if let Some(first) = variables.next() {
         let spans = &view.stage_spans;
-        let mut known = run_forms::Names::read(&view.commands, command, spans, 0, budget)?;
+        let mut known = run_forms::Names::read(&view.named, command, spans, 0, budget)?;
         for name in std::iter::once(first).chain(variables) {
             paths.push(known.fill(name, budget)?);
         }
@@ -4740,14 +4741,9 @@ fn prints_download(
     stage: usize,
     budget: &mut RetentionBudget,
 ) -> Result<bool, ProcessingError> {
-    for reading in view.readings(&view.stage_spans[stage]) {
-        let tokens = tokenize(reading);
-        let tokens = joined_script(&tokens).unwrap_or(&tokens);
-        if is_download(tokens, budget)? && download_stdout(tokens, budget)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    let tokens = &view.commands[stage];
+    let tokens = joined_script(tokens).unwrap_or(tokens);
+    Ok(is_download(tokens, budget)? && download_stdout(tokens, budget)?)
 }
 
 /// A download command without what hides the file it saves: a directory, error
@@ -4956,7 +4952,7 @@ fn remote_basename(request: &super::http::Request<'_>) -> Option<String> {
     (!basename.is_empty()).then(|| basename.to_owned())
 }
 /// `span` without the whitespace at either end.
-fn trimmed(text: &str, span: Range<usize>) -> Range<usize> {
+pub(super) fn trimmed(text: &str, span: Range<usize>) -> Range<usize> {
     let inner = &text[span.clone()];
     let start = span.start + (inner.len() - inner.trim_start().len());
     start..start + inner.trim().len()
@@ -5062,9 +5058,9 @@ fn piped_code(
                     break;
                 };
                 budget.charge(right.len())?;
-                let tokens = view.readings(right).map(tokenize).collect::<Vec<_>>();
-                charge_commands(&tokens, budget)?;
-                if tokens.iter().any(|tokens| takes(tokens)) {
+                let tokens = &view.commands[to];
+                charge_tokens(tokens, budget)?;
+                if takes(tokens) {
                     if waiting.is_empty() {
                         waiting.push(from);
                     }
@@ -5077,9 +5073,8 @@ fn piped_code(
                     waiting.push(to);
                 }
                 let Some(next) = pipes.get(walked).copied().filter(|next| {
-                    command
-                        .get(right.end..*next)
-                        .is_some_and(|between| between.trim().is_empty())
+                    let mut same = spans[to..].iter().take_while(|at| at.start == right.start);
+                    same.any(|at| command.get(at.end..*next).map(str::trim) == Some(""))
                 }) else {
                     break;
                 };

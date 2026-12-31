@@ -310,6 +310,11 @@ fn an_exhausted_source_reads_every_call_within_its_accounts() {
         ),
         ("short", "ls ; ", 5),
         (
+            "joined",
+            r"bash -c 'echo '\''a b'\''; sh -c '\''ls -l'\''' ; ",
+            3_600,
+        ),
+        (
             "script",
             "bash -c \"echo 'a b' # n\n$(ls 'c')\" # n\n",
             3_600,
@@ -471,8 +476,10 @@ fn rules_on_commands_leave_a_call_enough() {
     };
     let nested = "echo \"$(echo \"$(echo \"$(echo \"$(ls 'a')\")\")\")\" # n\n";
     let shells = "bash -c 'bash -c \"bash -c \\\"echo a\\\"\"' # n\n";
+    let joined = "bash -c 'bash -c '\\''sh -c \"echo a\"'\\'''\n";
     let observations = [
         command_in("s", "a", &nested.repeat(60), None, 0),
+        command_in("s", "b", &joined.repeat(80), None, 3),
         script(1, nested, 60),
         script(2, shells, 80),
     ];

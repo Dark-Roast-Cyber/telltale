@@ -128,8 +128,12 @@
   without what it runs, where a quote inside the script stood before it or around one of its
   words, or where the script was joined of several quoted pieces. Such a script is now read
   as the one text its shell gets, at up to four levels, in sessions, the process chain rules
-  and hooks. Sessions that were already scanned can give new findings when they are scanned
-  again. What was found before keeps its identities and delivery keys.
+  and hooks. Not read so are the script of `su -c`, one in backticks, one with a
+  substitution of the outer shell or an escape by number in it, one joined inside double
+  quotes and, by rules that match a whole command, a target in quotes. Sessions that were
+  already scanned can give new findings when they are scanned again. What was found before
+  keeps its identities. The delivery key of an action without a replay identity changes
+  when a finding is added to it.
 - Fixed, scan: where a Codex or OpenCode call holds several commands, a rule on
   `tool.command` is tried against [each of them by itself](docs/rule-format.md#fields).
   Before, it saw none, and rules on `tool.arguments` saw Codex's only as they stand in

@@ -66,12 +66,14 @@ fn script_view(script: &str, budget: &mut RetentionBudget) -> Result<ActionView,
         .map(|span| trimmed(&shell.code, span))
         .filter(|span| !span.is_empty())
         .map(|span| (span.start, span.end))
+        .chain(shell.decoded.keys().copied())
         .collect::<BTreeSet<_>>();
     for (start, end) in spans {
         if shell.unrun(start) {
             continue;
         }
-        let stage = &shell.command[start..end];
+        let decoded = shell.decoded.get(&(start, end));
+        let stage = decoded.map_or(&shell.command[start..end], String::as_str);
         budget.charge(4 * stage.len())?;
         let tokens = tokenize(stage);
         let read = words(&without_written(stage));

