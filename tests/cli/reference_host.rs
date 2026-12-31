@@ -334,6 +334,29 @@ fn a_host_has_each_finding_once_and_all_that_the_cli_has() {
     assert_eq!(whole.cycle(&mut host).alerts, 0, "nothing is said twice");
 }
 
+/// A scan without a position begins with the newest 5,000 messages. The host reads the
+/// older ones too, of a store that it finds and again after a change of the rules.
+#[test]
+fn a_host_reads_old_messages_first_and_again_with_new_rules() {
+    let place = Place::new();
+    place.add_opencode(&[("oldest", 1, 1, UPLOAD)]);
+    let fill = format!(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5100)
+         INSERT INTO session_message SELECT 'fill-' || i, 'fill-' || (i / 100), 'system', i,
+             {START} + i * 120000, {START} + i * 120000, '{{}}' FROM n"
+    );
+    place.opencode().execute_batch(&fill).unwrap();
+    let mut host = place.host(None);
+    assert_eq!(place.cycle(&mut host).alerts, 1);
+    assert_eq!(place.cycle(&mut host).alerts, 0);
+
+    let store = Connection::open(place.database()).unwrap();
+    let forget = "DELETE FROM alert; DELETE FROM record_rule; DELETE FROM record;
+        DELETE FROM delivered; UPDATE position SET rules = 'earlier'";
+    store.execute_batch(forget).unwrap();
+    assert_eq!(place.cycle(&mut host).alerts, 1);
+}
+
 /// Killed at each time it is at each step, always from the same state: the next cycle
 /// leaves exactly what one that was not killed leaves.
 fn kill_everywhere(place: &Place, before: Option<&[u8]>) {
@@ -361,6 +384,25 @@ fn a_host_that_is_killed_in_its_first_cycle_goes_on_as_if_nothing_had_happened()
     let place = Place::new();
     place.first_part();
     kill_everywhere(&place, None);
+}
+
+/// The first pass of a store that it has not read takes more than one window. Killed
+/// before the second one is committed, the host goes on after the first.
+#[test]
+fn a_host_that_is_killed_within_its_first_pass_goes_on_from_its_last_window() {
+    let place = Place::new();
+    place.backlog();
+    assert_eq!(place.cycle(&mut place.host(None)).alerts, 10);
+    let whole = place.stored();
+    place.restore(None);
+    let stored = STEPS.iter().position(|step| *step == Step::PositionStored);
+    assert!(place.killed_cycle(stored.unwrap(), 2));
+    let [(reading, token)] = &place.position()[..] else {
+        panic!("{:?}", place.position());
+    };
+    assert!(reading == "new" && token.contains("window"), "{token}");
+    place.cycle(&mut place.host(None));
+    assert_eq!(place.stored(), whole);
 }
 
 #[test]

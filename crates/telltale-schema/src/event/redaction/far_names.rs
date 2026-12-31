@@ -13,6 +13,7 @@
 use std::cell::OnceCell;
 use std::ops::Range;
 
+use super::curl_passwords::curl_passwords;
 use super::declared_values::merged;
 use super::neighbour_values::{MAX_DEPTH, can_name_a_secret, named_values};
 use super::{MAX_INPUT_BYTES, MAX_MULTILINE_INPUT_BYTES, REDACTED_SECRET, assignment_places};
@@ -254,10 +255,11 @@ impl NamedValues {
     /// nothing can be told.
     pub fn of_while(whole: &str, goes_on: &dyn Fn() -> bool) -> Self {
         Self(if !can_name_a_secret(whole) {
-            Some(Vec::new())
+            Some(merged(curl_passwords(whole)))
         } else if whole.len() <= MAX_MULTILINE_INPUT_BYTES {
             told_values(whole, goes_on).map(|(mut values, assigned)| {
                 values.extend(assigned.into_iter().map(|(key, end)| key.end..end));
+                values.extend(curl_passwords(whole));
                 merged(values)
             })
         } else {

@@ -227,13 +227,16 @@ fn tool_use(block: &Map<String, Value>) -> PiContentBlock {
             .cloned()
     };
     let own = |name: &str| name.strip_prefix("functions.").unwrap_or(name).to_owned();
-    match name.as_deref().map(own).as_deref() {
-        Some("CallMcpTool") if let Some((server, tool)) = part("server").zip(part("toolName")) => {
-            call(Some(format!("mcp__{server}__{tool}")), None, inner())
-        }
-        Some("CallDynamicTool") if let Some(tool) = part("toolName") => {
-            call(Some(tool), part("namespace"), inner())
-        }
-        own => call(own.map(str::to_owned), None, input.cloned()),
+    let name = name.as_deref().map(own);
+    let wrapped = match name.as_deref() {
+        Some("CallMcpTool") => part("server")
+            .zip(part("toolName"))
+            .map(|(server, tool)| (format!("mcp__{server}__{tool}"), None)),
+        Some("CallDynamicTool") => part("toolName").map(|tool| (tool, part("namespace"))),
+        _ => None,
+    };
+    match wrapped {
+        Some((tool, namespace)) => call(Some(tool), namespace, inner()),
+        None => call(name, None, input.cloned()),
     }
 }

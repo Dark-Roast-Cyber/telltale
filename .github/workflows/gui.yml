@@ -82,7 +82,7 @@ jobs:
       - name: Draw a frame without a display or GPU
         if: runner.os == 'Linux'
         run: |
-          cargo run --locked --manifest-path apps/telltale-gui/Cargo.toml -- --snap "$RUNNER_TEMP/frame.png"
+          cargo run --locked --manifest-path apps/telltale-gui/Cargo.toml --features tooling -- --snap "$RUNNER_TEMP/frame.png"
           test -s "$RUNNER_TEMP/frame.png"
       - name: Build the alpha archive
         shell: bash

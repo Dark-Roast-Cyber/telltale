@@ -1,25 +1,26 @@
-//! Holds what a page draws to the sizes in [`crate::ui`].
+//! Holds what a page draws to the sizes and colours in [`crate::ui`].
 //!
 //! Page tests call [`check`] on every state they reach. It reads the elements
 //! as Rune laid them out, so it does not matter how a size got there. The
 //! insides of Rune's own controls are left out.
 
 use rune::{ElementInfo, Runtime};
+use rune_kit::Kit;
 
-use crate::ui::{COMPACT, EDGE, GAP, HAIR, INSET, NEAR, SECTION, TIGHT};
+use crate::events::Severity;
+use crate::ui::{self, COMPACT, EDGE, GAP, HAIR, INSET, NEAR, SECTION, TIGHT};
 use crate::ui::{ICON_SMALL, NAVIGATION, SETTING, TWO_LINES};
 
 const SPACES: [f32; 8] = [0.0, HAIR, TIGHT, NEAR, INSET, GAP, EDGE, SECTION];
-/// Small, code, normal, titles, and the overview's headline and counts.
+/// Small, code, normal, titles, and the overview's headline.
 const FONTS: [f32; 5] = [11.0, 12.0, 13.0, 14.0, 20.0];
 /// None, a dot, a list row or a box in the page, a card.
 const RADII: [f32; 4] = [0.0, 4.0, 6.0, 8.0];
-/// The last is for the overview's headline.
-const ICONS: [f32; 3] = [ICON_SMALL, 16.0, 24.0];
-const SPINNERS: [f32; 2] = [14.0, 18.0];
+const ICONS: [f32; 2] = [ICON_SMALL, 16.0];
+const SPINNER: [f32; 1] = [18.0];
 const ROWS: [f32; 4] = [COMPACT, NAVIGATION, SETTING, TWO_LINES];
 
-/// Fails with every size in the window that is not one of ours. `key` is of
+/// Fails with every size and colour in the window that is not one of ours. `key` is of
 /// something that only the state to check shows.
 pub fn check<S: 'static>(runtime: &mut Runtime<S>, key: &str) {
     let found = offences(runtime);
@@ -32,6 +33,7 @@ fn offences<S: 'static>(runtime: &mut Runtime<S>) -> Vec<String> {
     runtime.settle_all();
     runtime.frame(1.0);
     let elements = runtime.elements();
+    let kits = [false, true].map(ui::kit);
     let mut found = Vec::new();
     // Rune's buttons and sidebar rows name their parts, which a page never does.
     let mut has_named_part = vec![false; elements.len()];
@@ -60,6 +62,7 @@ fn offences<S: 'static>(runtime: &mut Runtime<S>) -> Vec<String> {
         }
         if !controls[at] {
             sizes(element, &mut found);
+            colors(element, &kits, &mut found);
         }
     }
     let tree = Tree {
@@ -111,8 +114,27 @@ fn sizes(element: &ElementInfo, found: &mut Vec<String>) {
     allow("radius", element.radius, &RADII);
     match element.role {
         "icon" => allow("icon size", element.rect[2], &ICONS),
-        "progressbar" => allow("spinner size", element.rect[2], &SPINNERS),
+        "progressbar" => allow("spinner size", element.rect[2], &SPINNER),
         _ => {}
+    }
+}
+
+/// All is grey but the word of a severity, and what is wrong.
+fn colors(element: &ElementInfo, kits: &[Kit], found: &mut Vec<String>) {
+    let text = element.text.as_deref();
+    let drawn = [element.text_color, Some(element.fill), element.border_color];
+    for color in drawn.into_iter().flatten() {
+        let [_, a, b, _] = color.to_oklab();
+        let is_allowed = |k: &Kit| {
+            let mut severities = Severity::ALL.into_iter();
+            [k.c.danger.fg, k.c.warning.fg].contains(&color)
+                || severities.any(|severity| {
+                    text == Some(severity.label()) && color == ui::severity_color(k, severity)
+                })
+        };
+        if color.a > 0.0 && a.hypot(b) >= 0.02 && !kits.iter().any(is_allowed) {
+            found.push(format!("{}: colour {color:?}", name(element)));
+        }
     }
 }
 
@@ -171,7 +193,7 @@ impl Tree {
             let row = &self.elements[at];
             let mut leaves = Vec::new();
             self.leaves(at, &mut leaves);
-            // What only stands in a card, such as a chart, is not a row. Nor
+            // What only stands in a card, such as a note, is not a row. Nor
             // does a row that starts with a control have to line up.
             let Some(first) = leaves.first().filter(|first| first.text_style.is_some()) else {
                 continue;
@@ -248,10 +270,9 @@ fn lines(leaves: &[&ElementInfo], first: &ElementInfo) -> Option<Vec<f32>> {
 mod tests {
     use rune::{Cx, El, Env, TextStyle, col, el, icon, row, text};
     use rune_kit::shell::{Sidebar, SidebarRow};
-    use rune_kit::{Kit, Spinner, glyphs};
+    use rune_kit::{Spinner, glyphs};
 
     use super::*;
-    use crate::ui;
 
     type Draw = fn(&Kit) -> El;
 
@@ -272,12 +293,63 @@ mod tests {
         ui::setting(k, label, "", el())
     }
 
-    /// A list with one row like those of the commands.
+    /// A list with one row like those of the agents that were not found.
     fn listed(k: &Kit, height: f32, change: fn(El) -> El) -> El {
         let name = text("scan").font(k.ty.mono);
         let entry = row().w_full().h(height).px(NEAR).gap(NEAR).center_y();
         let entry = ui::selectable(k, change(entry.child(name)), false);
         col().w_full().role("list").child(entry.role("listitem"))
+    }
+
+    /// Words need 4.5 to 1, and what tells one state of a control from another
+    /// 3 to 1, on a page and on a card.
+    #[test]
+    fn words_and_controls_stand_out_in_both_themes() {
+        let mut low = Vec::new();
+        for dark in [false, true] {
+            let k = &ui::kit(dark);
+            let severities = Severity::ALL.map(|severity| ui::severity_color(k, severity));
+            let words = severities.into_iter().chain([
+                k.c.text_base,
+                k.c.text_muted,
+                k.c.text_faint,
+                k.c.text_accent,
+                k.c.danger.fg,
+            ]);
+            let look = k
+                .metrics
+                .switch_look
+                .unwrap_or(rune_kit::SwitchLook::kit(k));
+            let field = k.elevation.input()[0].color;
+            let controls = [look.track_border_off, k.c.bg_accent, field];
+            let least = words.map(|color| (color, 4.5));
+            for (color, least) in least.chain(controls.map(|color| (color, 3.0))) {
+                for ground in [k.c.bg_base, k.c.layer_01] {
+                    let contrast = color.contrast(ground);
+                    if color.a < 1.0 || contrast < least {
+                        low.push(format!("dark {dark}, {color:?}: {contrast} of {least}"));
+                    }
+                }
+            }
+            let [base, muted, faint] = [k.c.text_base, k.c.text_muted, k.c.text_faint]
+                .map(|color| color.contrast(k.c.bg_base));
+            if !(base > muted + 1.0 && muted > faint + 1.0) {
+                low.push(format!("dark {dark}, not in order: {base} {muted} {faint}"));
+            }
+        }
+        assert!(low.is_empty(), "{}", low.join("\n"));
+    }
+
+    /// Yellow, orange and red are for severities and for what is wrong.
+    #[test]
+    fn what_is_on_or_leads_somewhere_is_grey() {
+        for dark in [false, true] {
+            let c = ui::kit(dark).c;
+            for color in [c.bg_accent, c.icon_accent, c.text_accent] {
+                let [_, a, b, _] = color.to_oklab();
+                assert!(a.hypot(b) < 0.02, "dark {dark}: {color:?}");
+            }
+        }
     }
 
     #[test]
@@ -306,11 +378,13 @@ mod tests {
             ui::section(k, "Title", rows)
         };
         assert_eq!(found(section), Vec::<String>::new());
+        let word = |k: &Kit| ui::severity(k, Severity::High);
+        assert_eq!(found(word), Vec::<String>::new());
     }
 
     #[test]
     fn each_kind_of_offence_is_found() {
-        let cases: [(&str, Draw); 11] = [
+        let cases: [(&str, Draw); 13] = [
             ("gap 6", |_| row().gap(6.0)),
             ("padding 14", |_| row().px(14.0)),
             ("font size 15", |k| {
@@ -320,6 +394,13 @@ mod tests {
                 })
             }),
             ("radius 5", |_| el().size(20.0, 20.0).radius(5.0)),
+            ("colour", |k| {
+                text("7 days").color(ui::severity_color(k, Severity::High))
+            }),
+            ("colour", |k| {
+                el().size(8.0, 8.0)
+                    .fill(ui::severity_color(k, Severity::Low))
+            }),
             ("icon size 12", |_| icon(&glyphs::LOCK, 12.0)),
             ("spinner size 12", |k| Spinner::new().size(12.0).build(k)),
             ("other rows start at 12", |k| {
