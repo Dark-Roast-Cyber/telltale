@@ -3130,7 +3130,7 @@ fn opened_in_command(
         let spans = &view.stage_spans;
         let mut known = run_forms::Names::read(view.names(), command, spans, 0, budget)?;
         for name in std::iter::once(first).chain(variables) {
-            paths.push(known.fill(name, budget)?);
+            paths.push(known.fill(name, None, budget)?);
         }
     }
     let mut missed = 0;

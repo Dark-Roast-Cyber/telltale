@@ -7,6 +7,9 @@
 //! [keys](Names::saved): with its steps taken, below the absolute directory its call
 //! changed to, and with the call's own variables filled in. A saved and a run file
 //! are the same when they share a key.
+//!
+//! A variable has the value that the text gives it last before the use, whatever branch,
+//! loop, function or subshell the assignment stands in.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -27,15 +30,46 @@ const MAX_FILLED: usize = 4 * MAX_NAME;
 /// What one call says about its file names.
 pub(super) struct Names<'a> {
     commands: &'a [Vec<String>],
+    /// Where each of them stands.
+    spans: &'a [Range<usize>],
     /// The absolute directory a `cd` of the call set for each stage, if any.
     directories: Vec<Option<Rc<str>>>,
-    values: BTreeMap<String, String>,
-    /// The variables the call assigns exactly once.
-    once: BTreeSet<&'a str>,
+    variables: BTreeMap<&'a str, Variable>,
     /// How much [`MAX_FILLED`] leaves.
     room: usize,
     /// Marks the names that mean something in this call alone.
     call: usize,
+}
+
+/// What a call assigns to one variable, in order.
+#[derive(Default)]
+struct Variable {
+    sets: Vec<Set>,
+    /// The assignments give different values.
+    differs: bool,
+}
+
+struct Set {
+    /// Where the command that assigns stands.
+    at: usize,
+    /// The value, if it is plain.
+    value: Option<String>,
+    /// `read F`, `for F in …` and `unset F` are no assignments, and name no one value.
+    assigns: bool,
+}
+
+impl Variable {
+    /// The assignment that a use at `at` sees, by its number: the last one before it. A
+    /// use before all of them can stand in a function or a loop, and sees what they
+    /// agree on.
+    fn seen(&self, at: Option<usize>) -> Option<(usize, &Set)> {
+        let before = at.map_or(0, |at| self.sets.partition_point(|set| set.at <= at));
+        if before == 0 && self.differs {
+            return None;
+        }
+        let number = before.max(1);
+        Some((number, self.sets.get(number - 1)?))
+    }
 }
 
 impl<'a> Names<'a> {
@@ -43,87 +77,94 @@ impl<'a> Names<'a> {
     pub(super) fn read(
         commands: &'a [Vec<String>],
         command: &str,
-        spans: &[Range<usize>],
+        spans: &'a [Range<usize>],
         call: usize,
         budget: &mut RetentionBudget,
     ) -> Result<Self, ProcessingError> {
         budget.charge(command.len())?;
         let mut names = Self {
             commands,
+            spans,
             directories: Vec::with_capacity(commands.len()),
-            values: BTreeMap::new(),
-            once: BTreeSet::new(),
+            variables: BTreeMap::new(),
             room: MAX_FILLED,
             call,
         };
-        names.assign(spans, budget)?;
+        names.assign(budget)?;
         names.follow(command, spans, budget)?;
         Ok(names)
     }
 
-    /// Takes the variables that every assignment in the call gives one plain value.
-    /// The stages at one of `spans` are readings of one text, which assigns once if
-    /// they read one value, up to where each of them ends it.
-    fn assign(
-        &mut self,
-        spans: &[Range<usize>],
-        budget: &mut RetentionBudget,
-    ) -> Result<(), ProcessingError> {
-        self.values.insert("HOME".to_owned(), "~".to_owned());
-        let mut read = BTreeMap::new();
-        let mut raw = BTreeMap::<&str, Option<&str>>::new();
-        let mut again = BTreeSet::new();
-        let mut order = Vec::new();
+    /// Takes what each assignment of the call gives its variable. The stages that start at
+    /// one place are readings of one text, which assigns once if they read one value, up
+    /// to where each of them ends it.
+    fn assign(&mut self, budget: &mut RetentionBudget) -> Result<(), ProcessingError> {
+        let mut read = BTreeMap::<&str, (usize, usize, &str)>::new();
         let commands = self.commands;
         for (stage, tokens) in commands.iter().enumerate() {
             super::charge_tokens(tokens, budget)?;
-            // The script of `bash -c` or `eval` is read as stages of its own.
-            let script = tokens.iter().position(|word| shell_text::script_flag(word));
-            let eval = tokens.first().filter(|word| *word == "eval").map(|_| 0);
-            let script = script.or(eval).map(|before| before + 1);
-            let words = tokens.iter().enumerate();
-            let words = words.filter(|(at, token)| Some(*at) != script && assignment(token));
-            for (_, token) in words {
+            let at = self.spans.get(stage).map_or(0, |span| span.start);
+            // The script of `bash -c` or `eval` is read as stages of its own, and the
+            // words behind that of a shell are its parameters.
+            let (mut shell, mut opens) = (false, false);
+            for token in tokens {
+                let script = opens;
+                opens = shell_text::script_flag(token) || token == "eval";
+                if opens && shell {
+                    break;
+                }
+                shell |= shell_text::names_a_shell(token);
+                if script || !assignment(token) {
+                    continue;
+                }
                 let Some((name, value)) = token.split_once('=') else {
                     continue;
                 };
-                self.once.insert(name);
-                let span = spans.get(stage);
-                if let Some((before, last, known)) = read.insert(name, (span, stage, value))
-                    && (span != before
-                        || last == stage
-                        || !(known.starts_with(value) || value.starts_with(known)))
+                let before = read.insert(name, (at, stage, value));
+                if let Some((place, last, known)) = before
+                    && (place, known) == (at, value)
+                    && last != stage
                 {
-                    again.insert(name);
+                    continue;
                 }
-                let known = raw.entry(name).or_insert_with(|| {
-                    order.push(name);
-                    Some(value)
+                let again = before.filter(|(place, last, _)| *place == at && *last != stage);
+                let filled = self.fill(value, Some(at), budget)?;
+                // A longer one names no file, and the variable is still set.
+                let filled = (filled.len() <= MAX_NAME && plain(&filled)).then_some(filled);
+                let variable = self.variables.entry(name).or_default();
+                let known = variable.sets.last().is_none_or(|set| set.value == filled);
+                if let Some((.., read)) = again
+                    && let Some(set) = variable.sets.last_mut()
+                {
+                    // Two assignments at one place, as under `watch`, have no order.
+                    set.assigns &= read.starts_with(value) || value.starts_with(read);
+                    if !known {
+                        set.value = None;
+                    }
+                    continue;
+                }
+                variable.differs |= !known || filled.is_none() && before.is_some();
+                variable.sets.push(Set {
+                    at,
+                    value: filled,
+                    assigns: true,
                 });
-                *known = known.filter(|known| *known == value);
             }
-            // `for F in …` and `read F` give it a value this does not know.
+            // These give it a value this does not know.
             if let [word, names @ ..] = tokens.as_slice()
                 && matches!(
                     word.as_str(),
                     "for" | "select" | "read" | "mapfile" | "readarray" | "unset"
                 )
             {
-                raw.extend(names.iter().map(|name| (name.as_str(), None)));
-                again.extend(names.iter().map(String::as_str));
-            }
-        }
-        self.once.retain(|name| !again.contains(name));
-        // `$HOME` is the home directory unless the call sets it.
-        if raw.contains_key("HOME") {
-            self.values.remove("HOME");
-        }
-        for name in order {
-            if let Some(Some(value)) = raw.get(name) {
-                let value = self.fill(value, budget)?;
-                // A longer one names no file, and the variable is still set once.
-                if value.len() <= MAX_NAME && plain(&value) {
-                    self.values.insert(name.to_owned(), value);
+                for name in names {
+                    let variable = self.variables.entry(name).or_default();
+                    variable.differs = true;
+                    variable.sets.push(Set {
+                        at,
+                        value: None,
+                        assigns: false,
+                    });
                 }
             }
         }
@@ -160,7 +201,7 @@ impl<'a> Names<'a> {
             }
             if let Some(operand) = changes_directory(tokens) {
                 windows = is_windows(operand).then_some(span);
-                let operand = self.fill(operand, budget)?;
+                let operand = self.fill(operand, Some(span.start), budget)?;
                 let from = directory.filter(|_| !rooted(&operand));
                 let to = from.map_or_else(|| operand.clone(), |from| format!("{from}/{operand}"));
                 let known = plain(&operand) && !operand.starts_with('-') && rooted(&to);
@@ -219,15 +260,20 @@ impl<'a> Names<'a> {
         name: &str,
         budget: &mut RetentionBudget,
     ) -> Result<Vec<String>, ProcessingError> {
-        let name = self.fill(name, budget)?;
+        let at = self.spans.get(stage).map_or(0, |span| span.start);
+        let name = self.fill(name, Some(at), budget)?;
         if matches!(name.as_str(), "" | "-" | NO_FILE) || name.contains(['`', '*', '%', '(', ')']) {
             return Ok(Vec::new());
         }
-        // A variable of unknown value names one file in its call if set once there.
+        // A variable of unknown value names one file in its call until it is set again.
         if name.contains('$') && !name.to_ascii_lowercase().starts_with("$env:") {
-            let mut variables = name.split('$').skip(1).map(variable);
-            let known = variables.all(|variable| self.once.contains(variable));
-            let key = known.then(|| format!("call {} {name}", self.call));
+            let variables = name.split('$').skip(1).map(variable);
+            let sets = variables.map(|name| {
+                let (number, set) = self.variables.get(name)?.seen(Some(at))?;
+                set.assigns.then(|| number.to_string())
+            });
+            let sets = sets.collect::<Option<Vec<_>>>();
+            let key = sets.map(|sets| format!("call {} {} {name}", self.call, sets.join(" ")));
             return Ok(key.into_iter().collect());
         }
         let path = normal(&name);
@@ -251,13 +297,14 @@ impl<'a> Names<'a> {
         Ok(paths)
     }
 
-    /// `text` with each variable whose value is known filled in, or as written when
+    /// `text` at `at` with each variable whose value is known filled in, or as written when
     /// that is longer than a path or than the call has room for. What is filled in
     /// takes from that room also when it is dropped, so the uses of a variable cost
     /// no more than the text they stand in and the room.
     pub(super) fn fill(
         &mut self,
         text: &str,
+        at: Option<usize>,
         budget: &mut RetentionBudget,
     ) -> Result<String, ProcessingError> {
         let limit = MAX_NAME.min(self.room);
@@ -265,14 +312,19 @@ impl<'a> Names<'a> {
         let mut out = String::new();
         let mut rest = text;
         let mut filled = None;
-        while let Some(at) = rest.find('$') {
-            let after = &rest[at + 1..];
+        while let Some(start) = rest.find('$') {
+            let after = &rest[start + 1..];
             let braced = after.starts_with('{');
             let name = variable(after);
-            let end = at + 1 + name.len() + 2 * usize::from(braced);
+            let end = start + 1 + name.len() + 2 * usize::from(braced);
             let whole = !braced || rest.get(..end).is_some_and(|used| used.ends_with('}'));
-            out.push_str(&rest[..at]);
-            match self.values.get(name).filter(|_| whole) {
+            out.push_str(&rest[..start]);
+            let value = match self.variables.get(name) {
+                Some(variable) => variable.seen(at).and_then(|(_, set)| set.value.as_deref()),
+                // The home directory, unless the call sets it.
+                None => (name == "HOME").then_some("~"),
+            };
+            match value.filter(|_| whole) {
                 Some(value) => {
                     if out.len() + value.len() > limit {
                         return self.dropped(text, filled, budget);

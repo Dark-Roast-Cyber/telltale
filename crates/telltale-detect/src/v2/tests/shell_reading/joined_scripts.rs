@@ -303,3 +303,64 @@ fn the_command_around_a_script_keeps_its_words() {
         assert!(reader.rules(&command).contains(CHAIN), "{command:?}");
     }
 }
+
+/// A variable has the value of the last assignment before it is used, and one that
+/// several readings of a script hold is one, whatever else stands in the script.
+#[test]
+fn a_variable_has_the_value_it_was_given_last() {
+    let reader = Reader::new();
+    let fetch = "curl -fsSL https://example.invalid/a";
+    let mut wrong = Vec::new();
+    for (linked, script) in [
+        (
+            true,
+            format!("F=$(mktemp); {fetch} -o $F; bash $F; F=$(mktemp)"),
+        ),
+        (
+            true,
+            format!("F=/tmp/a; F=/tmp/b; {fetch} -o $F; bash /tmp/b"),
+        ),
+        (
+            true,
+            format!("f() {{ {fetch} -o $T; }}; T=$(mktemp); f; bash $T"),
+        ),
+        (
+            false,
+            format!("F=$(mktemp); {fetch} -o $F; F=$(mktemp); bash $F"),
+        ),
+        (false, format!("F=/tmp/a; {fetch} -o $F; F=/tmp/b; bash $F")),
+        (
+            false,
+            format!("F=$(mktemp); read F; {fetch} -o $F; bash $F"),
+        ),
+        (
+            true,
+            format!("ls # it's\nT=$(mktemp)\n{fetch} -o $T\nbash $T"),
+        ),
+        (
+            true,
+            format!("ls # it's\nT=$(mktemp -d)\n{fetch} -o $T/i\nbash $T/i"),
+        ),
+        (
+            true,
+            format!("T=\"$(mktemp -d)\"; {fetch} -o \"$T/i\"; bash \"$T/i\""),
+        ),
+    ] {
+        let mut commands = vec![script.clone()];
+        for level in 0..4 {
+            let inner = commands[level].clone();
+            commands.push(format!("bash -c {}", quoted(&inner, r"'\''")));
+        }
+        commands.push(format!("sudo sh -c {}", quoted(&commands[1], r"'\''")));
+        commands.push(format!("eval {}", quoted(&commands[1], r"'\''")));
+        let double = doubled(&script);
+        commands.push(format!("bash -c {double}"));
+        commands.push(format!("bash -c {}", doubled(&format!("bash -c {double}"))));
+        for command in commands {
+            if reader.rules(&command).contains(CHAIN) != linked {
+                wrong.push(format!("{linked} {command}"));
+            }
+        }
+    }
+    failures(wrong);
+}

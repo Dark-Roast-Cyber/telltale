@@ -137,6 +137,10 @@
   already scanned can give new findings when they are scanned again. What was found before
   keeps its identities. The delivery key of an action without a replay identity changes
   when a finding is added to it.
+- Fixed, detection: a variable that a command assigns more than once has, where it is used,
+  the value of the last assignment before it. Before, it named a file only if all of them
+  gave it one value, so a download to one that is run was missed where the variable is set
+  again, and an assignment in a script inside another script could count more than once.
 - Fixed, scan: where a Codex or OpenCode call holds several commands, a rule on
   `tool.command` is tried against [each of them by itself](docs/rule-format.md#fields).
   Before, it saw none, and rules on `tool.arguments` saw Codex's only as they stand in
