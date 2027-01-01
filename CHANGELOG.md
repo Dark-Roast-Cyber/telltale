@@ -128,12 +128,8 @@
   without what it runs, where a quote inside the script stood before it or around one of its
   words, or where the script was joined of several quoted pieces. Such a script is now read
   as the one text its shell gets, at up to four levels, in sessions, the process chain rules
-  and hooks. Not read so are the script of `su -c`, one in backticks, one with an escape
-  by number in it, one joined inside double quotes, one after further options behind `-c`,
-  one in the text handed to `ssh` and one that reaches its shell through a here-string, a
-  pipe, `env -S` or `source`. Of a script that is read, not read are a command around a
-  here-document inside a substitution, a pipe whose escape stands outside the quotes and, by
-  rules that match a whole command, a target in quotes. Sessions that were
+  and hooks. Scripts that reach their shell in another way, such as through another program or
+  a pipe, and some rarer spellings are not read so. Sessions that were
   already scanned can give new findings when they are scanned again. What was found before
   keeps its identities. The delivery key of an action without a replay identity changes
   when a finding is added to it.
