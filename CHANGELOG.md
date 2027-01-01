@@ -126,6 +126,23 @@
   evaluated. Before, no rule saw them, as OpenCode stores only the script. A command that
   a script puts together at run time, or calls under another name, is [still not
   read](docs/opencode-live-ingestion.md#supported-text).
+- Fixed, detection: a command in the script of a shell or of `eval` was missed, or found
+  without what it runs, where a quote inside the script stood before it or around one of its
+  words, or where the script was joined of several quoted pieces. Such a script is now read
+  as the one text its shell gets, at up to four levels, in sessions, the process chain rules
+  and hooks. Scripts that reach their shell in another way, such as through another program or
+  a pipe, and some rarer spellings are not read so. Sessions that were
+  already scanned can give new findings when they are scanned again. What was found before
+  keeps its identities. The delivery key of an action without a replay identity changes
+  when a finding is added to it.
+- Fixed, detection: a variable that a command assigns more than once has, where it is used,
+  the value of the last assignment before it. Before, it named a file only if all of them
+  gave it one value, so a download to one that is run was missed where the variable is set
+  again, and an assignment in a script inside another script could count more than once.
+  Where a variable is set again between a download and the run, and the new value does not
+  hold for the run (in a subshell, a pipe, a function, a branch, a loop or an inner shell)
+  or is set in an unusual way, a chain can be missed or a wrong one linked. Sessions can
+  give new findings when they are scanned again.
 - Fixed, scan: where a Codex or OpenCode call holds several commands, a rule on
   `tool.command` is tried against [each of them by itself](docs/rule-format.md#fields).
   Before, it saw none, and rules on `tool.arguments` saw Codex's only as they stand in
@@ -258,7 +275,11 @@
   strings, comments and patches of the script, a command that is only partly
   written out, and one given to a member of another object that is named `tools`, are
   no longer taken for a command of the script. Nor is the script itself where it is
-  given as an option of the call.
+  given as an option of the call. A script that reaches its tools only as
+  `tools["exec_command"]` is still read as a whole, without its comments, where it may run
+  a command that it does not write out, beside the commands that it does write out.
+- Fixed, sources: a command that a Codex script gives a shell tool as a list of written
+  out words is read. Before, no rule saw it.
 - Fixed, sources: the command of a Codex script that writes out exactly one is
   evaluated by all rules for commands, not only by those that read whole calls. A
   finding that such a command now matches in one more place is reported once more.

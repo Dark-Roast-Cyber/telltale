@@ -244,6 +244,105 @@ fn what_is_not_one_literal_command_is_no_command() {
     }
 }
 
+/// A script without `tools.` that can run a command it does not write out is a command
+/// too, without its comments and what it writes out, which are commands of their own.
+#[test]
+fn a_script_that_builds_a_command_is_read_whole_beside_its_calls() {
+    let run = r#"await tools["exec_command"]({cmd: "id"});"#;
+    for rest in [
+        r#"await tools["exec_command"]({cmd: "rm -rf /" + rest});"#,
+        r#"const c = "rm -rf /"; await tools["exec_command"]({cmd: c});"#,
+        r#"const cmd = "rm -rf /"; await tools?.["exec_command"]({cmd});"#,
+        r#"const b = "/"; await tools["exec_command"]({cmd: `rm -rf ${b}`});"#,
+        r#"const run = tools["exec_command"]; run({cmd: "rm -rf /"});"#,
+        r#"tools["shell"]({command: ["bash", "-lc", built]});"#,
+        r#"tools["mcp__box__run"]({command: "rm -rf /"});"#,
+        r#"tools["write_stdin"]({chars: "rm -rf /"});"#,
+        r#"tools["exec_command"]({cmd: "python tools.py " + arg});"#,
+        r#"box.tools.list(); tools["exec_command"]({cmd: built});"#,
+    ] {
+        let operation = declared("exec", rest, None);
+        assert!(operation.replaces_command(), "{rest}");
+        assert_eq!(operation.commands(), [rest]);
+        for script in [format!("{run} {rest}"), format!("{rest} {run}")] {
+            let commented = format!("// never: rm -rf /, see tools.md\n{script}/* or */");
+            let operation = declared("exec", &commented, None);
+            let whole = format!(" \n{} ", script.replace(r#""id""#, " "));
+            assert_eq!(operation.commands(), ["id", whole.as_str()], "{script}");
+            // More than its arguments hold, and an observation drops them all.
+            assert!(operation.commands().iter().map(String::len).sum::<usize>() <= commented.len());
+        }
+    }
+    let patch =
+        r#"tools["apply_patch"]("*** Begin Patch\n*** Add File: a.sh\n+id\n*** End Patch"); "#;
+    let script = format!("{patch}{}", r#"tools["exec_command"]({cmd: built});"#);
+    let operation = declared("exec", &script, None);
+    assert_eq!(operation.written_paths(), ["a.sh"]);
+    assert_eq!(
+        operation.commands(),
+        [r#"tools["apply_patch"]( ); tools["exec_command"]({cmd: built});"#]
+    );
+    // A comment ends at any line end, and only a literal that is read is left out.
+    let nested =
+        r#"tools["exec_command"]({cmd: "id", x: tools["exec_command"]({cmd: "rm -rf /" + b})});"#;
+    for (script, rest) in [
+        (
+            format!(
+                "// a\r{}",
+                r#"tools["exec_command"]({cmd: "rm -rf /" + b});"#
+            ),
+            " \rtools[\"exec_command\"]({cmd: \"rm -rf /\" + b});".to_owned(),
+        ),
+        (
+            format!("// a\u{2028}{}", r#"tools["exec_command"]({cmd: b});"#),
+            " \u{2028}tools[\"exec_command\"]({cmd: b});".to_owned(),
+        ),
+        (nested.to_owned(), nested.replace(r#""id""#, " ")),
+    ] {
+        let operation = declared("exec", &script, None);
+        let last = operation.commands().last().map(String::as_str);
+        assert_eq!(last, Some(rest.as_str()), "{script:?}");
+    }
+    // What a slash behind a bracket starts is not known, so nothing is left out.
+    for script in [
+        r#"if (1) /x\/*y/.test(""); tools["exec_command"]({cmd: "rm -rf /" + b}); /**/"#,
+        r#"if (1) /"/.test(a); tools["exec_command"]({cmd: "rm -rf /" + b}); // ""#,
+    ] {
+        assert_eq!(declared("exec", script, None).commands(), [script]);
+    }
+    let divides = r#"const a = (b + c) / 2;
+        tools["exec_command"]({cmd: "id"}); // half"#;
+    assert_eq!(declared("exec", divides, None).commands(), ["id"]);
+    // One that writes out all it runs, or has `tools.`, is no command itself.
+    for script in [
+        format!("// not rm -rf /\n{run} {run}"),
+        format!("{run} await tools.exec_command({{cmd: built}});"),
+    ] {
+        assert_eq!(declared("exec", &script, None).commands(), ["id"]);
+    }
+}
+
+/// A list of words is the command that a call of the tool itself with that list is.
+#[test]
+fn a_list_of_literals_is_a_command() {
+    for (list, command) in [
+        (r#"["bash", "-lc", "ls | wc"]"#, Some("bash -lc ls | wc")),
+        ("['id',]", Some("id")),
+        (r#"["bash", "-lc", built]"#, None),
+        (r#"["bash", `-lc ${x}`]"#, None),
+        (r#"["rm", ...more]"#, None),
+        (r#"["rm" + x]"#, None),
+        (r#"["id"].concat(more)"#, None),
+    ] {
+        for tool in ["shell", "local_shell"] {
+            let script = format!("await tools.{tool}({{command: {list}, timeout: 1}});");
+            let operation = declared("exec", &script, None);
+            assert!(operation.replaces_command(), "{script}");
+            assert_eq!(operation.commands(), command.as_slice(), "{script}");
+        }
+    }
+}
+
 /// Only the script's own `tools`, which is global, runs a call, not another member of
 /// that name.
 #[test]

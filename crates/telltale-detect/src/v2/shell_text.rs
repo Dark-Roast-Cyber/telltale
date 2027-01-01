@@ -20,6 +20,14 @@
 //! commands read whole only up to a multiple of the text's length and past that only
 //! up to what they hold, which keeps the bytes read on their own in step with the
 //! text.
+//! A script joined of several pieces, or with escapes in it, is also read as the one
+//! word its shell gets, at up to four levels. Not read so are the script of `su -c`, one
+//! in backticks, with an escape by number, joined inside double quotes, after further
+//! options behind `-c`, or in the text handed to `ssh`, and one that reaches its shell
+//! through a here-string, a pipe, `env -S` or `source`. Of one that is read, a substitution
+//! in a body it writes is not, nor a command around a here-document inside a substitution,
+//! nor a pipe whose escape stands outside the quotes, nor a quoted target by rules over the
+//! whole text.
 //!
 //! This is one reading, a POSIX shell's, and other shells split text elsewhere: a
 //! backslash is literal to Windows shells, and only some shells have `$'`, `$[`
@@ -33,6 +41,12 @@ use std::ops::Range;
 
 use super::http::{assignment, client_name};
 use telltale_rules::command_effect::reserved_word;
+
+/// The most characters of a substitution that is kept as a piece of a script.
+const MAX_SUBSTITUTION: usize = 1 << 10;
+
+/// How many words before a script are looked at for the shell that runs it.
+const MAX_OPTIONS: usize = 32;
 
 /// How many bodies may hold further shell text; deeper text is not parsed.
 const MAX_NESTING: usize = 4;
@@ -168,6 +182,10 @@ pub(super) struct ShellText {
     /// texts. Each also lies inside a stage above, so reading one is reading further
     /// into the same text: it finds more and is never part of what the call recorded.
     pub(super) inner_commands: Vec<Range<usize>>,
+    /// The commands of scripts read as one word: where each stands, and what it says.
+    pub(super) decoded: std::collections::BTreeMap<(usize, usize), String>,
+    /// Where each byte of both texts stands in the text read, or the last one that does.
+    origin: Vec<usize>,
     /// Offsets of the pipes between stages.
     pub(super) pipes: Vec<usize>,
     /// Offsets in both texts of the line breaks the reader put inside a line of
@@ -185,9 +203,17 @@ pub(super) struct ShellText {
 }
 
 impl ShellText {
+    /// Adds where the text that is added next comes from.
+    fn comes_from(&mut self, from: impl IntoIterator<Item = usize>) {
+        let last = self.origin.last().copied().unwrap_or_default();
+        self.origin.resize(self.code.len(), last);
+        self.origin.extend(from);
+    }
+
     /// Adds another reading's text as lines of its own.
     fn append(&mut self, inner: ShellText) {
         let base = self.code.len();
+        self.comes_from(inner.origin);
         if !inner.command.is_empty() {
             self.command.push_str(&inner.command);
             self.command.push('\n');
@@ -206,6 +232,9 @@ impl ShellText {
                 .into_iter()
                 .map(|command| command.start + base..command.end + base),
         );
+        let decoded = inner.decoded.into_iter();
+        self.decoded
+            .extend(decoded.map(|(at, text)| ((at.0 + base, at.1 + base), text)));
         self.pipes
             .extend(inner.pipes.into_iter().map(|pipe| pipe + base));
         self.added_breaks
@@ -265,6 +294,7 @@ pub(super) fn read_each(commands: &[String]) -> (ShellText, Vec<Range<usize>>) {
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Commands,
+    Script,
     /// The text of a body a shell expands: only its substitutions reach the
     /// output, each as a command of its own.
     Body,
@@ -305,6 +335,7 @@ fn read_at(text: &str, nesting: usize, mode: Mode, doubt: bool) -> ShellText {
             ..ShellText::default()
         },
         nesting,
+        whole_scripts: mode == Mode::Script,
         frames,
         stage,
         stage_start: 0,
@@ -317,6 +348,7 @@ fn read_at(text: &str, nesting: usize, mode: Mode, doubt: bool) -> ShellText {
         in_test: false,
         compounds: Vec::new(),
         words: Vec::new(),
+        scripts: ShellText::default(),
         last_route: last_route(text),
         spanning: 0,
     }
@@ -547,6 +579,8 @@ struct Reader<'a> {
     copied: usize,
     out: ShellText,
     nesting: usize,
+    /// A script read as one word is not also read by its pieces, as a call's own is.
+    whole_scripts: bool,
     frames: Vec<Frame>,
     stage: Stage,
     /// Where the current output stage starts.
@@ -571,6 +605,8 @@ struct Reader<'a> {
     compounds: Vec<(&'static str, usize)>,
     /// The words of the commands being read, one stage per open frame.
     words: Vec<String>,
+    /// The commands and pipes of scripts read as one word, at offsets of `text`.
+    scripts: ShellText,
     /// The last place in the text that output can leave through to what may run it.
     last_route: Option<usize>,
     /// Bytes of commands holding others that were read whole on their own.
@@ -601,6 +637,7 @@ impl Reader<'_> {
         let end = self.out.code.len();
         self.out.stages.push(self.stage_start.min(end)..end);
         self.flush_deferred();
+        self.place_scripts();
         let keep = self.out.command.trim_end().len();
         self.out.command.truncate(keep);
         self.out.code.truncate(keep);
@@ -640,6 +677,7 @@ impl Reader<'_> {
     fn copy_to(&mut self, end: usize) {
         let end = end.min(self.bytes.len());
         if end > self.copied {
+            self.out.comes_from(self.copied..end);
             self.out.command.push_str(&self.text[self.copied..end]);
             self.out.code.push_str(&self.text[self.copied..end]);
             self.copied = end;
@@ -755,7 +793,9 @@ impl Reader<'_> {
             self.out.code.push('\n');
         }
         let rest = self.text.get(from..).unwrap_or_default();
-        self.read_both(unplaced(rest), rest, true);
+        let mut lines = unplaced(rest);
+        lines.origin = (from..self.bytes.len()).collect();
+        self.read_both(lines, rest, true);
         self.at = self.bytes.len();
         self.copied = self.bytes.len();
         self.stage = Stage::fresh(self.stage_start, 0);
@@ -766,6 +806,89 @@ impl Reader<'_> {
             self.stage.word = Some(self.at);
         }
         self.stage.at_word_start = false;
+    }
+
+    /// Whether, as far as [`MAX_OPTIONS`] shows, a shell's own options ended before the word here: what follows the file it
+    /// runs, as in `bash i.sh -branch 'x'`, is for that file.
+    fn after_a_file(&self) -> bool {
+        let words = self.words.get(self.stage.first_word..).unwrap_or_default();
+        let words = &words[words.len().saturating_sub(MAX_OPTIONS)..];
+        let shell = words.iter().rposition(|word| names_a_shell(word));
+        let Some(shell) = shell.filter(|_| !self.stage.runs_words) else {
+            return false;
+        };
+        let mut options = words[shell + 1..].iter();
+        while let Some(option) = options.next() {
+            if !option.starts_with(['-', '+']) {
+                return true;
+            }
+            let long = matches!(option.as_str(), "--rcfile" | "--init-file");
+            if long || !option.starts_with("--") && option.ends_with(['o', 'O']) {
+                options.next();
+            }
+        }
+        false
+    }
+
+    /// Reads the script that the word here is as the one text its shell gets, where
+    /// reading its pieces is not enough. Returns where the word ends.
+    fn read_script_word(&mut self) -> Option<usize> {
+        // Inside a layer that takes escapes off, this is not the text a shell reads.
+        if !self.opens_script() || self.layers > 0 || self.after_a_file() {
+            return None;
+        }
+        let text = &self.text[self.at..self.limit()];
+        let (script, origin, length) = script_word(text, self.whole_scripts)?;
+        let end = self.at + length;
+        let doubt = self.doubt || self.last_route.is_some_and(|route| route >= end);
+        let read = read_at(&script, self.nesting + 1, Mode::Script, doubt);
+        self.out.work += length + read.work;
+        let spans = read.stages.iter().chain(&read.inner_commands);
+        let commands = spans.map(|span| {
+            // A comment after a command is blank here, and no part of it.
+            let span = super::actions::trimmed(&read.code, span.clone());
+            ((span.start, span.end), read.code[span].to_owned())
+        });
+        for ((start, end), text) in commands.chain(read.decoded.clone()) {
+            // A command whose place is not known could be linked to any other.
+            let place = read.origin.get(start..end).unwrap_or_default();
+            if let (Some(first), Some(last)) = (place.first(), place.last())
+                && first + end == last + 1 + start
+            {
+                let span = (self.at + origin[*first], self.at + origin[last + 1]);
+                self.scripts.decoded.insert(span, text);
+            }
+        }
+        let pipes = read.pipes.iter().filter_map(|at| read.origin.get(*at));
+        self.scripts
+            .pipes
+            .extend(pipes.map(|at| self.at + origin[*at]));
+        Some(end)
+    }
+
+    /// Puts what [`Self::read_script_word`] found where its text stands in the output.
+    fn place_scripts(&mut self) {
+        if self.scripts.decoded.is_empty() {
+            return;
+        }
+        let out = &mut self.out;
+        // A body in quotes is added after what follows it, so the places are not in order.
+        let mut places = out.origin.iter().copied().zip(0..).collect::<Vec<_>>();
+        places.sort();
+        let find = |at: usize| {
+            let place = places.get(places.partition_point(|(from, _)| *from < at));
+            place.filter(|(from, _)| *from == at).map(|(_, to)| *to)
+        };
+        out.pipes
+            .extend(self.scripts.pipes.iter().filter_map(|at| find(*at)));
+        out.pipes.sort_unstable();
+        out.pipes.dedup();
+        for ((start, end), text) in std::mem::take(&mut self.scripts.decoded) {
+            let ends = find(start).zip(find(end - 1));
+            if let Some((start, last)) = ends.filter(|(start, last)| start <= last) {
+                out.decoded.insert((start, last + 1), text);
+            }
+        }
     }
 
     fn end_word(&mut self, end: usize) {
@@ -1022,6 +1145,11 @@ impl Reader<'_> {
     }
 
     fn commands(&mut self) {
+        if let Some(end) = self.read_script_word().filter(|_| self.whole_scripts) {
+            self.begin_word();
+            self.at = end;
+            return;
+        }
         let next = self.next_byte();
         match self.bytes[self.at] {
             b'\\' => self.backslash(next),
@@ -1364,6 +1492,7 @@ impl Reader<'_> {
         let limit = self.limit();
         let end = self.find(b'\n', self.at, limit).unwrap_or(limit);
         self.copy_to(self.at);
+        self.out.comes_from(self.at..end);
         self.out.command.push_str(&self.text[self.at..end]);
         self.out.code.push_str(&" ".repeat(end - self.at));
         self.at = end;
@@ -1697,7 +1826,8 @@ impl Reader<'_> {
         // took for data may be more of the substitution.
         if kept || data.as_ref().is_some_and(|data| data.doubted) {
             self.out.work += data.map_or(0, |data| data.work);
-            let lines = read_at(body, self.nesting + 1, Mode::Commands, true);
+            let mut lines = read_at(body, self.nesting + 1, Mode::Commands, true);
+            lines.origin.iter_mut().for_each(|at| *at += start);
             let expanded = if rewritten {
                 body.replace('\\', "")
             } else {
@@ -1708,7 +1838,8 @@ impl Reader<'_> {
             if writes {
                 self.out.authored.push_str(body);
             }
-            if let Some(data) = data {
+            if let Some(mut data) = data {
+                data.origin.clear();
                 self.nested(data);
             }
         }
@@ -1734,6 +1865,7 @@ impl Reader<'_> {
             return;
         }
         let mut lifted = read_at(text, self.nesting + 1, Mode::Body, true);
+        lifted.origin.clear();
         if !runs {
             lifted.unrun = whole(&lifted);
         }
@@ -1773,6 +1905,93 @@ impl Reader<'_> {
             self.append(inner);
         }
     }
+}
+
+/// The word at the start of `text` as a shell passes it on, where each byte of that
+/// comes from, and where the word ends. A substitution stays as it is written. None if
+/// its pieces are to be read instead: if an escape by number is in it or, unless
+/// `always`, if it is one piece that says the same as written.
+fn script_word(text: &str, always: bool) -> Option<(String, Vec<usize>, usize)> {
+    let mut word = String::new();
+    let mut origin = Vec::new();
+    let mut quote = None;
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, character)) =
+        chars.next_if(|(_, next)| quote.is_some() || !" \t\n;|&()<>".contains(*next))
+    {
+        let next = chars.peek().map(|(_, next)| *next);
+        let mut kept = character;
+        match (quote, character) {
+            (Some('\'' | '$'), '\'') | (Some('"'), '"') | (None, '\'' | '"') => {
+                quote = quote.xor(Some(character));
+                continue;
+            }
+            (None, '$') if next == Some('"') => continue,
+            // `$$` is a parameter.
+            (None, '$') if next == Some('\'') && !text[..at].ends_with('$') => {
+                chars.next();
+                quote = Some('$');
+                continue;
+            }
+            (Some('\''), _) => {}
+            (Some('"'), '\\') if !matches!(next, Some('$' | '`' | '"' | '\\' | '\n')) => {}
+            (_, '\\') => match (quote, chars.next()?.1) {
+                (Some('$'), 'n') => kept = '\n',
+                (Some('$'), 't') => kept = '\t',
+                (Some('$'), 'x' | 'u' | 'U' | '0'..='7') => return None,
+                (None | Some('"'), '\n') => continue,
+                (_, other) => kept = other,
+            },
+            // What the outer shell puts in is one piece, and is read where it stands.
+            (None | Some('"'), '`' | '$') if character == '`' || next == Some('(') => {
+                let end = at + substitution(&text[at..])?;
+                word.push_str(&text[at..end]);
+                origin.extend(at..end);
+                while chars.next_if(|(next, _)| *next < end).is_some() {}
+                continue;
+            }
+            _ => {}
+        }
+        word.push(kept);
+        origin.extend((at..).take(kept.len_utf8()));
+    }
+    let end = chars.peek().map_or(text.len(), |(end, _)| *end);
+    let same = word == text[..end] || text.get(1..end - 1) == Some(&*word);
+    origin.push(end - usize::from(text[..end].ends_with(['\'', '"'])));
+    (!word.is_empty() && (always || !same)).then_some((word, origin, end))
+}
+
+/// Whether `word` is a shell by name or path.
+pub(super) fn names_a_shell(word: &str) -> bool {
+    SHELLS.contains(&client_name(word).as_str()) || matches!(word, "$SHELL" | "${SHELL}")
+}
+
+/// How long the substitution is that `text` starts with. Quotes in it hide brackets. One
+/// of more than [`MAX_SUBSTITUTION`] is none, so that many left open cost little.
+fn substitution(text: &str) -> Option<usize> {
+    if let Some(rest) = text.strip_prefix('`') {
+        let mut rest = rest.bytes().take(MAX_SUBSTITUTION);
+        return Some(rest.position(|byte| byte == b'`')? + 2);
+    }
+    let (mut depth, mut quote, mut escaped) = (0, None, false);
+    for (at, character) in text.char_indices().take(MAX_SUBSTITUTION) {
+        match character {
+            _ if escaped => escaped = false,
+            '\\' if quote != Some('\'') => escaped = true,
+            '\'' | '"' if quote.is_none_or(|open| open == character) => {
+                quote = quote.xor(Some(character));
+            }
+            '(' if quote.is_none() => depth += 1,
+            ')' if quote.is_none() => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(at + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// What a double-quoted string leaves of `text`.

@@ -1204,6 +1204,11 @@ struct ActionView {
     /// Where the commands inside the `command` field are, by byte range: what
     /// [`CommandPart::unquoted`] reads on their own after the part.
     inner_commands: Vec<(usize, usize)>,
+    /// The commands that a script read as one word says better, by their place.
+    restated: Vec<usize>,
+    /// Where there is such a script, the commands with no more of it than it says
+    /// itself: see [`Self::names`].
+    named: Vec<Vec<String>>,
     /// The `command` field with its comments blank at the same offsets, when it
     /// has any. Rules over the whole field also match this, so a comment cannot
     /// veto one through its exclusion.
@@ -1296,6 +1301,14 @@ impl ActionView {
     /// Whether the command at `start` stands in text that nothing shows a shell runs.
     fn unrun(&self, start: usize) -> bool {
         super::shell_text::within(&self.unrun, start)
+    }
+    /// The commands to take variables, directories and files from. What a script holds
+    /// is only in its own commands here, so that each counts once.
+    fn names(&self) -> &[Vec<String>] {
+        match self.named.is_empty() {
+            true => &self.commands,
+            false => &self.named,
+        }
     }
     fn put(&mut self, field: &'static str, text: String) {
         if !text.is_empty() {
@@ -1746,6 +1759,15 @@ fn read_view(
             out.pipes = [shell.pipes, plain];
             out.unrun = shell.unrun;
             let every_span = spans.union(&inner).copied().collect::<Vec<_>>();
+            // What a script says comes first, as a lookup takes the first of one place.
+            let said = shell
+                .decoded
+                .iter()
+                .map(|(span, text)| (*span, false, &**text));
+            let raw = every_span
+                .iter()
+                .map(|span| (*span, true, &command[span.0..span.1]));
+            let reads = said.chain(raw).collect::<BTreeSet<_>>();
             // What follows a stage, and which files it names to be read, is a matter of
             // the command it stands in.
             let part_of = |at: usize| parts.partition_point(|part| part.start <= at) - 1;
@@ -1755,7 +1777,7 @@ fn read_view(
                 *last = (*last).max(Some(*pipe));
             }
             let mut last_starts = vec![None; parts.len()];
-            for (start, _) in &every_span {
+            for ((start, _), ..) in &reads {
                 last_starts[part_of(*start)] = Some(*start);
             }
             let mut operands = vec![BTreeSet::new(); parts.len()];
@@ -1767,12 +1789,11 @@ fn read_view(
                 .map(|span| trimmed(&shell.code, span))
                 .map(|span| (span.start, span.end))
                 .collect::<BTreeSet<_>>();
-            let mut recorded = Vec::new();
+            let (mut recorded, mut misread) = (Vec::new(), Vec::new());
             // Most commands name no credential file, and nothing below looks for one.
             budget.charge(command.len())?;
             out.credentials = tool_arguments::may_name_credentials(&command);
-            for &(start, end) in &every_span {
-                let stage = &command[start..end];
+            for &((start, end), raw, stage) in &reads {
                 budget.charge(stage.len())?;
                 let from = out.commands.len();
                 let part = part_of(start);
@@ -1804,7 +1825,7 @@ fn read_view(
                         }
                         let script = joined_script(&tokens).map(<[String]>::to_vec);
                         launched.extend(launched_stages(&tokens, budget)?);
-                        if index == 0 && split.contains(&(start, end)) {
+                        if index == 0 && raw && split.contains(&(start, end)) {
                             recorded.push(out.commands.len());
                         }
                         out.stage_spans.push(start..end);
@@ -1843,7 +1864,8 @@ fn read_view(
                 if !launched.is_empty() {
                     let read = out.commands[from..].iter().cloned();
                     let mut read = read.collect::<BTreeSet<_>>();
-                    for (inner_start, inner_end) in search::inside(&every_span, (start, end)) {
+                    let held = (start, if raw { end } else { start });
+                    for (inner_start, inner_end) in search::inside(&every_span, held) {
                         budget.charge(2 * (inner_end - inner_start))?;
                         read.insert(tokenize(&command[inner_start..inner_end]));
                     }
@@ -1856,6 +1878,17 @@ fn read_view(
                             out.commands.push(tokens);
                         }
                     }
+                }
+                // A script's own commands say better what it holds, and one that
+                // starts where this does, or behind its quote, is this one.
+                if raw && let Some((said, _)) = shell.decoded.range((start, 0)..(end, 0)).next() {
+                    let readings = from..out.commands.len();
+                    let before = command[start..said.0].trim_start_matches(['\\', '\'', '"']);
+                    if before.is_empty() {
+                        out.restated.extend(readings.clone());
+                    }
+                    budget.charge(said.0 - start)?;
+                    misread.push((readings, tokenize(before)));
                 }
             }
             charge_commands(&out.commands, budget)?;
@@ -1951,6 +1984,13 @@ fn read_view(
                 }
             }
             out.commands = commands;
+            if !misread.is_empty() {
+                out.named.clone_from(&out.commands);
+            }
+            for (readings, before) in misread {
+                out.named[readings.clone()].iter_mut().for_each(Vec::clear);
+                out.named[readings.start] = before;
+            }
             if out.credentials {
                 handed_over::read(&mut out, budget)?;
             }
@@ -3088,9 +3128,9 @@ fn opened_in_command(
     let mut variables = opened.filter(|name| name.contains('$'));
     if let Some(first) = variables.next() {
         let spans = &view.stage_spans;
-        let mut known = run_forms::Names::read(&view.commands, command, spans, 0, budget)?;
+        let mut known = run_forms::Names::read(view.names(), command, spans, 0, budget)?;
         for name in std::iter::once(first).chain(variables) {
-            paths.push(known.fill(name, budget)?);
+            paths.push(known.fill(name, None, budget)?);
         }
     }
     let mut missed = 0;
@@ -4720,8 +4760,8 @@ fn prints_download(
     stage: usize,
     budget: &mut RetentionBudget,
 ) -> Result<bool, ProcessingError> {
-    let tokens = tokenize(&view.text("command")[view.stage_spans[stage].clone()]);
-    let tokens = joined_script(&tokens).unwrap_or(&tokens);
+    let tokens = &view.commands[stage];
+    let tokens = joined_script(tokens).unwrap_or(tokens);
     Ok(is_download(tokens, budget)? && download_stdout(tokens, budget)?)
 }
 
@@ -4931,7 +4971,7 @@ fn remote_basename(request: &super::http::Request<'_>) -> Option<String> {
     (!basename.is_empty()).then(|| basename.to_owned())
 }
 /// `span` without the whitespace at either end.
-fn trimmed(text: &str, span: Range<usize>) -> Range<usize> {
+pub(super) fn trimmed(text: &str, span: Range<usize>) -> Range<usize> {
     let inner = &text[span.clone()];
     let start = span.start + (inner.len() - inner.trim_start().len());
     start..start + inner.trim().len()
@@ -4969,11 +5009,16 @@ fn fed_files(
 }
 
 /// Whether a stage runs what a pipe brings it, by any interpreter and past its
-/// options.
+/// options. A comment that was left in the stage, where it stands after a quote that
+/// the reader could not place, is none of them.
 fn runs_input(tokens: &[String]) -> bool {
-    let place = interpreter_place(tokens, run_forms::runs_code);
-    consumes_stdin_code(tokens)
-        || place.is_some_and(|(name, args)| run_forms::code(&name, args).input)
+    let Some((name, args)) = interpreter_place(tokens, run_forms::runs_code) else {
+        return consumes_stdin_code(tokens);
+    };
+    let program = tokens.len() - args.len();
+    let comment = args.iter().position(|word| word.starts_with('#'));
+    let args = &args[..comment.unwrap_or(args.len())];
+    consumes_stdin_code(&tokens[..program + args.len()]) || run_forms::code(&name, args).input
 }
 
 /// The stages `feeds` accepts whose output a pipe carries to a program that `takes`
@@ -5032,14 +5077,17 @@ fn piped_code(
             walked = index + 1;
             let mut waiting = vec![from];
             loop {
-                let to = spans.partition_point(|span| span.start <= after);
+                let mut to = spans.partition_point(|span| span.start <= after);
+                while view.restated.binary_search(&to).is_ok() {
+                    to += 1;
+                }
                 let Some(right) = spans.get(to) else {
                     break;
                 };
                 budget.charge(right.len())?;
-                let tokens = tokenize(&command[right.clone()]);
-                charge_tokens(&tokens, budget)?;
-                if takes(&tokens) {
+                let tokens = &view.commands[to];
+                charge_tokens(tokens, budget)?;
+                if takes(tokens) {
                     if waiting.is_empty() {
                         waiting.push(from);
                     }
@@ -5052,9 +5100,8 @@ fn piped_code(
                     waiting.push(to);
                 }
                 let Some(next) = pipes.get(walked).copied().filter(|next| {
-                    command
-                        .get(right.end..*next)
-                        .is_some_and(|between| between.trim().is_empty())
+                    let mut same = spans[to..].iter().take_while(|at| at.start == right.start);
+                    same.any(|at| command.get(at.end..*next).map(str::trim) == Some(""))
                 }) else {
                     break;
                 };

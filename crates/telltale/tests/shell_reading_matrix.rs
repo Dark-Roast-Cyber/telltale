@@ -695,7 +695,12 @@ fn process_chain_rules_read_commands_inside_a_stage() {
         pipeline: Pipeline::builder().build().unwrap(),
         cells: 0,
     };
-    for form in ["echo \"$(K)\"", "x=`K`", "bash -c 'K'"] {
+    for form in [
+        "echo \"$(K)\"",
+        "x=`K`",
+        "bash -c 'K'",
+        "bash -c 'bash -c '\\''K'\\'''",
+    ] {
         let command = form.replace('K', PROCESS_CHAIN);
         assert!(
             scanner.process_chain(&command).contains(BOTH),

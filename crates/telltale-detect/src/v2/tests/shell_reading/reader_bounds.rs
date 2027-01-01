@@ -15,7 +15,9 @@ fn reader_holds_its_offsets_on_any_text() {
             assert!(command == code || code == b' ', "{text:?}");
         }
         // The action view slices both texts with the spans the reader reports.
-        for span in shell.stages.iter().chain(&shell.inner_commands) {
+        let decoded = shell.decoded.keys().map(|span| span.0..span.1);
+        let spans = shell.stages.iter().chain(&shell.inner_commands).cloned();
+        for span in spans.chain(decoded) {
             assert!(
                 shell.code.get(span.clone()).is_some() && shell.command.get(span.clone()).is_some(),
                 "{text:?} {span:?}"

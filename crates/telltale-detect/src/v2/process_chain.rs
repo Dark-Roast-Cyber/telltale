@@ -1056,8 +1056,10 @@ fn command_derived_process_matcher_inputs(
             .map(|line| statement(line).to_owned())
             .collect::<BTreeSet<_>>();
         let shell = super::shell_text::read(command);
-        for stage in shell.stages.iter().chain(&shell.inner_commands) {
-            for input in observations_from_command_line(&shell.code[stage.clone()]) {
+        let stages = shell.stages.iter().chain(&shell.inner_commands);
+        let stages = stages.map(|stage| &shell.code[stage.clone()]);
+        for stage in stages.chain(shell.decoded.values().map(String::as_str)) {
+            for input in observations_from_command_line(stage) {
                 let line = input.child.command_line.as_deref().unwrap_or_default();
                 if seen.insert(statement(line).to_owned()) {
                     found.push(input);
