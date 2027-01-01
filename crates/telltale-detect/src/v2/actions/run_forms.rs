@@ -8,8 +8,9 @@
 //! changed to, and with the call's own variables filled in. A saved and a run file
 //! are the same when they share a key.
 //!
-//! A variable has the value that the text gives it last before the use, whatever branch,
-//! loop, function or subshell the assignment stands in.
+//! A variable has the value that the text gives it last before the use. Where it gets
+//! another value in a subshell, a pipe, a function, a branch or an inner shell, a saved
+//! file can be tied to the wrong value, so a link can be missed or a wrong one made.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -47,6 +48,8 @@ struct Variable {
     sets: Vec<Set>,
     /// The assignments give different values.
     differs: bool,
+    /// A command of nothing but assignments, or `export F=x`, sets it.
+    lasts: bool,
 }
 
 struct Set {
@@ -61,8 +64,9 @@ struct Set {
 impl Variable {
     /// The assignment that a use at `at` sees, by its number: the last one before it. A
     /// use before all of them can stand in a function or a loop, and sees what they
-    /// agree on.
+    /// agree on. So does any use where each is for one command alone.
     fn seen(&self, at: Option<usize>) -> Option<(usize, &Set)> {
+        let at = at.filter(|_| self.lasts);
         let before = at.map_or(0, |at| self.sets.partition_point(|set| set.at <= at));
         if before == 0 && self.differs {
             return None;
@@ -90,7 +94,7 @@ impl<'a> Names<'a> {
             room: MAX_FILLED,
             call,
         };
-        names.assign(budget)?;
+        names.apart(|names| names.assign(budget))?;
         names.follow(command, spans, budget)?;
         Ok(names)
     }
@@ -107,6 +111,11 @@ impl<'a> Names<'a> {
             // The script of `bash -c` or `eval` is read as stages of its own, and the
             // words behind that of a shell are its parameters.
             let (mut shell, mut opens) = (false, false);
+            // In `F=x cmd` and `env F=x cmd` the value is for that command alone.
+            let lasts = super::program_words(tokens).next().is_none_or(|word| {
+                let sets = ["export", "declare", "typeset", "readonly", "local"];
+                assignment(word) || sets.contains(&word.as_str())
+            });
             for token in tokens {
                 let script = opens;
                 opens = shell_text::script_flag(token) || token == "eval";
@@ -132,6 +141,12 @@ impl<'a> Names<'a> {
                 // A longer one names no file, and the variable is still set.
                 let filled = (filled.len() <= MAX_NAME && plain(&filled)).then_some(filled);
                 let variable = self.variables.entry(name).or_default();
+                if variable.lasts && !lasts {
+                    continue;
+                } else if lasts && !variable.lasts {
+                    *variable = Variable::default();
+                    variable.lasts = true;
+                }
                 let known = variable.sets.last().is_none_or(|set| set.value == filled);
                 if let Some((.., read)) = again
                     && let Some(set) = variable.sets.last_mut()
@@ -160,6 +175,7 @@ impl<'a> Names<'a> {
                 for name in names {
                     let variable = self.variables.entry(name).or_default();
                     variable.differs = true;
+                    variable.lasts = true;
                     variable.sets.push(Set {
                         at,
                         value: None,

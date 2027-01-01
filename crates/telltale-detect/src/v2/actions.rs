@@ -5012,11 +5012,13 @@ fn fed_files(
 /// options. A comment that was left in the stage, where it stands after a quote that
 /// the reader could not place, is none of them.
 fn runs_input(tokens: &[String]) -> bool {
-    let comment = tokens.iter().position(|token| token.starts_with('#'));
-    let tokens = &tokens[..comment.unwrap_or(tokens.len())];
-    let place = interpreter_place(tokens, run_forms::runs_code);
-    consumes_stdin_code(tokens)
-        || place.is_some_and(|(name, args)| run_forms::code(&name, args).input)
+    let Some((name, args)) = interpreter_place(tokens, run_forms::runs_code) else {
+        return consumes_stdin_code(tokens);
+    };
+    let program = tokens.len() - args.len();
+    let comment = args.iter().position(|word| word.starts_with('#'));
+    let args = &args[..comment.unwrap_or(args.len())];
+    consumes_stdin_code(&tokens[..program + args.len()]) || run_forms::code(&name, args).input
 }
 
 /// The stages `feeds` accepts whose output a pipe carries to a program that `takes`

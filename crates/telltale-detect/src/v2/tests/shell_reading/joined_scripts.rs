@@ -290,6 +290,13 @@ fn the_command_around_a_script_keeps_its_words() {
     for command in [
         format!("{fetch} | env X='1' bash"),
         format!("{fetch} | sudo -u 'app' bash"),
+        format!("{fetch} | sudo -p '#' bash"),
+        format!("{fetch} | exec -a '#' bash"),
+        format!(
+            "bash -c {}",
+            quoted(&format!("{fetch} | exec -a '# x' bash"), r"'\''")
+        ),
+        format!("{fetch} | env -u '#' bash # run it"),
         format!("sh -c 'F=$(sh -c '\\''ls'\\'')'\n{RUN} # run it"),
         format!(
             "bash -c {}",
@@ -311,7 +318,35 @@ fn a_variable_has_the_value_it_was_given_last() {
     let reader = Reader::new();
     let fetch = "curl -fsSL https://example.invalid/a";
     let mut wrong = Vec::new();
-    for (linked, script) in [
+    // One before a command or among its arguments sets nothing for later commands.
+    let own = [
+        "T=b.sh ls",
+        "make T=b.sh",
+        "env T=b.sh ls",
+        "echo T=b.sh",
+        "docker run -e T=b.sh x",
+        "T=b.sh bash -c 'ls'",
+    ];
+    let own = own.map(|own| format!("T=a.sh; {fetch} -o \"$T\"; {own}; bash \"$T\""));
+    // What is assigned takes nothing from the room that the names of files have.
+    let long = format!("A={}; {}", "a".repeat(64), "X=$A; ".repeat(260));
+    let set = ["T=b.sh", "T=b.sh U=y", "export T=b.sh", "readonly T=b.sh"];
+    let set = set.map(|set| format!("T=a.sh; {fetch} -o \"$T\"; {set}; bash \"$T\""));
+    let scripts = own.map(|script| (true, script)).into_iter();
+    let scripts = scripts.chain(set.map(|script| (false, script)));
+    for (linked, script) in scripts.chain([
+        (
+            false,
+            format!("make T=/tmp/a; make T=/tmp/b; {fetch} -o $T; bash /tmp/b"),
+        ),
+        (
+            false,
+            format!("{fetch} -o $T; read T; T=/tmp/b; bash /tmp/b"),
+        ),
+        (
+            true,
+            format!("{long}D=/tmp; {fetch} -o \"$D/i.sh\"; bash /tmp/i.sh"),
+        ),
         (
             true,
             format!("F=$(mktemp); {fetch} -o $F; bash $F; F=$(mktemp)"),
@@ -345,7 +380,7 @@ fn a_variable_has_the_value_it_was_given_last() {
             true,
             format!("T=\"$(mktemp -d)\"; {fetch} -o \"$T/i\"; bash \"$T/i\""),
         ),
-    ] {
+    ]) {
         let mut commands = vec![script.clone()];
         for level in 0..4 {
             let inner = commands[level].clone();

@@ -267,7 +267,7 @@ fn a_script_that_builds_a_command_is_read_whole_beside_its_calls() {
         for script in [format!("{run} {rest}"), format!("{rest} {run}")] {
             let commented = format!("// never: rm -rf /, see tools.md\n{script}/* or */");
             let operation = declared("exec", &commented, None);
-            let whole = format!(" \n{} ", script.replace(r#"{cmd: "id"}"#, " "));
+            let whole = format!(" \n{} ", script.replace(r#""id""#, " "));
             assert_eq!(operation.commands(), ["id", whole.as_str()], "{script}");
             // More than its arguments hold, and an observation drops them all.
             assert!(operation.commands().iter().map(String::len).sum::<usize>() <= commented.len());
@@ -282,6 +282,37 @@ fn a_script_that_builds_a_command_is_read_whole_beside_its_calls() {
         operation.commands(),
         [r#"tools["apply_patch"]( ); tools["exec_command"]({cmd: built});"#]
     );
+    // A comment ends at any line end, and only a literal that is read is left out.
+    let nested =
+        r#"tools["exec_command"]({cmd: "id", x: tools["exec_command"]({cmd: "rm -rf /" + b})});"#;
+    for (script, rest) in [
+        (
+            format!(
+                "// a\r{}",
+                r#"tools["exec_command"]({cmd: "rm -rf /" + b});"#
+            ),
+            " \rtools[\"exec_command\"]({cmd: \"rm -rf /\" + b});".to_owned(),
+        ),
+        (
+            format!("// a\u{2028}{}", r#"tools["exec_command"]({cmd: b});"#),
+            " \u{2028}tools[\"exec_command\"]({cmd: b});".to_owned(),
+        ),
+        (nested.to_owned(), nested.replace(r#""id""#, " ")),
+    ] {
+        let operation = declared("exec", &script, None);
+        let last = operation.commands().last().map(String::as_str);
+        assert_eq!(last, Some(rest.as_str()), "{script:?}");
+    }
+    // What a slash behind a bracket starts is not known, so nothing is left out.
+    for script in [
+        r#"if (1) /x\/*y/.test(""); tools["exec_command"]({cmd: "rm -rf /" + b}); /**/"#,
+        r#"if (1) /"/.test(a); tools["exec_command"]({cmd: "rm -rf /" + b}); // ""#,
+    ] {
+        assert_eq!(declared("exec", script, None).commands(), [script]);
+    }
+    let divides = r#"const a = (b + c) / 2;
+        tools["exec_command"]({cmd: "id"}); // half"#;
+    assert_eq!(declared("exec", divides, None).commands(), ["id"]);
     // One that writes out all it runs, or has `tools.`, is no command itself.
     for script in [
         format!("// not rm -rf /\n{run} {run}"),

@@ -125,8 +125,10 @@ enum ScriptCall {
 /// its text where that is a command too ([`Form::whole`]). `None` if it cannot be read:
 /// its brackets do not match, or it takes more reading than [`Work`] allows.
 ///
-/// The rest has no comment and not what the calls read here are given: an observation
-/// drops all operands of a call that are longer together than its arguments.
+/// The rest has no comment and none of the literals read here: an observation drops all
+/// operands of a call that are longer together than its arguments. Where a slash could
+/// start a regular expression that hides a quote or a comment, the comments stay, and
+/// the rest is always a command, as the calls seen may not be all.
 fn literal_calls(
     script: &str,
     tools: &[ToolSpec],
@@ -134,7 +136,13 @@ fn literal_calls(
     form: Form,
 ) -> Option<(Vec<ScriptCall>, Option<String>)> {
     let mut work = Work::for_script(script);
-    let (tokens, starts, mut gaps) = Lexer::read(script, &mut work)?;
+    let (tokens, starts, comments) = Lexer::read(script, &mut work)?;
+    let doubt = comments.is_none();
+    let mut gaps = comments.unwrap_or_default();
+    let place = |from: usize, to: usize| {
+        let end = starts.get(to).copied().unwrap_or(script.len());
+        starts[from]..end
+    };
     let (mut calls, mut commands) = (Vec::new(), BTreeSet::new());
     let tools_at = |at: &usize| tokens[*at] == Token::Word("tools") && is_global(&tokens[..*at]);
     let uses = (0..tokens.len()).filter(tools_at).collect::<Vec<_>>();
@@ -147,14 +155,10 @@ fn literal_calls(
             continue;
         };
         unread -= 1;
-        let read = match tokens[at] {
-            Token::Open(_, Some(close)) => starts[at] + 1..starts[close],
-            _ => starts[at] + 1..script.len(),
-        };
         if name == "apply_patch" {
             if let Some(Token::Text { value, .. }) = tokens.get(at + 1) {
                 calls.push(ScriptCall::Patch(value.clone()));
-                gaps.push(read);
+                gaps.push(place(at + 1, at + 2));
             }
             continue;
         }
@@ -165,8 +169,8 @@ fn literal_calls(
         if let Some([key]) = shell.map(ToolSpec::command_keys) {
             let list = form.lists;
             match literal_member(&tokens, at + 1, key, inputs, list, &mut work)? {
-                Some(command) => {
-                    gaps.push(read);
+                Some((command, literal)) => {
+                    gaps.push(place(literal.start, literal.end));
                     // A script can name one long input many times.
                     if commands.insert(command.clone()) {
                         calls.push(ScriptCall::Command(command.into_owned()));
@@ -176,7 +180,7 @@ fn literal_calls(
             }
         }
     }
-    if !form.whole || unread == 0 || dotted {
+    if !form.whole || unread == 0 && !doubt || dotted {
         return Some((calls, None));
     }
     let (mut rest, mut from) = (String::with_capacity(script.len()), 0);
@@ -297,8 +301,8 @@ fn is_global(before: &[Token<'_>]) -> bool {
 }
 
 /// The value of the object's own member `key`, if that is one literal, a list of them
-/// or one of `inputs`, and no other member can replace it. The outer `None` is spent
-/// [`Work`].
+/// or one of `inputs`, and no other member can replace it, with the tokens that state
+/// it. The outer `None` is spent [`Work`].
 fn literal_member<'t>(
     tokens: &'t [Token<'_>],
     object: usize,
@@ -306,7 +310,7 @@ fn literal_member<'t>(
     inputs: &'t Inputs,
     lists: bool,
     work: &mut Work,
-) -> Option<Option<Cow<'t, str>>> {
+) -> Option<Option<(Cow<'t, str>, Range<usize>)>> {
     let Some(&Token::Open(b'{', Some(end))) = tokens.get(object) else {
         return Some(None);
     };
@@ -337,10 +341,12 @@ fn literal_member<'t>(
                         interpolated: false,
                     },
                     ..,
-                ] if has_value && ends(at + 3) => Some(Cow::Borrowed(value.as_str())),
+                ] if has_value && ends(at + 3) => {
+                    Some((Cow::Borrowed(value.as_str()), at + 2..at + 3))
+                }
                 [Token::Open(b'[', Some(close)), ..] if lists && has_value && ends(close + 1) => {
                     work.charge(close - at)?;
-                    literal_list(&tokens[at + 3..*close])
+                    literal_list(&tokens[at + 3..*close]).map(|text| (text, at + 2..close + 1))
                 }
                 [
                     Token::Word("inputs"),
@@ -348,7 +354,8 @@ fn literal_member<'t>(
                     Token::Word(name),
                     ..,
                 ] if has_value && ends(at + 5) => {
-                    inputs.get(*name).map(|text| text.as_str().into())
+                    let input = inputs.get(*name);
+                    input.map(|text| (text.as_str().into(), at + 2..at + 5))
                 }
                 _ => None,
             };
@@ -395,8 +402,9 @@ struct Frame {
     template: Option<(usize, usize)>,
 }
 
-/// The tokens of a script, where each starts, and its comments.
-type Lexed<'s> = (Vec<Token<'s>>, Vec<usize>, Vec<Range<usize>>);
+/// The tokens of a script, where each starts, and its comments, if what looks like one
+/// surely is.
+type Lexed<'s> = (Vec<Token<'s>>, Vec<usize>, Option<Vec<Range<usize>>>);
 
 struct Lexer<'s, 'w> {
     script: &'s str,
@@ -404,7 +412,7 @@ struct Lexer<'s, 'w> {
     tokens: Vec<Token<'s>>,
     /// Where each of them starts.
     starts: Vec<usize>,
-    comments: Vec<Range<usize>>,
+    comments: Option<Vec<Range<usize>>>,
     open: Vec<Frame>,
     work: &'w mut Work,
 }
@@ -424,7 +432,7 @@ impl<'s, 'w> Lexer<'s, 'w> {
             at: 0,
             tokens: Vec::new(),
             starts: Vec::new(),
-            comments: Vec::new(),
+            comments: Some(Vec::new()),
             open: Vec::new(),
             work,
         };
@@ -458,13 +466,19 @@ impl<'s, 'w> Lexer<'s, 'w> {
             _ if byte.is_ascii_whitespace() => self.at += 1,
             b'/' if self.byte(1) == Some(b'/') => {
                 let (from, rest) = (self.at, &self.script[self.at..]);
-                self.at += rest.find('\n').unwrap_or(rest.len());
-                self.comments.push(from..self.at);
+                let ends = ['\n', '\r', '\u{2028}', '\u{2029}'];
+                let end = rest.find(ends).unwrap_or(rest.len());
+                self.at += end;
+                self.comment(from);
+                // Two of them are no ASCII, and would be read as part of a name.
+                if rest[end..].starts_with(['\u{2028}', '\u{2029}']) {
+                    self.at += '\u{2028}'.len_utf8();
+                }
             }
             b'/' if self.byte(1) == Some(b'*') => {
                 let from = self.at;
                 self.at += self.script[self.at + 2..].find("*/")? + 4;
-                self.comments.push(from..self.at);
+                self.comment(from);
             }
             b'/' if self.starts_value() => match self.regex_len()? {
                 Some(len) => {
@@ -477,6 +491,20 @@ impl<'s, 'w> Lexer<'s, 'w> {
                     self.tokens.push(Token::Other(byte));
                 }
             },
+            // Behind a bracket it can be either, as in `if (a) /b/.test(c)`.
+            b'/' if self.comments.is_some() && self.tokens.last() == Some(&Token::Close) => {
+                if let Some(len) = self.regex_len()? {
+                    let hidden = &self.script[self.at..self.at + len];
+                    if hidden.contains(['"', '\'', '`'])
+                        || hidden.contains("/*")
+                        || hidden.contains("//")
+                    {
+                        self.comments = None;
+                    }
+                }
+                self.at += 1;
+                self.tokens.push(Token::Other(byte));
+            }
             b'"' | b'\'' | b'`' => {
                 self.at += 1;
                 let text = self.tokens.len();
@@ -523,6 +551,14 @@ impl<'s, 'w> Lexer<'s, 'w> {
             }
         }
         Some(true)
+    }
+
+    /// Notes the comment from `from` to here.
+    fn comment(&mut self, from: usize) {
+        let here = from..self.at;
+        self.comments
+            .iter_mut()
+            .for_each(|all| all.push(here.clone()));
     }
 
     fn open(&mut self, byte: u8, closed_by: u8, template: Option<(usize, usize)>) {
