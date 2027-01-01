@@ -83,7 +83,9 @@
   clients](docs/install.md#experimental-clients).
 - Added, experimental: Claude Cowork sessions (`claude_cowork.projects`) on macOS and
   Windows. Built from what the Claude desktop app's code says and tested with synthetic
-  stores: no transcript that Cowork wrote has been read yet. See [what is read and what is
+  stores: no transcript that Cowork wrote has been read yet. Only sessions that run on the
+  computer can be read. On Pro, Max and Ultra plans all new ones run in Anthropic's cloud
+  and are not seen. See [what is read and what is
   not](docs/session-sources.md#claude-cowork-experimental).
 - Added, experimental: Cursor agent transcripts (`cursor.agent_transcripts`) and Cursor's
   MCP configuration, with `--experimental-client cursor`. A transcript has no tool
