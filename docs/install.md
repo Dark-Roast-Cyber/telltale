@@ -1216,7 +1216,7 @@ read and the summary warns `fixture_layout_not_read`.
 
 | Client | Reads |
 | --- | --- |
-| `claude_cowork` | [Claude Cowork](session-sources.md#claude-cowork-experimental) sessions of the Claude desktop app on macOS and Windows. No transcript that Cowork wrote has been read yet; Windows is untested. |
+| `claude_cowork` | [Claude Cowork](session-sources.md#claude-cowork-experimental) sessions of the Claude desktop app that run on the computer, on macOS and Windows. Sessions in the cloud are not seen; on Pro, Max and Ultra plans these are all new ones. No transcript that Cowork wrote has been read yet; Windows is untested. |
 | `cursor` | [Cursor](session-sources.md#cursor-experimental) agent transcripts of the desktop app and the `cursor-agent` CLI, and with them Cursor's MCP configuration. They hold no results, times or call IDs. Tested with synthetic stores only. |
 | `antigravity` | [Google Antigravity](session-sources.md#google-antigravity-experimental) transcripts of the CLI and the desktop app, and with them Antigravity's MCP configuration. Results have no call ID. Read from transcripts of CLI 1.5.26 and 1.5.30 on Linux and one conversation of the app. |
 
