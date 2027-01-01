@@ -6,6 +6,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use telltale_schema::observation::{ToolKind, ToolOperation};
 
@@ -15,6 +16,16 @@ use crate::tool_operation::ToolSpec;
 /// `inputs`.
 pub(crate) type Inputs = BTreeMap<String, String>;
 
+/// What a harness's scripts can do.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Form {
+    /// A shell tool takes its command as a list of words too.
+    pub(crate) lists: bool,
+    /// A script that has no `tools.` and may run what it does not write out is a command
+    /// itself, beside those it does write out.
+    pub(crate) whole: bool,
+}
+
 /// The calls a code-mode script names: the command of each shell tool of `tools` it
 /// calls and the patch of each `tools.apply_patch(…)`, where they are written out.
 /// They stand in place of the script, which is JavaScript and never shell input;
@@ -22,23 +33,19 @@ pub(crate) type Inputs = BTreeMap<String, String>;
 /// not read.
 ///
 /// `None` for a script that names no tool, and for one that cannot be read
-/// ([`literal_calls`]). With `all`, also for one that uses `tools` in any way but to
-/// call a tool, or calls a shell tool with a command that is not written out.
+/// ([`literal_calls`]).
 pub(crate) fn script_calls(
     script: &str,
     tools: &[ToolSpec],
     inputs: &Inputs,
-    all: bool,
+    form: Form,
 ) -> Option<ToolOperation> {
     if !names_a_tool(script) {
         return None;
     }
     let mut operation = ToolOperation::new(ToolKind::Other).with_replaces_command();
     let mut written = Vec::new();
-    let (calls, unread) = literal_calls(script, tools, inputs)?;
-    if all && unread > 0 {
-        return None;
-    }
+    let (calls, rest) = literal_calls(script, tools, inputs, form)?;
     for call in calls {
         match call {
             ScriptCall::Command(command) => operation = operation.with_command(command),
@@ -50,6 +57,9 @@ pub(crate) fn script_calls(
                 written.extend(added.into_iter().map(str::to_owned));
             }
         }
+    }
+    if let Some(rest) = rest {
+        operation = operation.with_command(rest);
     }
     Some(operation.with_authored_content(written.join("\n")))
 }
@@ -69,7 +79,7 @@ pub(crate) fn names_a_tool(script: &str) -> bool {
 /// that cannot be read may do so.
 fn calls_past_a_comment(script: &str) -> bool {
     Lexer::read(script, &mut Work::for_script(script))
-        .is_none_or(|tokens| (0..tokens.len()).any(|at| called_tool(&tokens, at).is_some()))
+        .is_none_or(|(tokens, ..)| (0..tokens.len()).any(|at| called_tool(&tokens, at).is_some()))
 }
 
 /// Whether `after`, what follows an object, calls a member of it.
@@ -111,47 +121,76 @@ enum ScriptCall {
     Patch(String),
 }
 
-/// The calls of `script` that state a literal, or name one of `inputs`, and how many
-/// other uses of `tools` can run a command. `None` if it cannot be read: its brackets do
-/// not match, or it takes more reading than [`Work`] allows.
+/// The calls of `script` that state a literal, or name one of `inputs`, and the rest of
+/// its text where that is a command too ([`Form::whole`]). `None` if it cannot be read:
+/// its brackets do not match, or it takes more reading than [`Work`] allows.
+///
+/// The rest has no comment and not what the calls read here are given: an observation
+/// drops all operands of a call that are longer together than its arguments.
 fn literal_calls(
     script: &str,
     tools: &[ToolSpec],
     inputs: &Inputs,
-) -> Option<(Vec<ScriptCall>, usize)> {
+    form: Form,
+) -> Option<(Vec<ScriptCall>, Option<String>)> {
     let mut work = Work::for_script(script);
-    let tokens = Lexer::read(script, &mut work)?;
+    let (tokens, starts, mut gaps) = Lexer::read(script, &mut work)?;
     let (mut calls, mut commands) = (Vec::new(), BTreeSet::new());
-    let uses = tokens
+    let tools_at = |at: &usize| tokens[*at] == Token::Word("tools") && is_global(&tokens[..*at]);
+    let uses = (0..tokens.len()).filter(tools_at).collect::<Vec<_>>();
+    let dotted = uses
         .iter()
-        .filter(|token| **token == Token::Word("tools"));
-    let mut unread = uses.count();
+        .any(|at| tokens.get(at + 1) == Some(&Token::Other(b'.')));
+    let mut unread = uses.len();
     for at in 0..tokens.len() {
         let Some(name) = called_tool(&tokens, at) else {
             continue;
         };
         unread -= 1;
+        let read = match tokens[at] {
+            Token::Open(_, Some(close)) => starts[at] + 1..starts[close],
+            _ => starts[at] + 1..script.len(),
+        };
         if name == "apply_patch" {
             if let Some(Token::Text { value, .. }) = tokens.get(at + 1) {
                 calls.push(ScriptCall::Patch(value.clone()));
+                gaps.push(read);
             }
             continue;
         }
-        let shell = tools
-            .iter()
-            .find(|spec| spec.name() == name && spec.kind() == ToolKind::Shell);
+        let spec = tools.iter().find(|spec| spec.name() == name);
+        // One of these can run what it is given, and nothing says what that is.
+        unread += usize::from(spec.is_none() || name == "write_stdin");
+        let shell = spec.filter(|spec| spec.kind() == ToolKind::Shell);
         if let Some([key]) = shell.map(ToolSpec::command_keys) {
-            match literal_member(&tokens, at + 1, key, inputs, &mut work)? {
-                // A script can name one long input many times.
-                Some(command) if commands.insert(command.clone()) => {
-                    calls.push(ScriptCall::Command(command.into_owned()));
+            let list = form.lists;
+            match literal_member(&tokens, at + 1, key, inputs, list, &mut work)? {
+                Some(command) => {
+                    gaps.push(read);
+                    // A script can name one long input many times.
+                    if commands.insert(command.clone()) {
+                        calls.push(ScriptCall::Command(command.into_owned()));
+                    }
                 }
-                Some(_) => {}
                 None => unread += 1,
             }
         }
     }
-    Some((calls, unread))
+    if !form.whole || unread == 0 || dotted {
+        return Some((calls, None));
+    }
+    let (mut rest, mut from) = (String::with_capacity(script.len()), 0);
+    gaps.sort_unstable_by_key(|gap| gap.start);
+    for gap in gaps {
+        // A gap in another is gone with it.
+        if gap.start >= from {
+            rest.push_str(&script[from..gap.start]);
+            rest.extend((!gap.is_empty()).then_some(' '));
+            from = gap.end;
+        }
+    }
+    rest.push_str(&script[from..]);
+    Some((calls, Some(rest)))
 }
 
 /// Reading left for one script.
@@ -265,6 +304,7 @@ fn literal_member<'t>(
     object: usize,
     key: &str,
     inputs: &'t Inputs,
+    lists: bool,
     work: &mut Work,
 ) -> Option<Option<Cow<'t, str>>> {
     let Some(&Token::Open(b'{', Some(end))) = tokens.get(object) else {
@@ -298,7 +338,7 @@ fn literal_member<'t>(
                     },
                     ..,
                 ] if has_value && ends(at + 3) => Some(Cow::Borrowed(value.as_str())),
-                [Token::Open(b'[', Some(close)), ..] if has_value && ends(close + 1) => {
+                [Token::Open(b'[', Some(close)), ..] if lists && has_value && ends(close + 1) => {
                     work.charge(close - at)?;
                     literal_list(&tokens[at + 3..*close])
                 }
@@ -355,10 +395,16 @@ struct Frame {
     template: Option<(usize, usize)>,
 }
 
+/// The tokens of a script, where each starts, and its comments.
+type Lexed<'s> = (Vec<Token<'s>>, Vec<usize>, Vec<Range<usize>>);
+
 struct Lexer<'s, 'w> {
     script: &'s str,
     at: usize,
     tokens: Vec<Token<'s>>,
+    /// Where each of them starts.
+    starts: Vec<usize>,
+    comments: Vec<Range<usize>>,
     open: Vec<Frame>,
     work: &'w mut Work,
 }
@@ -372,27 +418,33 @@ enum TextEnd {
 }
 
 impl<'s, 'w> Lexer<'s, 'w> {
-    fn read(script: &'s str, work: &'w mut Work) -> Option<Vec<Token<'s>>> {
+    fn read(script: &'s str, work: &'w mut Work) -> Option<Lexed<'s>> {
         let mut lexer = Self {
             script,
             at: 0,
             tokens: Vec::new(),
+            starts: Vec::new(),
+            comments: Vec::new(),
             open: Vec::new(),
             work,
         };
         while let Some(byte) = lexer.byte(0) {
             let before = lexer.at;
             let goes_on = lexer.token(byte)?;
+            lexer.starts.resize(lexer.tokens.len(), before);
             lexer.work.charge(lexer.at - before)?;
             if !goes_on {
                 // A call that a text never leaves was not made. Elsewhere the text
                 // may be none, and hide the calls after it.
                 let mut open = lexer.open.iter();
                 let in_call = open.any(|frame| called_tool(&lexer.tokens, frame.open).is_some());
-                return in_call.then_some(lexer.tokens);
+                return in_call.then_some((lexer.tokens, lexer.starts, lexer.comments));
             }
         }
-        lexer.open.is_empty().then_some(lexer.tokens)
+        lexer
+            .open
+            .is_empty()
+            .then_some((lexer.tokens, lexer.starts, lexer.comments))
     }
 
     fn byte(&self, ahead: usize) -> Option<u8> {
@@ -405,11 +457,14 @@ impl<'s, 'w> Lexer<'s, 'w> {
         match byte {
             _ if byte.is_ascii_whitespace() => self.at += 1,
             b'/' if self.byte(1) == Some(b'/') => {
-                let rest = &self.script[self.at..];
+                let (from, rest) = (self.at, &self.script[self.at..]);
                 self.at += rest.find('\n').unwrap_or(rest.len());
+                self.comments.push(from..self.at);
             }
             b'/' if self.byte(1) == Some(b'*') => {
+                let from = self.at;
                 self.at += self.script[self.at + 2..].find("*/")? + 4;
+                self.comments.push(from..self.at);
             }
             b'/' if self.starts_value() => match self.regex_len()? {
                 Some(len) => {

@@ -12,7 +12,7 @@ use telltale_schema::observation::{
     ToolOperation,
 };
 
-use crate::sources::script::{Inputs, patch_contents, script_calls};
+use crate::sources::script::{Form, Inputs, patch_contents, script_calls};
 use crate::tool_operation::{Members, ToolSpec};
 
 const PARALLEL: &str = "multi_tool_use.parallel";
@@ -88,11 +88,15 @@ pub(crate) const TOOLS: &[ToolSpec] = &[
 
 /// The calls of a code-mode script ([`script_calls`]). A script that names no tool is
 /// left to the row, as is one that cannot be read: its text is then read as the
-/// command, which can only add matches. So is one that nowhere has `tools.` and may run
-/// a command it does not write out, as in `tools["exec_command"]({cmd: a + b})`.
+/// command, which can only add matches. One without `tools.` that may run a command it
+/// does not write out, as in `tools["exec_command"]({cmd: a + b})`, is one more command.
 fn exec_calls(arguments: Option<&JsonValue>) -> Option<ToolOperation> {
     let script = script_text(arguments)?;
-    script_calls(&script, TOOLS, &Inputs::new(), !script.contains("tools."))
+    let form = Form {
+        lists: true,
+        whole: true,
+    };
+    script_calls(&script, TOOLS, &Inputs::new(), form)
 }
 
 /// The script: the argument text, or the command member of an argument object, which

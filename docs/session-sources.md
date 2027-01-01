@@ -788,8 +788,9 @@ Codex adapter notes:
   it, and a call under another name, as of a tool taken out of `tools`. The command of a
   script that writes out exactly one is evaluated as a direct call's is; of several,
   each is evaluated by itself. The script tool still counts as no shell. A script whose
-  brackets or strings do not close is evaluated as text, and so is one without `tools.`
-  that may run a command it does not write out.
+  brackets or strings do not close is evaluated as text. One without `tools.` that may run
+  a command it does not write out is evaluated as text too, without its comments, beside
+  the commands it does write out.
 - Completed `McpToolCall` maps to a reported Tool result whose call id is
   the item id. It is named `mcp__<server>__<tool>`, the name Codex gives MCP
   tools in hooks, and is never read as a built-in tool. It carries the

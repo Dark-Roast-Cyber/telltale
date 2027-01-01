@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use telltale_schema::observation::{JsonValue, ToolKind, ToolOperation};
 
 use super::tools::TOOLS;
-use crate::sources::script::{Inputs, names_a_tool, script_calls};
+use crate::sources::script::{Form, Inputs, names_a_tool, script_calls};
 use crate::tool_operation::Members;
 
 /// The calls of the script. One that calls no member of `tools` is left without any,
@@ -29,7 +29,7 @@ pub(super) fn execute_calls(arguments: Option<&JsonValue>) -> Option<ToolOperati
     if !names_a_tool(&code) {
         return None;
     }
-    script_calls(&code, TOOLS, &inputs, false).or_else(|| {
+    script_calls(&code, TOOLS, &inputs, Form::default()).or_else(|| {
         let operation = ToolOperation::new(ToolKind::Other).with_replaces_command();
         Some(operation.with_command(script))
     })
