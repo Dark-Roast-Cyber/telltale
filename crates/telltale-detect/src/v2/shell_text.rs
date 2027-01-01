@@ -21,9 +21,13 @@
 //! up to what they hold, which keeps the bytes read on their own in step with the
 //! text.
 //! A script joined of several pieces, or with escapes in it, is also read as the one
-//! word its shell gets. Not read so are the script of `su -c`, one in backticks, with a
-//! substitution of the outer shell or an escape by number, or joined inside double
-//! quotes, a substitution in a body it writes and, for whole-text rules, a quoted target.
+//! word its shell gets, at up to four levels. Not read so are the script of `su -c`, one
+//! in backticks, with an escape by number, joined inside double quotes, after further
+//! options behind `-c`, or in the text handed to `ssh`, and one that reaches its shell
+//! through a here-string, a pipe, `env -S` or `source`. Of one that is read, a substitution
+//! in a body it writes is not, nor a command around a here-document inside a substitution,
+//! nor a pipe whose escape stands outside the quotes, nor a quoted target by rules over the
+//! whole text.
 //!
 //! This is one reading, a POSIX shell's, and other shells split text elsewhere: a
 //! backslash is literal to Windows shells, and only some shells have `$'`, `$[`
@@ -37,6 +41,12 @@ use std::ops::Range;
 
 use super::http::{assignment, client_name};
 use telltale_rules::command_effect::reserved_word;
+
+/// The most characters of a substitution that is kept as a piece of a script.
+const MAX_SUBSTITUTION: usize = 1 << 10;
+
+/// How many words before a script are looked at for the shell that runs it.
+const MAX_OPTIONS: usize = 32;
 
 /// How many bodies may hold further shell text; deeper text is not parsed.
 const MAX_NESTING: usize = 4;
@@ -798,11 +808,33 @@ impl Reader<'_> {
         self.stage.at_word_start = false;
     }
 
+    /// Whether, as far as [`MAX_OPTIONS`] shows, a shell's own options ended before the word here: what follows the file it
+    /// runs, as in `bash i.sh -branch 'x'`, is for that file.
+    fn after_a_file(&self) -> bool {
+        let words = self.words.get(self.stage.first_word..).unwrap_or_default();
+        let words = &words[words.len().saturating_sub(MAX_OPTIONS)..];
+        let shell = words.iter().rposition(|word| names_a_shell(word));
+        let Some(shell) = shell.filter(|_| !self.stage.runs_words) else {
+            return false;
+        };
+        let mut options = words[shell + 1..].iter();
+        while let Some(option) = options.next() {
+            if !option.starts_with(['-', '+']) {
+                return true;
+            }
+            let long = matches!(option.as_str(), "--rcfile" | "--init-file");
+            if long || !option.starts_with("--") && option.ends_with(['o', 'O']) {
+                options.next();
+            }
+        }
+        false
+    }
+
     /// Reads the script that the word here is as the one text its shell gets, where
     /// reading its pieces is not enough. Returns where the word ends.
     fn read_script_word(&mut self) -> Option<usize> {
         // Inside a layer that takes escapes off, this is not the text a shell reads.
-        if !self.opens_script() || self.layers > 0 {
+        if !self.opens_script() || self.layers > 0 || self.after_a_file() {
             return None;
         }
         let text = &self.text[self.at..self.limit()];
@@ -836,10 +868,16 @@ impl Reader<'_> {
 
     /// Puts what [`Self::read_script_word`] found where its text stands in the output.
     fn place_scripts(&mut self) {
+        if self.scripts.decoded.is_empty() {
+            return;
+        }
         let out = &mut self.out;
+        // A body in quotes is added after what follows it, so the places are not in order.
+        let mut places = out.origin.iter().copied().zip(0..).collect::<Vec<_>>();
+        places.sort();
         let find = |at: usize| {
-            let to = out.origin.partition_point(|from| *from < at);
-            (out.origin.get(to) == Some(&at)).then_some(to)
+            let place = places.get(places.partition_point(|(from, _)| *from < at));
+            place.filter(|(from, _)| *from == at).map(|(_, to)| *to)
         };
         out.pipes
             .extend(self.scripts.pipes.iter().filter_map(|at| find(*at)));
@@ -1870,9 +1908,9 @@ impl Reader<'_> {
 }
 
 /// The word at the start of `text` as a shell passes it on, where each byte of that
-/// comes from, and where the word ends. None if its pieces are to be read instead: if
-/// a substitution or an escape by number is in it or, unless `always`, if it is one
-/// piece that says the same as written.
+/// comes from, and where the word ends. A substitution stays as it is written. None if
+/// its pieces are to be read instead: if an escape by number is in it or, unless
+/// `always`, if it is one piece that says the same as written.
 fn script_word(text: &str, always: bool) -> Option<(String, Vec<usize>, usize)> {
     let mut word = String::new();
     let mut origin = Vec::new();
@@ -1904,8 +1942,14 @@ fn script_word(text: &str, always: bool) -> Option<(String, Vec<usize>, usize)> 
                 (None | Some('"'), '\n') => continue,
                 (_, other) => kept = other,
             },
-            (None | Some('"'), '`') => return None,
-            (None | Some('"'), '$') if next == Some('(') => return None,
+            // What the outer shell puts in is one piece, and is read where it stands.
+            (None | Some('"'), '`' | '$') if character == '`' || next == Some('(') => {
+                let end = at + substitution(&text[at..])?;
+                word.push_str(&text[at..end]);
+                origin.extend(at..end);
+                while chars.next_if(|(next, _)| *next < end).is_some() {}
+                continue;
+            }
             _ => {}
         }
         word.push(kept);
@@ -1915,6 +1959,39 @@ fn script_word(text: &str, always: bool) -> Option<(String, Vec<usize>, usize)> 
     let same = word == text[..end] || text.get(1..end - 1) == Some(&*word);
     origin.push(end - usize::from(text[..end].ends_with(['\'', '"'])));
     (!word.is_empty() && (always || !same)).then_some((word, origin, end))
+}
+
+/// Whether `word` is a shell by name or path.
+pub(super) fn names_a_shell(word: &str) -> bool {
+    SHELLS.contains(&client_name(word).as_str()) || matches!(word, "$SHELL" | "${SHELL}")
+}
+
+/// How long the substitution is that `text` starts with. Quotes in it hide brackets. One
+/// of more than [`MAX_SUBSTITUTION`] is none, so that many left open cost little.
+fn substitution(text: &str) -> Option<usize> {
+    if let Some(rest) = text.strip_prefix('`') {
+        let mut rest = rest.bytes().take(MAX_SUBSTITUTION);
+        return Some(rest.position(|byte| byte == b'`')? + 2);
+    }
+    let (mut depth, mut quote, mut escaped) = (0, None, false);
+    for (at, character) in text.char_indices().take(MAX_SUBSTITUTION) {
+        match character {
+            _ if escaped => escaped = false,
+            '\\' if quote != Some('\'') => escaped = true,
+            '\'' | '"' if quote.is_none_or(|open| open == character) => {
+                quote = quote.xor(Some(character));
+            }
+            '(' if quote.is_none() => depth += 1,
+            ')' if quote.is_none() => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(at + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// What a double-quoted string leaves of `text`.
