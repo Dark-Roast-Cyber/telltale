@@ -330,10 +330,46 @@ fn a_variable_has_the_value_it_was_given_last() {
     let own = own.map(|own| format!("T=a.sh; {fetch} -o \"$T\"; {own}; bash \"$T\""));
     // What is assigned takes nothing from the room that the names of files have.
     let long = format!("A={}; {}", "a".repeat(64), "X=$A; ".repeat(260));
-    let set = ["T=b.sh", "T=b.sh U=y", "export T=b.sh", "readonly T=b.sh"];
+    let set = [
+        "T=b.sh",
+        "T=b.sh U=y",
+        "export T=b.sh",
+        "readonly T=b.sh",
+        "T=b.sh >f",
+        "T=b.sh > f",
+        "2>/dev/null T=b.sh",
+        "command export T=b.sh",
+        "builtin export T=b.sh",
+        "time T=b.sh",
+        "{ T=b.sh; }",
+        "! T=b.sh",
+        "true && T=b.sh",
+        "if T=b.sh; then ls; fi",
+        "if a; then T=b.sh; else T=b.sh; fi",
+        "for i in 1; do T=b.sh; done",
+        "case x in x) T=b.sh;; esac",
+        "T=b.sh; export T",
+        "T=b.sh; export -n T",
+        "{ eval T=b.sh; }",
+        "T=b.sh \\\n X=1",
+        "X=`date +%F` T=b.sh",
+    ];
+    let run = format!("{fetch} -o \"$T\"; bash b.sh");
+    let sees = set.map(|set| format!("T=a.sh; {set}; {run}"));
+    let eval = format!("eval T=b.sh; {fetch} -o \"$T\"; bash \"$T\"");
+    let sees = sees.into_iter().chain([
+        format!("T=a.sh; function f {{ T=b.sh; {run}; }}; f"),
+        format!("(T=b.sh; {run})"),
+        format!("{{ {eval}; }}"),
+        format!("! {eval}"),
+        format!("if a; then {eval}; else {eval}; fi"),
+        format!("for i in 1; do {eval}; done"),
+        format!("T=a.sh; T=$(mktemp -d); {fetch} -o $T/i; bash $T/i"),
+    ]);
     let set = set.map(|set| format!("T=a.sh; {fetch} -o \"$T\"; {set}; bash \"$T\""));
     let scripts = own.map(|script| (true, script)).into_iter();
     let scripts = scripts.chain(set.map(|script| (false, script)));
+    let scripts = scripts.chain(sees.map(|script| (true, script)));
     for (linked, script) in scripts.chain([
         (
             false,

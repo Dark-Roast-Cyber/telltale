@@ -8,9 +8,10 @@
 //! changed to, and with the call's own variables filled in. A saved and a run file
 //! are the same when they share a key.
 //!
-//! A variable has the value that the text gives it last before the use. Where it gets
-//! another value in a subshell, a pipe, a function, a branch or an inner shell, a saved
-//! file can be tied to the wrong value, so a link can be missed or a wrong one made.
+//! A variable has the value that the text gives it last before the use. Where a variable
+//! is set again between a download and the run, and the new value does not hold for the
+//! run (in a subshell, a pipe, a function, a branch, a loop or an inner shell) or is set
+//! in an unusual way, a chain can be missed or a wrong one linked.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -112,13 +113,24 @@ impl<'a> Names<'a> {
             // words behind that of a shell are its parameters.
             let (mut shell, mut opens) = (false, false);
             // In `F=x cmd` and `env F=x cmd` the value is for that command alone.
-            let lasts = super::program_words(tokens).next().is_none_or(|word| {
-                let sets = ["export", "declare", "typeset", "readonly", "local"];
-                assignment(word) || sets.contains(&word.as_str())
+            let (sets, mut operand) =
+                (["export", "declare", "typeset", "readonly", "local"], false);
+            let mut words = super::program_words(tokens);
+            let own = words.find(|word| {
+                let bare = word.trim_start_matches(|c: char| c == '&' || c.is_ascii_digit());
+                let skipped = ["time", "command", "builtin", "eval", "function", "{", "\\"];
+                let skip =
+                    operand || bare.starts_with(['<', '>']) || skipped.contains(&word.as_str());
+                operand = *word == "function" || ["<", ">", ">>", ">|"].contains(&bare);
+                // The end of a value in backticks is no command.
+                !skip && !word.ends_with('`') && (!assignment(word) || word.contains("=$("))
             });
+            let lasts = own.is_none_or(|word| assignment(word) || sets.contains(&word.as_str()));
             for token in tokens {
                 let script = opens;
-                opens = shell_text::script_flag(token) || token == "eval";
+                // Only an `eval` that comes first has its words read as a stage.
+                let eval = token == "eval" && std::ptr::eq(token, &tokens[0]);
+                opens = shell_text::script_flag(token) || eval;
                 if opens && shell {
                     break;
                 }

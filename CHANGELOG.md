@@ -137,9 +137,10 @@
   the value of the last assignment before it. Before, it named a file only if all of them
   gave it one value, so a download to one that is run was missed where the variable is set
   again, and an assignment in a script inside another script could count more than once.
-  Where a variable gets another value in a subshell, a pipe, a function, a branch or an
-  inner shell, a saved file can be tied to the wrong value, so a chain can be missed or a
-  wrong one linked. Sessions can give new findings when they are scanned again.
+  Where a variable is set again between a download and the run, and the new value does not
+  hold for the run (in a subshell, a pipe, a function, a branch, a loop or an inner shell)
+  or is set in an unusual way, a chain can be missed or a wrong one linked. Sessions can
+  give new findings when they are scanned again.
 - Fixed, scan: where a Codex or OpenCode call holds several commands, a rule on
   `tool.command` is tried against [each of them by itself](docs/rule-format.md#fields).
   Before, it saw none, and rules on `tool.arguments` saw Codex's only as they stand in
