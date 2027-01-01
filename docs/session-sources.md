@@ -338,12 +338,13 @@ telltale scan --once --dry-run --experimental-client claude_cowork
 ```
 
 **Only sessions that run on the computer can be read.** A session in Anthropic's
-cloud leaves no transcript on it, also when it was started in the desktop app, and
-Telltale reports nothing about it. Where a session runs depends on the plan:
+cloud leaves no transcript in the store that Telltale reads, even when it was started
+in the desktop app, and Telltale reports nothing about it. Where a session runs
+depends on the plan:
 
 | Plan | Where new Cowork sessions run |
 | --- | --- |
-| Pro, Max, Ultra | In the cloud [since 2026-10-06](https://support.claude.com/en/articles/15520349-use-claude-cowork-on-web-desktop-and-mobile), with no setting to change it. Sessions started on the computer before that stay there. |
+| Pro, Max, Ultra | In the cloud [since 2026-10-06](https://support.claude.com/en/articles/15520349-use-claude-cowork-on-web-desktop-and-mobile), with no setting to change it. Sessions started on the computer before that stay on the computer. |
 | Team, Enterprise | In the cloud or on the computer, by the organization's setting [Run Cowork in the cloud](https://support.claude.com/en/articles/13455879-use-claude-cowork-on-team-and-enterprise-plans): on by default for Team, off for Enterprise. |
 
 A task given to the macOS app 20.12914.0 on 2026-12-31 ran in the cloud and left no
@@ -353,8 +354,9 @@ transcript in the store.
 and the copying below were read from the app (20.10192.1 for macOS). That the
 records are those of Claude Code follows from it running Claude Code. Tested are
 synthetic stores of that shape. The Windows locations are named in the macOS build and
-were never seen on Windows. Where the Linux app, a beta, keeps its sessions was not
-checked.
+were never seen on Windows. Where the
+[Linux app, a beta](https://support.claude.com/en/articles/13455879-use-claude-cowork-on-team-and-enterprise-plans),
+keeps its sessions was not checked.
 
 | Platform | Directory of the app's data |
 | --- | --- |
