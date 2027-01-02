@@ -88,10 +88,11 @@ fn counted<'a>(
         .filter(|finding| !finding.suppressed)
 }
 
-/// The few to list under the counts: urgent ones first, then the newest.
+/// The few to list under the counts: the most severe first, and the newest of
+/// those.
 fn leading<'a>(findings: impl Iterator<Item = &'a Arc<Finding>>) -> Vec<&'a Arc<Finding>> {
-    let (mut leading, others): (Vec<_>, Vec<_>) = findings.partition(|finding| finding.is_urgent());
-    leading.extend(others);
+    let mut leading: Vec<_> = findings.collect();
+    leading.sort_by_key(|finding| std::cmp::Reverse(finding.severity));
     leading.truncate(RECENT);
     leading
 }

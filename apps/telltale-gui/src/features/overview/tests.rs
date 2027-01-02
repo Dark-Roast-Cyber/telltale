@@ -394,7 +394,7 @@ fn after_the_first_scan_the_focus_is_not_on_the_monitor_switch() {
 }
 
 #[test]
-fn the_list_follows_the_window_with_urgent_findings_first() {
+fn the_list_follows_the_window_with_the_most_severe_findings_first() {
     let mut events = events::Events::default();
     events.apply(batch(vec![
         detection("older", "critical", HOUR * 50, |_| {}),
@@ -412,7 +412,7 @@ fn the_list_follows_the_window_with_urgent_findings_first() {
     };
     assert_eq!(listed(Window::Day, now), ["urgent", "newest"].map(id));
     let week = listed(Window::Week, now);
-    assert_eq!(week, ["urgent", "older", "newest"].map(id));
+    assert_eq!(week, ["older", "urgent", "newest"].map(id));
     assert!(listed(Window::Week, now + Duration::days(20)).is_empty());
 }
 
