@@ -706,6 +706,8 @@ fn monitor_switch(app: &App, k: &Kit) -> El {
     if app.cli.is_some() && app.monitor.state != MonitorState::Stopping {
         switch = switch.on_toggle(App::toggle_monitor);
     }
+    // Nothing would happen: the page says what is missing.
+    let switch = switch.disabled(app.cli.is_none());
     let mut switch = switch.build(k);
     let status = match &app.monitor.state {
         MonitorState::Failed(reason) if !app.restarting => {
@@ -740,7 +742,7 @@ fn scaled(sidebar: PaneState, scale: f32) -> PaneState {
 
 /// Shown on every page when there is no `telltale` to run.
 fn not_installed(k: &Kit) -> El {
-    let choose = Button::new("Choose telltale…")
+    let choose = ui::primary("Choose telltale…")
         .on_press(|app: &mut App, tx: &mut Tx| app.choose_program(tx))
         .build(k)
         .key("choose-program");

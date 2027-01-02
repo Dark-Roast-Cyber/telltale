@@ -352,7 +352,7 @@ fn not_found(app: &App, title: &str, others: &[&Agent], k: &Kit) -> El {
             let remark = match (agent.presence, agent.supported) {
                 (Presence::Unclear, _) => Some("Could not be checked"),
                 (_, false) => None,
-                (_, true) => Some("Supported"),
+                (_, true) => Some("Can be checked"),
             };
             if let Some(remark) = remark {
                 line = line.child(ui::small(k, remark));
@@ -427,18 +427,15 @@ fn detail(app: &App, agent: &Agent, k: &Kit) -> El {
         }
         facts.push(ui::setting(k, "Hooks", "", control));
     }
-    content = content.child(ui::section(k, "", facts));
     if !sources.is_empty() {
-        let rows = sources.iter().map(|source| {
-            let place = text(location(source))
-                .font(k.ty.mono)
-                .color(k.c.text_base)
-                .wrap_anywhere()
-                .selectable(true);
-            ui::item(k, ui::SETTING).child(place.grow(1.0).min_w(0.0))
+        let places = sources.iter().map(|source| {
+            let place = ui::note(k, location(source)).color(k.c.text_muted);
+            place.wrap_anywhere().selectable(true)
         });
-        content = content.child(ui::section(k, "Where Telltale looks", rows));
+        let caption = ui::caption(k, "Where Telltale looks", "").children(places);
+        facts.push(ui::item(k, ui::TWO_LINES).child(caption));
     }
+    content = content.child(ui::section(k, "", facts));
     ui::page(k, &format!("agent-page-{}", agent.id), content)
 }
 

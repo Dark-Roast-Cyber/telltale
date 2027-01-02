@@ -176,7 +176,7 @@ fn first_run(app: &App, k: &Kit, problems: Vec<El>) -> El {
         Some(_) => ("The scan finished", "It has no report here."),
         None => (
             "No scans yet",
-            "Telltale reads your agents' sessions on this computer and reports risky activity.",
+            "Telltale reads your agents' sessions on this computer and reports risky activity. Only hooks can stop it.",
         ),
     };
     let about = match unchecked(app) {

@@ -441,7 +441,7 @@ pub(super) fn form(app: &App, k: &Kit, layer: &mut Vec<El>) {
     let mut body = col().w_full().gap(ui::GAP).child(way);
     if form.by_id {
         let place = form.root.as_ref().map_or_else(
-            || "This user".to_owned(),
+            || "Your home folder".to_owned(),
             |root| root.to_string_lossy().into_owned(),
         );
         body = body.child(picked(k, "Look in", &place, "read-root", choose_root));
