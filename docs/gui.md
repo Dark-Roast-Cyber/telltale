@@ -28,6 +28,9 @@ In the findings search, every word must match. `session:`, `rule:` and `tool:` l
 at one field, and quotes keep words together: `tool:bash "git push"`. Control and
 hidden characters from a session are written out, such as `\u{202e}`.
 
+After a scan that the app ran, by hand or in live monitoring, Overview says which
+output did not confirm its events. It does not know that of scans run elsewhere.
+
 The app changes configuration only in your own folder, never the machine-wide
 one, and only after `telltale` accepts the change. A linked file or folder is
 followed, so a configuration kept elsewhere is changed there. An outputs file can
@@ -85,6 +88,26 @@ make gui-package    # archive in target/gui-package
 ```
 
 On Windows, run `python scripts/package-gui` for the archive.
+
+## Design rules
+
+For changes to the app. `src/ui.rs` has the shared parts and `src/look.rs` the test
+that fails a page with a size, space, colour or edge of its own.
+
+- **Type:** 11 for remarks, 12 for code, 13 for most text, 14 for the title of a
+  detail, 20 for the one answer on Overview. Medium weight marks names.
+- **Space:** only the steps named in `ui.rs`, wider between groups than inside them.
+  Words below each other start at one edge.
+- **Colour:** grey. Other colours are for severities, for failures (`danger`), and for
+  what is incomplete or exposed (`warning`), and always stand with a word.
+- **Parts:** flat, without gradients. A card (`ui::section`) is for settings and
+  choices, never inside another card. Facts are `ui::facts`, findings and agents
+  `ui::listed`. At most one `ui::primary` button in a view.
+- **Words:** say it once. The line below a label adds what the label cannot say. A
+  button is a verb, with an ellipsis if it asks for more.
+- **Security:** never shorten away a severity, a failure, an incomplete scan, or
+  whether a call was stopped or only recorded. What is missing comes before what is
+  fine, and what the app does not know it says.
 
 ## Platforms
 
