@@ -122,6 +122,13 @@ pub fn show_files(app: &mut App, named: Option<String>, tx: &mut Tx) {
     });
 }
 
+pub(super) fn show_outputs(app: &mut App, tx: &mut Tx) {
+    app.leave(tx, |app, tx| {
+        app.page_mut::<Page>().tab = Tab::Outputs;
+        app.open(FEATURE.id, tx);
+    });
+}
+
 fn load_version(app: &mut App) {
     let ticket = app.page_mut::<Page>().version.begin();
     app.run(["--version"], move |app, output, _| {

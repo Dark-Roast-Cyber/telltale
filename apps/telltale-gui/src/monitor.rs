@@ -4,6 +4,8 @@ use std::io::{BufRead, BufReader, Read};
 use std::process::Stdio;
 use std::time::Duration;
 
+use serde_json::Value;
+
 use crate::cli::{Cancel, Cli, ends_soon, start, stop};
 use crate::events::inert;
 use crate::jobs::UiSender;
@@ -12,6 +14,8 @@ const TICK: Duration = Duration::from_millis(100);
 const MAX_LINE: usize = 400;
 /// A longer line is read in parts.
 const MAX_LINE_BYTES: u64 = 8 * 1024;
+/// A longer summary is passed over.
+const MAX_SUMMARY_BYTES: u64 = 1024 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum MonitorState {
@@ -47,10 +51,14 @@ impl Monitor {
         self.cancel = Some(cancel.clone());
         let run = self.run;
         std::thread::spawn(move || {
-            let ready = ui.clone();
-            let end = watch(&cli, linked, &cancel, move || {
+            let [ready, scanned] = [ui.clone(), ui.clone()];
+            let on_ready = move || {
                 ready.send(move |app, _| app.monitor.advance(run, MonitorState::Watching));
-            });
+            };
+            let on_summary = move |summary| {
+                scanned.send(move |app, _| app.events.sent(&summary));
+            };
+            let end = watch(&cli, linked, &cancel, on_ready, on_summary);
             ui.send(move |app, tx| {
                 app.monitor.advance(run, end);
                 if !matches!(app.monitor.state, MonitorState::Failed(_)) {
@@ -93,12 +101,28 @@ impl Drop for Monitor {
     }
 }
 
+/// Reads the summaries of the scans, one on each line, to the end.
+fn summaries(stdout: impl Read, on_summary: impl Fn(Value)) {
+    let mut stdout = BufReader::new(stdout);
+    let mut line = Vec::new();
+    while let Ok(1..) = (&mut stdout)
+        .take(MAX_SUMMARY_BYTES)
+        .read_until(b'\n', &mut line)
+    {
+        if let Ok(summary) = serde_json::from_slice(&line) {
+            on_summary(summary);
+        }
+        line.clear();
+    }
+}
+
 /// Runs `telltale watch` until `cancel` or its own end.
 fn watch(
     cli: &Cli,
     linked: bool,
     cancel: &Cancel,
     on_ready: impl Fn() + Send + 'static,
+    on_summary: impl Fn(Value) + Send + 'static,
 ) -> MonitorState {
     let mut command = cli.command(["watch", "--initial-scan", "--summary", "counts"]);
     if linked {
@@ -110,13 +134,10 @@ fn watch(
     };
     // `try_wait` leaves the input open; it closes here or with the app.
     let mut input = child.stdin.take();
-    // Scan summaries are not shown; an unread pipe would block the child.
-    let stdout = child.stdout.take();
-    std::thread::spawn(move || {
-        if let Some(mut stdout) = stdout {
-            let _ = std::io::copy(&mut stdout, &mut std::io::sink());
-        }
-    });
+    // An unread pipe would block the child.
+    if let Some(stdout) = child.stdout.take() {
+        std::thread::spawn(move || summaries(stdout, on_summary));
+    }
     let stderr = child.stderr.take();
     let errors = std::thread::spawn(move || {
         let mut last = String::new();
@@ -168,6 +189,7 @@ fn watch(
 #[cfg(test)]
 mod tests {
     use super::{Monitor, MonitorState};
+    use crate::app::App;
 
     #[test]
     fn a_late_ready_does_not_undo_a_stop() {
@@ -184,9 +206,9 @@ mod tests {
         assert_eq!(monitor.state, MonitorState::Off);
     }
 
-    /// Starts monitoring with `program`, waits until it watches, stops it and
-    /// waits until it is off.
-    fn watch_then_stop(program: &str) {
+    /// Starts monitoring with `program`, waits until it watches and for what
+    /// `until` asks, stops it and waits until it is off.
+    fn watch_then_stop(program: &str, until: fn(&App) -> bool) {
         use crate::app::testing::{app, runtime, settle};
         let root = tempfile::tempdir().unwrap();
         let mut runtime = runtime(app(root.path(), Some(program)));
@@ -195,6 +217,7 @@ mod tests {
             app.monitor.state != MonitorState::Starting
         });
         assert_eq!(runtime.state.monitor.state, MonitorState::Watching);
+        settle(&mut runtime, until);
         runtime.update(|app, _| app.monitor.stop());
         settle(&mut runtime, |app| {
             app.monitor.state != MonitorState::Stopping
@@ -207,15 +230,31 @@ mod tests {
     fn monitoring_follows_the_child_from_ready_to_stopped() {
         let root = tempfile::tempdir().unwrap();
         let program = root.path().join("telltale");
-        let script = "#!/bin/sh\necho 'telltale watch: ready, idle' >&2\nexec sleep 60\n";
+        let script = r#"#!/bin/sh
+echo 'telltale watch: ready, idle' >&2
+echo '{"sink_failures": [{"name": "splunk", "error": "refused"}]}'
+exec sleep 60
+"#;
         crate::app::testing::script(&program, script);
-        watch_then_stop(program.to_str().unwrap());
+        watch_then_stop(program.to_str().unwrap(), |app| {
+            app.events.undelivered.is_some()
+        });
+    }
+
+    #[test]
+    fn each_summary_is_read_and_what_is_none_is_passed_over() {
+        let read = std::cell::RefCell::new(Vec::new());
+        let printed = "{\"a\": 1}\nnot one\n\n{\"a\": 2}".as_bytes();
+        super::summaries(printed, |summary| {
+            read.borrow_mut().push(summary["a"].clone())
+        });
+        assert_eq!(read.into_inner(), [1, 2]);
     }
 
     /// Run in a throwaway home: `TELLTALE_BIN=... cargo test -- --ignored`.
     #[test]
     #[ignore = "scans the current user's sessions with a real telltale"]
     fn monitoring_runs_the_real_telltale() {
-        watch_then_stop(&std::env::var("TELLTALE_BIN").unwrap());
+        watch_then_stop(&std::env::var("TELLTALE_BIN").unwrap(), |_| true);
     }
 }

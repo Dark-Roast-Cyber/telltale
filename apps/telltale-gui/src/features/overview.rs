@@ -7,9 +7,9 @@ use rune_kit::{Button, ButtonVariant, Kit, LinkVariant, SegmentedControl};
 use time::{Duration, OffsetDateTime};
 
 use super::findings::{self, Severities, Target};
-use super::{Feature, Group, Pages, agents};
+use super::{Feature, Group, Pages, agents, settings};
 use crate::app::App;
-use crate::events::{self, Finding, Health, Severity, Window};
+use crate::events::{self, Finding, Health, Severity, Undelivered, Window};
 use crate::monitor::MonitorState;
 use crate::ui::{self, icons};
 
@@ -216,7 +216,31 @@ fn problems(app: &App, k: &Kit) -> Vec<El> {
         let problem = ui::problem(k, "The scan failed", &ui::plain(reason), [again]);
         problems.push(problem.key("scan-problem"));
     }
+    if let Some(undelivered) = &app.events.undelivered {
+        problems.push(not_sent(app, k, undelivered));
+    }
     problems
+}
+
+/// A SIEM that gets nothing looks like one with nothing to report.
+fn not_sent(app: &App, k: &Kit, undelivered: &Undelivered) -> El {
+    let outputs = undelivered.outputs.join(", ");
+    let title = format!("Events may not have reached {outputs}");
+    let now = match (undelivered.is_saved, undelivered.is_repeated) {
+        (_, true) => "The events wait on this computer to be sent again.",
+        (true, false) => "The events are saved on this computer.",
+        (false, false) => "The events are not saved on this computer.",
+    };
+    let reason = ui::plain(&undelivered.reason);
+    let reason = format!("{}. {now}", reason.trim_end_matches('.'));
+    let open = app.available(&settings::FEATURE).then(|| {
+        Button::new("Open outputs")
+            .variant(ButtonVariant::Neutral)
+            .on_press(settings::show_outputs)
+            .build(k)
+            .key("overview-outputs")
+    });
+    ui::problem(k, &title, reason.trim_start_matches(". "), open).key("not-sent")
 }
 
 /// Says that whether the configuration loads is not known.

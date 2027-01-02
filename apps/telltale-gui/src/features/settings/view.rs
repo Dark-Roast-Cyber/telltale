@@ -131,10 +131,12 @@ fn outputs(app: &App, page: &Page, k: &Kit) -> El {
         (Some(outputs), _) => outputs,
         _ => return ui::loading(k),
     };
+    let failed = app.events.undelivered.as_ref();
+    let failed = failed.map_or(&[][..], |undelivered| &undelivered.outputs);
     let mut rows: Vec<El> = outputs
         .sinks
         .iter()
-        .map(|sink| sink_row(sink, outputs.queue.as_ref(), k))
+        .map(|sink| sink_row(sink, outputs.queue.as_ref(), failed.contains(&sink.name), k))
         .collect();
     let queues = outputs.queue.iter().flat_map(|queue| &queue.sinks);
     let gone = queues.filter(|(name, health)| {
@@ -172,7 +174,8 @@ fn state(k: &Kit, word: &str) -> El {
     text(word.to_owned()).font(k.ty.ui).color(k.c.text_muted)
 }
 
-fn sink_row(sink: &Sink, queue: Option<&Queue>, k: &Kit) -> El {
+/// `failed`: it did not confirm the last events it was sent.
+fn sink_row(sink: &Sink, queue: Option<&Queue>, failed: bool, k: &Kit) -> El {
     let mut about = match sink.kind.as_str() {
         "jsonl" => "File on this computer".to_owned(),
         "splunk_hec" => "Splunk".to_owned(),
@@ -192,6 +195,10 @@ fn sink_row(sink: &Sink, queue: Option<&Queue>, k: &Kit) -> El {
                 .label(format!("Send again: {}", sink.name));
             side = side.child(retry);
         }
+    }
+    if failed && sink.enabled {
+        let word = text("Events not confirmed").font(k.ty.small_medium);
+        side = side.child(word.color(k.c.danger.fg));
     }
     let side = side.child(state(k, if sink.enabled { "On" } else { "Off" }));
     ui::setting(k, &sink.name, &about, side).key(format!("sink-{}", sink.name))

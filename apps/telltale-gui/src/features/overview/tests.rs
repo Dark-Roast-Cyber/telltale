@@ -143,6 +143,21 @@ fn every_state_is_told_apart_and_keeps_to_the_sizes() {
             ],
         ),
         (
+            "not sent",
+            serious(),
+            Some(health(3, 0, 9)),
+            set(|app| {
+                app.events.sent(&serde_json::json!({
+                    "sink_failures": [{"name": "splunk", "error": "HEC request failed: refused"}],
+                    "delivery": {"durable_first_write": true},
+                }));
+            }),
+            &[
+                "Events may not have reached splunk | HEC request failed: refused. The events are saved on this computer. | Open outputs",
+                "1 critical and 1 high findings",
+            ],
+        ),
+        (
             "refused",
             serious(),
             Some(health(3, 0, 9)),

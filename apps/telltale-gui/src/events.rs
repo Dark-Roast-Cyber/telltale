@@ -441,6 +441,18 @@ impl Health {
     }
 }
 
+/// Outputs that did not confirm the last events they were sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Undelivered {
+    pub outputs: Vec<String>,
+    /// Why, in Telltale's words.
+    pub reason: String,
+    /// This computer has the events.
+    pub is_saved: bool,
+    /// Telltale sends them again.
+    pub is_repeated: bool,
+}
+
 #[derive(Default)]
 pub struct Events {
     findings: VecDeque<Arc<Finding>>,
@@ -457,6 +469,8 @@ pub struct Events {
     pub checking: Cancel,
     /// When a scan ended of which there is no report.
     pub scanned: Option<OffsetDateTime>,
+    /// Known only of scans that this app runs.
+    pub undelivered: Option<Undelivered>,
     /// History has been read; what follows is live.
     pub ready: bool,
     /// There is a journal, but this app cannot read it.
@@ -503,16 +517,41 @@ impl Events {
     /// health only when something changed since the scan before.
     pub fn scanned(&mut self, summary: &str) {
         let now = OffsetDateTime::now_utc();
+        let summary = serde_json::from_str(summary).unwrap_or(serde_json::Value::Null);
+        self.sent(&summary);
         let Some(health) = &mut self.health else {
             self.scanned = Some(now);
             return;
         };
         health.at = now;
-        let summary = serde_json::from_str(summary).unwrap_or(serde_json::Value::Null);
         let coverage = summary.pointer("/source_processing/selected_source_coverage");
         if coverage.is_some_and(|coverage| coverage == "complete") {
             (health.ok, health.errors) = (true, 0);
         }
+    }
+
+    /// Takes what the summary of a scan says about the outputs.
+    pub fn sent(&mut self, summary: &serde_json::Value) {
+        let failures = summary["sink_failures"].as_array();
+        let failures = failures.map(Vec::as_slice).unwrap_or_default();
+        let text = |value: &serde_json::Value| value.as_str().map(inert_line);
+        let outputs: Vec<_> = failures.iter().filter_map(|it| text(&it["name"])).collect();
+        if outputs.is_empty() {
+            // Without events there was nothing to send, which proves nothing.
+            if summary["emitted_count"].as_u64() > Some(0) {
+                self.undelivered = None;
+            }
+            return;
+        }
+        let is = |what: &str| summary["delivery"][what] == true;
+        // Only of an output without a queue does it count what did not arrive.
+        let is_queued = failures.iter().all(|it| it["event_count"].is_null());
+        self.undelivered = Some(Undelivered {
+            outputs,
+            reason: text(&failures[0]["error"]).unwrap_or_default(),
+            is_saved: is("durable_first_write"),
+            is_repeated: is_queued && is("built_in_persistent_replay"),
+        });
     }
 
     /// Adds a batch and returns the findings that are news since history was
@@ -846,6 +885,28 @@ mod tests {
     }
 
     /// Telltale reports its health only when something changed.
+    #[test]
+    fn an_output_that_failed_is_known_until_it_takes_events() {
+        let mut events = Events::default();
+        let failed = r#"{"emitted_count": 2, "sink_failures": [{"name": "splunk", "error": "no\u202e"}],
+            "delivery": {"durable_first_write": true, "built_in_persistent_replay": true}}"#;
+        events.scanned(failed);
+        let undelivered = events.undelivered.clone().unwrap();
+        assert_eq!(undelivered.outputs, ["splunk"]);
+        assert_eq!(undelivered.reason, "no\\u{202e}");
+        assert!(undelivered.is_saved && undelivered.is_repeated);
+        // Beside an output with a queue, one without.
+        events.scanned(&failed.replace("splunk\"", "splunk\", \"event_count\": 2"));
+        assert!(!events.undelivered.as_ref().unwrap().is_repeated);
+        // Nothing was sent, or it is not known what was.
+        for nothing in [r#"{"emitted_count": 0, "sink_failures": []}"#, "{}", ""] {
+            events.scanned(nothing);
+            assert!(events.undelivered.is_some(), "{nothing}");
+        }
+        events.scanned(r#"{"emitted_count": 1, "sink_failures": []}"#);
+        assert_eq!(events.undelivered, None);
+    }
+
     #[test]
     fn a_scan_without_a_report_of_its_own_still_counts() {
         let old = OffsetDateTime::now_utc() - HOUR * 9;

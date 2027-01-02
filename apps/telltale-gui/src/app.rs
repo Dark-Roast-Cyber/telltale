@@ -509,6 +509,11 @@ impl App {
                 }
                 match app.scan_problem.clone() {
                     _ if app.shows_overview() => {}
+                    None if app.events.undelivered.is_some() => {
+                        let message =
+                            "Scan finished. Some events may not have reached every output.";
+                        app.fail(message, tx);
+                    }
                     None => app.notify("Scan finished.", tx),
                     Some(error) => app.fail(error, tx),
                 }
