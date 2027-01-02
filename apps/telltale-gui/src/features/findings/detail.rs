@@ -1,4 +1,4 @@
-//! One finding: the evidence first, then why it was raised, the rest behind
+//! One finding: why it was raised, then the evidence, the rest behind
 //! "Details".
 
 use rune::{El, Tx, col, row, text};
@@ -40,18 +40,19 @@ pub(super) fn pane(app: &App, k: &Kit, finding: &Finding, beside: bool) -> El {
         .child(ui::small(k, agent).truncate())
         .child(ui::small(k, ui::local_time(finding.at)));
     let title = finding.title(app.events.rules());
+    let reason = Some(reason(finding)).filter(|reason| !says_the_same(&title, reason));
     let mut content = col()
         .w_full()
         .max_w(ui::READABLE)
         .gap(ui::GAP)
-        .child(ui::detail_head(k, title, about, close, beside));
+        .child(ui::detail_head(k, title, about, close, beside))
+        .children(reason.map(|reason| ui::value(k, reason).key("finding-reason")));
     let (leading, more) = evidence(finding, app);
     if !leading.is_empty() {
         content = content.child(shown_evidence(k, "evidence", &leading, MAX_EXCERPT));
     }
     content = content
         .child(actions(app, k, finding))
-        .child(ui::field(k, "Why it was reported", &reason(finding)))
         .child(facts(k, finding))
         .child(details(app, k, finding, &more));
     col()
@@ -77,6 +78,18 @@ fn reason(finding: &Finding) -> String {
         Some(reason) => sentence(&inert_line(reason.rationale())),
         None => summary(finding).unwrap_or_else(|| "The rule carries no score.".into()),
     }
+}
+
+/// Whether two texts have the same words but for articles: a rule's rationale is
+/// often its title as a sentence.
+fn says_the_same(one: &str, other: &str) -> bool {
+    let words = |text: &str| {
+        let text = text.to_lowercase();
+        let words = text.split(|c: char| !c.is_alphanumeric());
+        let words = words.filter(|word| !matches!(*word, "" | "a" | "an" | "the"));
+        words.map(str::to_owned).collect::<Vec<_>>()
+    };
+    words(one) == words(other)
 }
 
 fn sentence(text: &str) -> String {
@@ -351,5 +364,17 @@ fn techniques(finding: &Finding) -> (Vec<String>, Vec<String>) {
         Event3Family::Detection(detection) => (Vec::new(), clean(&detection.atlas_tags)),
         Event3Family::ProcessChain(chain) => (clean(&chain.mitre_attack_techniques), Vec::new()),
         _ => (Vec::new(), Vec::new()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_reason_that_only_repeats_the_title_is_told() {
+        let title = "Command can delete a home directory, filesystem root or disk";
+        let same = "A command can delete a home directory, a filesystem root or a disk.";
+        assert!(super::says_the_same(title, same));
+        let more = "A command can delete a home directory, a filesystem root or a disk at once.";
+        assert!(!super::says_the_same(title, more));
     }
 }

@@ -21,10 +21,11 @@ pub fn inert_line(value: &str) -> String {
 }
 
 /// [`inert_line`] for a name. Where Telltale put a hash in place of one it does
-/// not know, `[tool:<64 digits>]`, that is "Hidden tool".
+/// not know, `[tool:<64 digits>]`, that is "Unknown tool,
+/// name hidden".
 pub fn name(value: &str) -> String {
     match hidden(value) {
-        Some(kind) => format!("Hidden {kind}"),
+        Some(kind) => format!("Unknown {kind}, name hidden"),
         None => inert_line(value),
     }
 }
@@ -131,7 +132,7 @@ mod tests {
     #[test]
     fn only_a_whole_hash_reads_as_a_hidden_name() {
         let hash = "0a".repeat(32);
-        assert_eq!(name(&format!("[tool:{hash}]")), "Hidden tool");
+        assert_eq!(name(&format!("[tool:{hash}]")), "Unknown tool, name hidden");
         for shown in [
             "bash".to_owned(),
             "[tool:bash]".to_owned(),

@@ -7,9 +7,10 @@
 
 use std::sync::Arc;
 
-use rune::{El, Tx, col, row, text};
+use rune::{El, Tx, col, text};
 use rune_kit::{
-    Button, ButtonVariant, Dialog, Kit, RadioGroup, RadioItem, Select, SelectOption, SelectState,
+    Button, ButtonVariant, Dialog, Field, Kit, RadioGroup, RadioItem, Select, SelectOption,
+    SelectState,
 };
 use serde_yaml::Value;
 use time::OffsetDateTime;
@@ -187,10 +188,7 @@ pub(super) fn dialog(draft: &Draft, k: &Kit, layer: &mut Vec<El>) {
 
 fn rule_choice(draft: &Draft, k: &Kit, layer: &mut Vec<El>) -> El {
     if let [(_, title)] = draft.rules.as_slice() {
-        return text(title.clone())
-            .font(k.ty.ui_medium)
-            .color(k.c.text_base)
-            .wrap();
+        return ui::field(k, "Rule", title);
     }
     let options = draft
         .rules
@@ -209,7 +207,7 @@ fn rule_choice(draft: &Draft, k: &Kit, layer: &mut Vec<El>) -> El {
         })
         .on_choose(|app: &mut App, id, _| edit(app, |draft| draft.rule = id.to_owned()))
         .build(k, layer);
-    row().w_full().child(select)
+    Field::new().label("Rule").control(select).build(k)
 }
 
 fn submit(app: &mut App, _: &mut Tx) {

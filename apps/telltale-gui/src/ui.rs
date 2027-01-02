@@ -657,12 +657,23 @@ pub fn finding(k: &Kit, finding: &Finding, rules: &Rules, narrow: bool) -> El {
         about.push(agent);
     }
     if code.is_none() {
-        let id: String = common.session_id.chars().take(SHORT_ID).collect();
-        about.push(format!("Session {}", inert_line(&id)));
+        let id = &common.session_id;
+        let short: String = id.chars().take(SHORT_ID).collect();
+        let more = if short.len() < id.len() {
+            "\u{2026}"
+        } else {
+            ""
+        };
+        about.push(format!("Session {}{more}", inert_line(&short)));
     }
     let entry = Entry {
         title: finding.title(rules),
-        ink: k.c.text_base,
+        // Routine activity is most of a list, and not what it is read for.
+        ink: if finding.suppressed || finding.severity == Severity::Info {
+            k.c.text_muted
+        } else {
+            k.c.text_base
+        },
         severity: (!finding.suppressed).then_some(finding.severity),
         about: about.join(" \u{b7} "),
         code,
@@ -686,12 +697,13 @@ pub fn search(what: &str, typed: &TextEdit) -> TextInput {
 }
 
 /// A [`search`] and the menus that narrow its list. The menus stay together:
-/// beside the search, or in a `narrow` list below it.
+/// beside the search, or in a `narrow` list below it. The search starts where
+/// the mark of a chosen row does, and the menus end where its words do.
 pub fn filters(search: El, menus: [El; 3], narrow: bool) -> El {
-    let search = col().w_full().min_w(0.0).child(search);
+    let search = col().w_full().min_w(0.0).ml(NEAR - INSET).child(search);
     let menus = row().gap(TIGHT).children(menus);
     let bar = if narrow {
-        col().child(search)
+        col().child(search.mr(NEAR - INSET))
     } else {
         row().center_y().child(search.grow(1.0))
     };

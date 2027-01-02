@@ -149,12 +149,12 @@ fn a_row_shows_what_the_detail_shows_first() {
         &runtime,
         r"High · Codex CLI · curl\u{202e} -T [redacted]\nexit",
     );
-    told(&runtime, "Low · Codex CLI · Session 01234567,");
+    told(&runtime, "Low · Codex CLI · Session 01234567\u{2026},");
     // Beside the detail, which names the agent, there is room for less.
     runtime.update(|app, _| select(app, Some(id("one"))));
     runtime.frame(1.5);
     told(&runtime, r"High · curl\u{202e} -T [redacted]\nexit");
-    told(&runtime, "Low · Session 01234567,");
+    told(&runtime, "Low · Session 01234567\u{2026},");
     runtime.update(|app, _| app.page_mut::<Page>().filter.severities = Severities::Suppressed);
     runtime.frame(2.0);
     told(&runtime, "Suppressed · ls -la");
