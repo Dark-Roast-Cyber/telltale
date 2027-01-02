@@ -254,7 +254,8 @@ fn headline(app: &App, k: &Kit, tally: Tally, window: Window) -> El {
         .child(title)
         .children(others(k, tally, window))
         .children(nothing_to_check(app, k, tally))
-        .child(quiet(k, freshness(app)).wrap());
+        .child(quiet(k, freshness(app)).wrap())
+        .children(incomplete(app, k));
     let labels = Window::ALL.map(Window::label);
     let current = Window::ALL.iter().position(|other| *other == window);
     let windows = SegmentedControl::new(&labels, current)
@@ -283,7 +284,7 @@ fn title(health: Option<&Health>, tally: Tally, window: Window) -> String {
     match (critical, high) {
         (0, 0) => match health {
             // What it missed may be urgent.
-            Some(health) if health.has_errors() => "The last scan had errors".into(),
+            Some(health) if health.has_errors() => "The last scan is incomplete".into(),
             _ if tally.iter().any(|count| *count > 0) => "Nothing urgent".into(),
             Some(health) if health.sessions() == 0 => NO_SESSIONS.into(),
             _ => format!("Nothing found in {}", window.label()),
@@ -343,7 +344,20 @@ fn nothing_to_check(app: &App, k: &Kit, tally: Tally) -> Option<El> {
     Some(row().flex_wrap().child(words).children(agents))
 }
 
-/// How new the answer is, and what it can lack.
+/// Says that the last scan missed something, which the rest of the page cannot
+/// show.
+fn incomplete(app: &App, k: &Kit) -> Option<El> {
+    let health = app.events.health.as_ref();
+    let health = health.filter(|health| health.has_errors())?;
+    let what = match health.errors {
+        0 => "a problem".to_owned(),
+        errors => ui::count(errors as usize, "error"),
+    };
+    let words = format!("The last scan had {what}, so some activity can be missing");
+    Some(quiet(k, words).color(k.c.warning.fg).wrap())
+}
+
+/// How new the answer is.
 fn freshness(app: &App) -> String {
     let mut words = scanned(app);
     if let Some(unchecked) = unchecked(app) {
@@ -367,20 +381,6 @@ fn scanned(app: &App) -> String {
         }
     };
     let Some(health) = health else { return words };
-    if health.has_errors() {
-        let what = match health.errors {
-            0 => "a problem".to_owned(),
-            errors => ui::count(errors as usize, "error"),
-        };
-        let scan = if app.monitor.is_on() {
-            "The last scan"
-        } else {
-            "It"
-        };
-        words.push_str(&format!(
-            ". {scan} had {what}, so some activity can be missing"
-        ));
-    }
     if !app.monitor.is_on() && OffsetDateTime::now_utc() - health.at > STALE {
         words.push_str(". Newer activity is not checked");
     }
