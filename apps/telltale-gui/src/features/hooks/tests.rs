@@ -198,6 +198,31 @@ fn the_mode_claims_nothing_without_working_hooks() {
 }
 
 #[test]
+fn what_hooks_do_while_the_configuration_does_not_load_is_said() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = opened(root.path());
+    assert!(!testing::says(&runtime).contains("Until it loads"));
+    let refused = |missing: bool| {
+        let mut status: Status = serde_json::from_str(STATUS).unwrap();
+        status.configuration.valid = false;
+        if missing {
+            status.harnesses.remove(0);
+        }
+        status
+    };
+    for missing in [false, true] {
+        runtime.update(|app, _| {
+            let ticket = app.page_mut::<Page>().status.begin();
+            let status = &mut app.page_mut::<Page>().status;
+            status.finish(ticket, Ok(refused(missing)));
+        });
+        look::check(&mut runtime, "config-problem");
+        let words = "hooks stop every tool call if the mode is Enforce, and none if it is Observe";
+        assert_eq!(testing::says(&runtime).contains(words), !missing);
+    }
+}
+
+#[test]
 fn a_harness_without_a_name_or_a_guide_is_still_listed() {
     let root = tempfile::tempdir().unwrap();
     let runtime = opened(root.path());

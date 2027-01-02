@@ -137,7 +137,9 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                 "Config files may show the reason."
             }
         });
-        content = content.child(ui::config_problem(k, "hooks-files", reason, None));
+        let problem = ui::config_problem(k, "hooks-files", reason, None);
+        let problem = col().w_full().gap(ui::NEAR).child(problem);
+        content = content.child(problem.children(meanwhile(status, k)));
     } else if let Err(error) = settings {
         // Instead of the last known settings, which may no longer apply.
         let title = "The hook settings could not be loaded";
@@ -162,6 +164,17 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             .children(grants::section(app, k));
     }
     ui::page(k, "hooks-page", content)
+}
+
+/// What the hooks do until the configuration loads again. Telltale does not say
+/// which of the two modes it asks for.
+fn meanwhile(status: &Status, k: &Kit) -> Option<El> {
+    let has_hooks = |harness: &Harness| harness.install() != Install::Missing;
+    status.harnesses.iter().any(has_hooks).then(|| {
+        let words = "Until it loads, hooks stop every tool call if the mode is Enforce, and none if it is Observe.";
+        let words = text(words).font(k.ty.ui).color(k.c.warning.fg).wrap();
+        words.key("hooks-meanwhile")
+    })
 }
 
 /// What the mode does now, as far as it is known.

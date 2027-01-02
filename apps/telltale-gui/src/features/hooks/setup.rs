@@ -242,6 +242,8 @@ fn steps(page: &Page, setup: &Setup, printed: &Printed, k: &Kit) -> El {
     let guide = harness::guide(&setup.harness);
     let merge = guide.is_none_or(|guide| !guide.own_file)
         && printed.target.as_ref().is_none_or(|target| target.exists);
+    // Otherwise the file has other settings, or its place is not known.
+    let is_file = printed.target.is_some() && !merge;
     let mut number = 0;
     let mut step = |words: &str| {
         number += 1;
@@ -252,7 +254,7 @@ fn steps(page: &Page, setup: &Setup, printed: &Printed, k: &Kit) -> El {
             .w_full()
             .gap(ui::NEAR)
             .child(step("Copy the hooks"))
-            .child(indented(preview(k, document))),
+            .child(indented(preview(k, document, !is_file))),
     );
     let words = match (&printed.target, merge) {
         (None, _) => "Add them to the agent's own settings",
@@ -262,6 +264,9 @@ fn steps(page: &Page, setup: &Setup, printed: &Printed, k: &Kit) -> El {
     let mut second = col().w_full().gap(ui::NEAR).child(step(words));
     if let Some(target) = &printed.target {
         second = second.child(indented(place(k, target)));
+        if is_file {
+            second = second.child(indented(row().child(save_as(k))));
+        }
     }
     body = body.child(second);
     if let Some(guide) = guide {
@@ -318,7 +323,8 @@ fn note(k: &Kit, words: &str) -> El {
         .wrap()
 }
 
-fn preview(k: &Kit, document: &str) -> El {
+/// `saves`: the hooks can be saved from here, and not in a step of its own.
+fn preview(k: &Kit, document: &str, saves: bool) -> El {
     let code = col()
         .key("setup-document")
         .w_full()
@@ -343,16 +349,20 @@ fn preview(k: &Kit, document: &str) -> El {
         .show_label(true)
         .build(k)
         .key("setup-copy");
-    let save = Button::new("Save as…")
-        .variant(ButtonVariant::Ghost)
-        .on_press(save)
-        .build(k)
-        .key("setup-save");
+    let save = saves.then(|| save_as(k));
     col()
         .w_full()
         .gap(ui::NEAR)
         .child(code)
-        .child(row().gap(ui::NEAR).child(copy).child(save))
+        .child(row().gap(ui::NEAR).child(copy).children(save))
+}
+
+fn save_as(k: &Kit) -> El {
+    Button::new("Save as…")
+        .variant(ButtonVariant::Neutral)
+        .on_press(save)
+        .build(k)
+        .key("setup-save")
 }
 
 /// The harness's file, with a way to its folder.
