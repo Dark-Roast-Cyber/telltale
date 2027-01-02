@@ -129,8 +129,7 @@ fn export_dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
         .on_press(close)
         .build(k)
         .key("export-cancel");
-    let save = Button::new("Save\u{2026}")
-        .variant(ButtonVariant::Contrast)
+    let save = ui::primary("Save\u{2026}")
         .on_press(choose_file)
         .build(k)
         .key("export-save");
@@ -143,7 +142,7 @@ fn export_dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(body)
         .footer(ui::footer([cancel, save]))
         .on_close(close)
-        .build(k, layer);
+        .build(&ui::dialog_kit(k), layer);
     layer.append(&mut inner);
 }
 
@@ -307,7 +306,7 @@ fn timeline_dialog(timeline: &Load<String>, k: &Kit, layer: &mut Vec<El>) {
         .body_scrollable(true)
         .child(body)
         .on_close(close_timeline)
-        .build(k, layer);
+        .build(&ui::dialog_kit(k), layer);
 }
 
 #[cfg(test)]

@@ -315,13 +315,16 @@ mod tests {
                 k.c.text_faint,
                 k.c.text_accent,
                 k.c.danger.fg,
+                k.c.warning.fg,
             ]);
             let look = k
                 .metrics
                 .switch_look
                 .unwrap_or(rune_kit::SwitchLook::kit(k));
             let field = k.elevation.input()[0].color;
-            let controls = [look.track_border_off, k.c.bg_accent, field];
+            let radio = k.metrics.radio_look.and_then(|look| look.unchecked_border);
+            let radio = radio.expect("its own edge");
+            let controls = [look.track_border_off, k.c.bg_accent, field, radio];
             let least = words.map(|color| (color, 4.5));
             for (color, least) in least.chain(controls.map(|color| (color, 3.0))) {
                 for ground in [k.c.bg_base, k.c.layer_01] {

@@ -248,11 +248,7 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             k,
             "No findings",
             "Risky agent activity shows up here.",
-            Some(super::overview::scan_button(
-                app,
-                k,
-                ButtonVariant::Contrast,
-            )),
+            Some(super::overview::scan_button(app, k, ui::primary)),
         );
     }
     let selected = page

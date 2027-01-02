@@ -474,8 +474,7 @@ pub(super) fn form(app: &App, k: &Kit, layer: &mut Vec<El>) {
         .on_press(close_form)
         .build(k)
         .key("read-cancel");
-    let go = Button::new("Read")
-        .variant(ButtonVariant::Contrast)
+    let go = ui::primary("Read")
         .disabled(form.request().is_none())
         .on_press(submit)
         .build(k)
@@ -488,7 +487,7 @@ pub(super) fn form(app: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(body)
         .footer(ui::footer([cancel, go]))
         .on_close(close_form)
-        .build(k, layer);
+        .build(&ui::dialog_kit(k), layer);
     layer.append(&mut inner);
 }
 

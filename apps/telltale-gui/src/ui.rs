@@ -7,7 +7,8 @@ use rune::time::LocalTime;
 use rune::{Color, El, ScrollSpec, Shadow, Span, TextEdit, TextStyle, Tx, col, el, hex, row, text};
 use rune_kit::{
     Button, ButtonVariant, Callout, CopyButton, DescriptionList, IconButton, IconButtonVariant,
-    Kit, Link, LinkUnderline, PaletteSeed, ScrollBar, Spinner, SwitchLook, TextInput, glyphs,
+    Kit, Link, LinkUnderline, PaletteSeed, RadioLook, ScrollBar, Spinner, SwitchLook, TextInput,
+    glyphs,
 };
 use time::OffsetDateTime;
 
@@ -80,12 +81,18 @@ pub fn kit(dark: bool) -> Kit {
     }
     // Links are underlined instead of coloured, see [`link`].
     kit.c.text_accent = kit.c.text_base;
-    // Around a field and a switch that is off, which are hard to see without.
+    // Around a field, a switch that is off and a choice that is not taken, which
+    // are hard to see without.
     let edge = color(if dark { "#77777c" } else { "#88888d" });
     kit.metrics.switch_look = Some(SwitchLook {
         track_border: 1.0,
         track_border_off: edge,
-        ..SwitchLook::kit(&kit)
+        ..SwitchLook::flat(&kit)
+    });
+    kit.metrics.radio_look = Some(RadioLook {
+        border_width: 1.0,
+        unchecked_border: Some(edge),
+        ..RadioLook::flat(&kit)
     });
     // Without a blur, the kit would draw it in `border_base`.
     let around = Shadow {
@@ -181,9 +188,13 @@ pub fn small(k: &Kit, words: impl Into<String>) -> El {
     text(words.into()).font(k.ty.small).color(k.c.text_faint)
 }
 
-/// [`small`] words that can take several lines.
+/// [`small`] words that can take several lines, which the kit sets too close.
 pub fn note(k: &Kit, words: impl Into<String>) -> El {
-    small(k, words).wrap()
+    let font = TextStyle {
+        line_height: k.text_size(14.0),
+        ..k.ty.small
+    };
+    small(k, words).font(font).wrap()
 }
 
 /// A [`label`] and, unless it is empty, a [`note`] below. It takes the room
@@ -213,6 +224,21 @@ pub fn setting(k: &Kit, label: &str, about: &str, control: El) -> El {
         .gap(GAP)
         .child(caption(k, label, about))
         .child(control)
+}
+
+/// The button a view leads to, and the only one of its kind there. Flat, as
+/// everything else is.
+pub fn primary(label: impl Into<String>) -> Button {
+    Button::new(label)
+        .variant(ButtonVariant::Contrast)
+        .skin_with(|skin| skin.sheen(None))
+}
+
+/// For what builds a dialog: the line above its buttons is that of the pages.
+pub fn dialog_kit(k: &Kit) -> Kit {
+    let mut kit = k.clone();
+    kit.c.border_base = k.c.border_weak;
+    kit
 }
 
 /// The buttons at the foot of a dialog.

@@ -203,8 +203,7 @@ pub(super) fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
         })
         .build(k)
         .key("setup-guide");
-    let done = Button::new("Done")
-        .variant(ButtonVariant::Contrast)
+    let done = ui::primary("Done")
         .on_press(close)
         .build(k)
         .key("setup-done");
@@ -225,7 +224,7 @@ pub(super) fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                 .child(done),
         )
         .on_close(close)
-        .build(k, layer);
+        .build(&ui::dialog_kit(k), layer);
 }
 
 fn steps(page: &Page, setup: &Setup, printed: &Printed, k: &Kit) -> El {

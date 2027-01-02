@@ -838,12 +838,13 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
 
 fn confirm_dialog(confirm: &Confirm, k: &Kit, layer: &mut Vec<El>) {
     let run = Rc::clone(&confirm.run);
-    let go = Button::new(confirm.action.clone())
-        .variant(if confirm.danger {
-            ButtonVariant::Danger
-        } else {
-            ButtonVariant::Contrast
-        })
+    let action = confirm.action.clone();
+    let go = if confirm.danger {
+        Button::new(action).variant(ButtonVariant::Danger)
+    } else {
+        ui::primary(action)
+    };
+    let go = go
         .on_press(move |app: &mut App, tx: &mut Tx| {
             app.confirm = None;
             run(app, tx);
@@ -868,7 +869,7 @@ fn confirm_dialog(confirm: &Confirm, k: &Kit, layer: &mut Vec<El>) {
         )
         .footer(ui::footer([cancel, go]))
         .on_close(|app: &mut App| app.confirm = None)
-        .build(k, layer);
+        .build(&ui::dialog_kit(k), layer);
 }
 
 fn spec() -> AppSpec<App> {

@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::path::Path;
 
 use rune::{El, FileDialogOptions, Tx, col, text};
-use rune_kit::{Button, ButtonVariant, Dialog, Kit};
+use rune_kit::{Dialog, Kit};
 use serde::Deserialize;
 
 use super::Page;
@@ -193,8 +193,7 @@ pub fn dialog(report: &Report, k: &Kit, layer: &mut Vec<El>) {
     for detail in &report.details {
         body = body.child(ui::field(k, &detail.name, &detail.about));
     }
-    let done = Button::new("Done")
-        .variant(ButtonVariant::Contrast)
+    let done = ui::primary("Done")
         .on_press(close)
         .build(k)
         .key("rules-report-done");
@@ -206,7 +205,7 @@ pub fn dialog(report: &Report, k: &Kit, layer: &mut Vec<El>) {
         .child(body)
         .footer(ui::footer([done]))
         .on_close(close)
-        .build(k, layer);
+        .build(&ui::dialog_kit(k), layer);
 }
 
 #[cfg(test)]

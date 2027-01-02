@@ -134,8 +134,7 @@ pub(super) fn dialog(draft: &Draft, k: &Kit, layer: &mut Vec<El>) {
     let go;
     if let Some(problem) = &draft.problem {
         body = body.child(note(problem));
-        go = Button::new("Open config files")
-            .variant(ButtonVariant::Contrast)
+        go = ui::primary("Open config files")
             .on_press(|app: &mut App, tx: &mut Tx| {
                 close(app);
                 show_files(app, None, tx);
@@ -167,8 +166,7 @@ pub(super) fn dialog(draft: &Draft, k: &Kit, layer: &mut Vec<El>) {
         body = body.child(note(
             "Findings with only this rule and routine activity no longer count as a risk. If another rule matches too, the whole finding still counts.",
         ));
-        go = Button::new("Suppress")
-            .variant(ButtonVariant::Contrast)
+        go = ui::primary("Suppress")
             .disabled(draft.saving)
             .on_press(submit)
             .build(k)
@@ -183,7 +181,7 @@ pub(super) fn dialog(draft: &Draft, k: &Kit, layer: &mut Vec<El>) {
         .child(body)
         .footer(ui::footer([cancel, go]))
         .on_close(close)
-        .build(k, layer);
+        .build(&ui::dialog_kit(k), layer);
     layer.append(&mut inner);
 }
 

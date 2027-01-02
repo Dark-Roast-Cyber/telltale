@@ -627,8 +627,7 @@ fn header(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {
             .build(k)
             .key("file-revert"),
     );
-    let save = Button::new(if saving { "Saving…" } else { "Save" })
-        .variant(ButtonVariant::Contrast)
+    let save = ui::primary(if saving { "Saving…" } else { "Save" })
         .shortcut("cmd+s")
         .disabled(idle)
         .on_press(save)
@@ -772,8 +771,7 @@ fn new_file_dialog(new: &NewFile, k: &Kit, layer: &mut Vec<El>) {
         .on_press(|app: &mut App| app.page_mut::<Page>().new = None)
         .build(k)
         .key("new-file-cancel");
-    let go = Button::new("Create")
-        .variant(ButtonVariant::Contrast)
+    let go = ui::primary("Create")
         .on_press(create)
         .build(k)
         .key("new-file-create");
@@ -785,7 +783,7 @@ fn new_file_dialog(new: &NewFile, k: &Kit, layer: &mut Vec<El>) {
         .child(body)
         .footer(ui::footer([cancel, go]))
         .on_close(|app: &mut App| app.page_mut::<Page>().new = None)
-        .build(k, layer);
+        .build(&ui::dialog_kit(k), layer);
     layer.append(&mut menu);
 }
 

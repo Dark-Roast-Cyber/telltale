@@ -54,17 +54,17 @@ fn actions(app: &App, k: &Kit, _: &mut Vec<El>) -> El {
     if is_first_run(app) && problems(app, k).is_empty() {
         return el();
     }
-    scan_button(app, k, ButtonVariant::Neutral)
+    scan_button(app, k, Button::new)
 }
 
-pub(super) fn scan_button(app: &App, k: &Kit, variant: ButtonVariant) -> El {
+/// `button` is [`Button::new`] or [`ui::primary`].
+pub(super) fn scan_button(app: &App, k: &Kit, button: fn(&'static str) -> Button) -> El {
     let label = if app.scanning {
         "Scanning\u{2026}"
     } else {
         "Scan now"
     };
-    Button::new(label)
-        .variant(variant)
+    button(label)
         // Not `disabled`, which would hand the focus to another control.
         .aria_disabled(app.scanning)
         .on_press(|app: &mut App, tx: &mut Tx| app.scan(tx))
@@ -162,7 +162,7 @@ fn first_run(app: &App, k: &Kit, problems: Vec<El>) -> El {
             col().gap(ui::SECTION).children(problems),
         );
     }
-    let scan = scan_button(app, k, ButtonVariant::Contrast);
+    let scan = scan_button(app, k, ui::primary);
     if app.scanning || app.monitor.is_on() {
         return ui::empty(
             k,
