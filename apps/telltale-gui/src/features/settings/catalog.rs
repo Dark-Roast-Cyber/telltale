@@ -56,9 +56,9 @@ impl Known {
 /// not listed gets a group of its own at the end.
 pub static GROUPS: &[(&str, &[&str])] = &[
     ("Detection", &["detections", "rules"]),
-    ("Risk levels", &["risk_thresholds"]),
+    ("Lowest score of each risk level", &["risk_thresholds"]),
     ("Events", &["events", "install_inventory"]),
-    ("Scanning", &["watch", "scan", "diagnostics"]),
+    ("Timing and limits", &["watch", "scan", "diagnostics"]),
     ("Event log", &["log_rotation"]),
     ("Health alerts", &["operational_alerts"]),
     ("Tokenization", &["tokenization"]),
@@ -72,7 +72,7 @@ pub static KNOWN: &[Known] = &[
     common("detections.process_chain", "Process chains", "Detect risky programs started one from another"),
     common("detections.related_session_scoring", "Related-step scoring", "Score a session by its strongest group of related steps. Fewer reviews, and a few attacks are missed"),
 
-    common("risk_thresholds.low", "Low", "The score at which each level starts"),
+    common("risk_thresholds.low", "Low", ""),
     common("risk_thresholds.medium", "Medium", ""),
     common("risk_thresholds.high", "High", ""),
     common("risk_thresholds.critical", "Critical", ""),

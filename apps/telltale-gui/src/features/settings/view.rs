@@ -1,7 +1,7 @@
 //! What the settings page looks like.
 
-use rune::{ColorScheme, El, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Kit, SegmentedControl, Switch};
+use rune::{ColorScheme, El, Tx, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, Kit, SegmentedControl};
 
 use super::data::{Outputs, Queue, Settings, Sink, SinkQueue};
 use super::{Page, Tab, catalog, files, is_elsewhere, rows};
@@ -150,23 +150,27 @@ fn outputs(app: &App, page: &Page, k: &Kit) -> El {
         let path = app.environment.log_path.to_string_lossy();
         rows.push(ui::setting(k, "Event log", &path, state(k, "On")));
     }
+    if outputs.sinks.len() > 1 || outputs.delivery.posture != "durable_first_write" {
+        rows.push(ui::setting(k, "Delivery", &posture(outputs), el()));
+    }
     rows.push(ui::setting(
         k,
         "Send to Splunk or Elasticsearch",
-        &posture(outputs),
+        "Set up in a config file",
         ui::open_files(k, "outputs-edit", None),
     ));
-    let mut sections = vec![ui::section(k, "Where events go", rows)];
+    let mut sections = Vec::new();
     if !outputs.warnings.is_empty() {
         let warnings = outputs.warnings.iter().map(|warning| {
             let words = text(ui::plain(warning))
                 .font(k.ty.ui)
-                .color(k.c.text_base)
+                .color(k.c.warning.fg)
                 .wrap();
             ui::item(k, ui::SETTING).child(words.grow(1.0).min_w(0.0))
         });
         sections.push(ui::section(k, "Warnings", warnings));
     }
+    sections.push(ui::section(k, "Where events go", rows));
     scroll(k, "settings-outputs", sections)
 }
 
@@ -263,16 +267,6 @@ fn general(app: &App, k: &Kit) -> El {
     .on_pick(|app: &mut App, index, tx: &mut Tx| app::apply_scheme(app, SCHEMES[index], tx))
     .build(k);
 
-    let monitor = app.prefs.get("monitor") == Some(true);
-    let monitor = Switch::new(monitor)
-        .key("app-monitor")
-        .label("Monitor when the app opens")
-        .hide_label()
-        .on_toggle(move |app: &mut App| {
-            let _ = app.prefs.set("monitor", &!monitor);
-        })
-        .build(k);
-
     let chosen = app.prefs.get::<String>("telltale_path").is_some();
     let program = app.cli.as_ref().map(|cli| cli.program().to_string_lossy());
     let choose = Button::new("Choose…")
@@ -300,12 +294,6 @@ fn general(app: &App, k: &Kit) -> El {
             ui::setting(k, "Appearance", "", appearance),
             ui::setting(
                 k,
-                "Monitor when the app opens",
-                "Follows the Live monitoring switch",
-                monitor,
-            ),
-            ui::setting(
-                k,
                 "Telltale program",
                 &program.unwrap_or_default(),
                 program_side.child(choose),
@@ -323,18 +311,15 @@ fn about(app: &App, k: &Kit) -> El {
         })
         .build(k)
         .key("app-source");
-    let fact = |label: &str, value: &str| {
-        let value = state(k, value).selectable(true);
-        ui::setting(k, label, "", value)
-    };
-    ui::section(
-        k,
-        "About",
-        [
-            fact("App", env!("CARGO_PKG_VERSION")),
-            fact("Telltale", telltale),
-            fact("License", env!("CARGO_PKG_LICENSE")),
-            ui::setting(k, "Source", "", link),
-        ],
-    )
+    let facts = ui::facts("app-about")
+        .item("App", env!("CARGO_PKG_VERSION"))
+        .item("Telltale", telltale)
+        .item("License", env!("CARGO_PKG_LICENSE"))
+        .item_el("Source", row().child(link))
+        .build(k);
+    col()
+        .w_full()
+        .gap(ui::NEAR)
+        .child(ui::heading(k, "About"))
+        .child(facts)
 }

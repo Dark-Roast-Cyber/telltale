@@ -110,15 +110,15 @@ pub fn row(
                 .build(k)
                 .key(format!("reset-{key}"))
                 .label(format!("Reset {label}"));
-            side = side.child(reset.group_opacity(0.0, 1.0));
+            side = side.child(reset.help("Changed. Goes back to the default"));
+        } else {
+            side = side.child(ui::small(k, "Changed"));
         }
-        side = side.child(ui::small(k, "Changed"));
     }
     let side = side.child(editor(page, key, setting, &label, k, layer));
     let mut content = col()
         .key(format!("setting-{key}"))
         .w_full()
-        .hover_group()
         .child(ui::setting(k, &label, &about, side));
     if let Some(error) = page.errors.get(key) {
         content = content.child(refused(page, key, error, k));

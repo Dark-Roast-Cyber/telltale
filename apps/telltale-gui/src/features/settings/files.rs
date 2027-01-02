@@ -508,7 +508,9 @@ fn file_list(app: &App, page: &Page, k: &Kit) -> El {
     let list = col().w_full().pt(ui::NEAR).child(list.build(k));
     // Alone it is a page like the other tabs.
     if page.selected.is_none() {
-        let list = list.grow(1.0).min_h(0.0).max_w(ui::READABLE);
+        // Its words start and end where the tabs and the button above do.
+        let list = list.grow(1.0).min_h(0.0).px(ui::TIGHT);
+        let list = list.max_w(ui::READABLE + 2.0 * ui::EDGE);
         return col().items_center().child(list);
     }
     list

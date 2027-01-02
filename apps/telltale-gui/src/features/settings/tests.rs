@@ -89,7 +89,7 @@ fn a_setting_this_app_does_not_know_still_appears() {
     let settings = join(shown, &[], &|_| None);
     let groups = view::groups(&settings, &[]);
     let titles: Vec<_> = groups.iter().map(|(title, _)| title.as_str()).collect();
-    assert_eq!(titles, ["Scanning", "Sandbox"]);
+    assert_eq!(titles, ["Timing and limits", "Sandbox"]);
     let labels: Vec<_> = settings.keys().map(|key| catalog::label(key)).collect();
     assert_eq!(labels, ["Enabled", "Profile", "Review idle timeout"]);
     let key = "watch.review.idle_timeout_secs";
@@ -175,7 +175,7 @@ fn a_search_finds_labels_and_keys() {
         find(&["heartbeat"]),
         ["events.health_heartbeat_interval_seconds"]
     );
-    assert_eq!(find(&["scanning", "ms"]).len(), 2);
+    assert_eq!(find(&["timing", "ms"]).len(), 2);
     // Those have their home on another page.
     assert!(find(&["hooks"]).is_empty() && find(&["community"]).is_empty());
     let elsewhere = settings.keys().filter(|key| is_elsewhere(key)).count();
