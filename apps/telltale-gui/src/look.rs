@@ -374,6 +374,31 @@ mod tests {
         }
     }
 
+    /// Beside them it would leave room for a word or two on each line.
+    #[test]
+    fn a_wide_control_moves_below_the_words_of_its_row() {
+        let places = |width: f32| {
+            let view = |width: &f32, _: &mut Cx<f32>| {
+                let control = el().key("control").size(200.0, 28.0);
+                let row = ui::setting(&ui::kit(true), "Mode", "What it does", control);
+                col().items_start().child(row.key("row").w(*width))
+            };
+            let mut runtime = Runtime::new(width, view, (800.0, 600.0), Env::new(true, 1.0));
+            runtime.frame(1.0);
+            ["row", "control"].map(|key| {
+                let elements = runtime.elements();
+                let element = |it: &&ElementInfo| it.key.as_deref() == Some(key);
+                elements.iter().find(element).unwrap().rect
+            })
+        };
+        let [row, control] = places(600.0);
+        assert_eq!(row[3], TWO_LINES);
+        assert_eq!(control[0] + control[2], row[0] + row[2] - INSET);
+        let [row, control] = places(340.0);
+        assert!(row[3] > TWO_LINES + 28.0);
+        assert_eq!(control[0], row[0] + INSET);
+    }
+
     #[test]
     fn a_section_as_the_pages_draw_it_passes() {
         let section = |k: &Kit| {

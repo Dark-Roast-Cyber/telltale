@@ -33,7 +33,10 @@ fn header(page: &Page, k: &Kit) -> El {
         .label("Kind of setting")
         .fit()
         .on_pick(|app: &mut App, index, tx: &mut Tx| super::show(app, Tab::ALL[index].0, tx))
-        .build(k);
+        .build(k)
+        // With larger text, the last of them would stand outside the window.
+        .shrink()
+        .max_w_frac(1.0);
     let mut bar = row()
         .min_h(28.0)
         .gap(ui::INSET)

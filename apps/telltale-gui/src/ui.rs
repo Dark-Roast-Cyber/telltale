@@ -51,6 +51,8 @@ pub const ICON_SMALL: f32 = 14.0;
 pub const READABLE: f32 = 760.0;
 /// Characters of a session ID that tell it from others.
 const SHORT_ID: usize = 8;
+/// The least room for the words of a [`setting`], for [`Kit::text_size`].
+const WORDS: f32 = 168.0;
 /// A field at the end of a [`setting`], for [`Kit::text_size`].
 pub const FIELD: f32 = 168.0;
 
@@ -218,11 +220,13 @@ pub fn item(k: &Kit, height: f32) -> El {
         .center_y()
 }
 
-/// One row of a [`section`]: a label, one line about it, and a control.
+/// One row of a [`section`]: a label, one line about it, and a control. The
+/// control moves below the words when it leaves them too little room.
 pub fn setting(k: &Kit, label: &str, about: &str, control: El) -> El {
     item(k, if about.is_empty() { SETTING } else { TWO_LINES })
-        .gap(GAP)
-        .child(caption(k, label, about))
+        .flex_wrap()
+        .gaps(NEAR, GAP)
+        .child(caption(k, label, about).min_w(k.text_size(WORDS)))
         .child(control)
 }
 
